@@ -1,6 +1,6 @@
 # Conversation Context V1
 
-Status: dark launch. The Go and Bot feature flags remain disabled by default. This document describes the activation boundary; it is not evidence of staging or production activation.
+Status: negotiated, with no feature flag on either side. Go uses V1 whenever Bot advertises the protocol and the client sends a valid turn id. This document describes that boundary; it is not evidence of staging or production acceptance.
 
 ## Scope and authority
 
@@ -13,11 +13,14 @@ V1 covers the synchronous Chat, Knowledge, Data, Review, and Brief Gene agents. 
 
 Bot is authoritative for business context. Web Go is authoritative for user service and authorization. Bot never becomes a user or permission store, and Web never reconstructs business state from display prose.
 
-## Enablement prerequisite
+## Enablement
 
-The Go feature gate is `bot.multiturn_v1_enabled`. The committed example configuration keeps it `false`. Go may send V1 envelopes only after Bot advertises `conversation_context` protocol version `1` from `/v1/agents`.
+There is no Web switch; the former `bot.multiturn_v1_enabled` key was removed and is ignored. Current Bot always advertises `conversation_context` protocol version `1` from `/v1/agents`. A Chat request uses V1 when:
 
-Both sides must be enabled deliberately in an authorized environment. With the Go gate off, requests use the existing V0 payload and response behavior. No live configuration is changed by this document.
+- Go has seen that advertisement (`external/bot/conversation_context_ad.go`), and
+- the request carries a valid `client_turn_id`, which the Web client always sends.
+
+Otherwise the request uses the V0 payload and response behavior. Go only records the advertisement, never clears it, so V1 stays on until the Web process restarts.
 
 ## Request and settlement flow
 
@@ -49,7 +52,7 @@ Email is temporarily unavailable and is not a fallback. The legacy email downloa
 
 Stale `SUBMITTING` rows, pending acknowledgments, and pending tombstones are reconciled by the existing bounded cleanup paths. Cleanup must preserve owner scope and must not resurrect deleted context.
 
-The only approved metric names are:
+Neither service emits these counters yet. If metrics are added, these are the only approved names:
 
 ```text
 conversation_context_prepare_total{outcome}
@@ -63,26 +66,21 @@ conversation_submission_stale_total
 
 Metric labels and logs must never contain a user name, dialogue ID, turn text, summary, artifact ID or path, allowlist, credential, signed URL, or raw answer/report/table output. Log only bounded outcome, reason, and canonical agent labels where the metric contract permits them.
 
-## Staging activation runbook
+## Staging acceptance
 
 Use synthetic accounts and synthetic data only.
 
-1. Deploy Bot with its V1 flag `false`.
-2. Verify `/v1/agents` does not advertise `conversation_context` V1.
-3. Enable Bot V1 in authorized staging.
-4. Verify `/v1/agents` advertises `conversation_context: [1]`.
-5. Deploy Go/Web with `bot.multiturn_v1_enabled: false`.
-6. Run V0 smoke tests.
-7. Enable the Go V1 flag in authorized staging.
-8. Run the ten acceptance scenarios: Instant lock, Expert explicit and automatic routing, Knowledge-to-Data-to-Review metadata continuity, Brief Gene follow-up/new identifier, permission revocation, Bot restart rebuild, retry idempotency, stream cancellation, owner isolation, and disabled/legacy behavior including async lifecycle.
-9. Observe stage, settle, rebuild, degraded, acknowledgment, tombstone, and stale-submission outcomes using the approved counters.
-10. Disable Go V1 immediately on a protocol, authorization, ownership, artifact, or lifecycle regression.
+1. Verify `/v1/agents` advertises `conversation_context: [1]`.
+2. Run the ten acceptance scenarios: Instant lock, Expert explicit and automatic routing, Knowledge-to-Data-to-Review metadata continuity, Brief Gene follow-up/new identifier, permission revocation, Bot restart rebuild, retry idempotency, stream cancellation, owner isolation, and disabled/legacy behavior including async lifecycle.
+3. Check stage, settle, rebuild, degraded, acknowledgment, tombstone, and stale-submission outcomes through the row status, its settlement state and the service logs.
+4. Roll back immediately on a protocol, authorization, ownership, artifact, or lifecycle regression.
 
 ## Rollback
 
-1. Disable `bot.multiturn_v1_enabled` in Go first. New requests immediately use V0, while existing visible rows remain readable and pending cleanup continues.
-2. Verify Go no longer sends the `conversation` envelope or V1 mutation requests.
-3. Disable the Bot V1 flag only after Go has stopped sending V1.
-4. Do not delete Bot context tables or rewrite `bot_projection_json`; the additive private context is harmless to V0 readers.
+There is no flag to flip on either side. Roll back by redeploying a previous Web and Bot release pair.
 
-If an ownership or artifact-isolation defect appears, disable Go V1 immediately and escalate it as a security incident. Do not wait for context drain.
+1. Existing visible rows stay readable, and pending cleanup continues.
+2. A running Web process keeps sending V1 after Bot stops advertising it, so restart or redeploy Web as well.
+3. Do not delete Bot context tables or rewrite `bot_projection_json`; the additive private context is harmless to V0 readers.
+
+If an ownership or artifact-isolation defect appears, roll back at once and escalate it as a security incident. Do not wait for context drain.
