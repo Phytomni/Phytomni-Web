@@ -2729,7 +2729,7 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 			return &running, nil
 		}
 		turn.persistedID = running.Id
-		botCtx := context.WithoutCancel(ctx)
+		botCtx := model.DetachContext(ctx)
 		go func() {
 			if _, err := ps.completeDurableTurn(botCtx, turn); err != nil {
 				settleErr := failDetachedDurableTurn(botCtx, turn.username, turn.persistedID)
