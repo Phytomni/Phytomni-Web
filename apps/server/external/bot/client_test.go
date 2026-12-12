@@ -13,9 +13,11 @@ import (
 	"time"
 )
 
-// newTestClient points a Client at an httptest server.
+// newTestClient points a Client at an httptest server. Each call gets its own
+// http.Client so a test that sets a timeout cannot leak it into later tests
+// through the shared http.DefaultClient.
 func newTestClient(url string) *Client {
-	return &Client{http: http.DefaultClient, baseURL: url, userKey: "ptm_test"}
+	return &Client{http: &http.Client{}, baseURL: url, userKey: "ptm_test"}
 }
 
 func TestListRunsSendsDialogueFilter(t *testing.T) {
