@@ -30,12 +30,13 @@ Each doc has one job. If you're adding docs, keep these lines sharp:
 ```
 deployment/
   README.md          ← you are here
-  upgrading.md       ← active upgrade (0.1.2 → 0.1.3)
+  upgrading.md       ← complete upgrade 0.1.2 → 0.1.3
   configuration.md   ← evergreen config reference
   operations.md      ← evergreen Bot/ops procedures
   history/
     repo-reorg-cutover.md      ← archived: → 0.1.1 (has the 0.1.1 rollback SQL)
     upgrade-0.1.1-to-0.1.2.md  ← archived: 0.1.1 → 0.1.2
+    upgrade-0.1.3-to-0.1.4.md  ← addendum: 0.1.3 → 0.1.4 (apply after upgrading.md)
     python-to-go-cutover.md    ← archived: Python→Go/Bot baseline
 ```
 
