@@ -146,7 +146,8 @@ auth:
 gene_obsfs_path: ""
 
 # ---------------------------------------------------------------------
-# Initial chat_limit for guest accounts that an administrator creates.
+# Initial chat_limit for a guest account that an administrator creates
+# without filling in the chat limit field.
 # It is an on/off value, not a message count: when chatlimit.enforce is
 # on, 0 blocks chat and any positive value allows it; nothing
 # decrements it. admin, super_admin and vip_user bypass the check.

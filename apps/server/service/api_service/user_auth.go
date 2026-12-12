@@ -17,7 +17,9 @@ import (
 	"gorm.io/gorm"
 )
 
-func (ps *Service) RegisterAddUser(ctx context.Context, email string, password string, code string, id int, phone, organization, position string) (bool, error) {
+// RegisterAddUser creates an account on an administrator's behalf. chatLimit
+// is used for guests only; nil falls back to guest_default_chat_limit.
+func (ps *Service) RegisterAddUser(ctx context.Context, email string, password string, code string, id int, phone, organization, position string, chatLimit *int) (bool, error) {
 	var userInfo model.User
 	var description string
 	userInfo.Email = email
@@ -46,6 +48,9 @@ func (ps *Service) RegisterAddUser(ctx context.Context, email string, password s
 		description = "Guest"
 
 		userInfo.ChatLimit = viper.GetInt("guest_default_chat_limit")
+		if chatLimit != nil {
+			userInfo.ChatLimit = *chatLimit
+		}
 	}
 	userInfo.Description = description
 
