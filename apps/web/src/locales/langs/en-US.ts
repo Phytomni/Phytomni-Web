@@ -308,7 +308,8 @@ export default {
     lastLoginAt: "Last Login",
     notLoggedIn: "Not logged in",
     chatLimit: "Chat Limit",
-    chatLimitPlaceholder: "Please enter chat limit",
+    chatLimitPlaceholder:
+      "0 blocks chat; any positive value allows it (not a message count)",
     unlimited: "Unlimited",
     validation: {
       emailRequired: "Please enter username",

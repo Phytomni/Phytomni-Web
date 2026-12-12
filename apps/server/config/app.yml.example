@@ -144,9 +144,10 @@ auth:
 gene_obsfs_path: ""
 
 # ---------------------------------------------------------------------
-# Default chat quota for newly-created guest accounts. ApiUserRegister
-# reads this for the `guest` role; logged-in vip/user roles are
-# unbounded.
+# Initial chat_limit for guest accounts that an administrator creates.
+# It is an on/off value, not a message count: when chatlimit.enforce is
+# on, 0 blocks chat and any positive value allows it; nothing
+# decrements it. admin, super_admin and vip_user bypass the check.
 # ---------------------------------------------------------------------
 guest_default_chat_limit: 5
 

@@ -218,16 +218,22 @@ Benign optimization. Cache boundary = security boundary (ownership checked
 before the cache; only raw keys cached, never signed URLs; only `SUCCEEDED` +
 non-empty results). Set `false` to bypass without affecting revocation/ratelimit.
 
-### `chatlimit` — invitation quota gate (dark-launched OFF)
+### `chatlimit` — invitation access gate (dark-launched OFF)
 
 ```yaml
 chatlimit:
   enforce: false # ON ⇒ self-registered users (chat_limit=0) blocked from /query
 ```
 
-`false` = everyone can chat. Flip `true` only when the invitation-quota model is
-active. Bypass for `admin`/`super_admin`/`vip_user`; fail-open on DB error.
-`guest_default_chat_limit` (default 5) sets the quota for new self-registrations.
+`false` = everyone can chat. Flip `true` only when the invitation model is
+active. With `true`, `admin`/`super_admin`/`vip_user` bypass the check and
+every other user needs `chat_limit > 0`; fail-open on DB error. `chat_limit` is
+an on/off value, not a message count: nothing decrements it.
+
+Public self-registration creates a `user` account with `chat_limit` 0, so it
+stays inactive until an administrator grants access.
+`guest_default_chat_limit` (default 5) sets the initial `chat_limit` for guest
+accounts that an administrator creates.
 
 ### `bot` — Bot relay (critical)
 
