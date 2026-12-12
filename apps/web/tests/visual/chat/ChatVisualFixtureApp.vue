@@ -289,7 +289,6 @@
                             agentLifecycleOverlay?.lifecycle ??
                             waitCotPollable?.lifecycle
                           "
-                          :progress-started-at="waitCotProgressStartedAt"
                           :artifact-preview="
                             agentLifecycleOverlay?.artifactPreview
                           "
@@ -492,7 +491,6 @@ import {
   isWaitCotPollableKey,
   isWaitCotSendingKey,
   waitCotProgressProps,
-  waitCotStartedAt,
   WAIT_COT_POLLABLE,
 } from "./wait-cot-fixtures";
 import {
@@ -661,11 +659,6 @@ const waitCotPollable = computed(() => {
   const key = props.fixture?.key;
   if (!isWaitCotPollableKey(key)) return null;
   return WAIT_COT_POLLABLE[key];
-});
-const waitCotProgressStartedAt = computed(() => {
-  const key = props.fixture?.key;
-  if (!isWaitCotPollableKey(key)) return null;
-  return waitCotStartedAt(key, Date.now());
 });
 const waitCotSendingProgress = computed((): Phase3CProgressProps | null => {
   const key = props.fixture?.key;

@@ -107,7 +107,6 @@ export const WAIT_COT_SENDING: Record<WaitCotSendingKey, WaitCotSendingSpec> = {
 };
 
 export type WaitCotPollableData = {
-  elapsedMs: number;
   user: ChatMessage;
   message: ChatMessage;
   lifecycle: AgentTaskLifecycle;
@@ -118,7 +117,6 @@ export const WAIT_COT_POLLABLE: Record<
   WaitCotPollableData
 > = {
   "wait-cot-design": {
-    elapsedMs: 0,
     user: {
       id: "wait-cot-user-design",
       role: "user",
@@ -134,7 +132,6 @@ export const WAIT_COT_POLLABLE: Record<
     lifecycle: lifecycle("RUNNING"),
   },
   "wait-cot-genome": {
-    elapsedMs: 0,
     user: {
       id: "wait-cot-user-genome",
       role: "user",
@@ -150,7 +147,6 @@ export const WAIT_COT_POLLABLE: Record<
     lifecycle: lifecycle("PREPARING"),
   },
   "wait-cot-research": {
-    elapsedMs: 0,
     user: {
       id: "wait-cot-user-research",
       role: "user",
@@ -166,7 +162,6 @@ export const WAIT_COT_POLLABLE: Record<
     lifecycle: lifecycle("RUNNING"),
   },
   "wait-cot-network-partial": {
-    elapsedMs: 0,
     user: {
       id: "wait-cot-user-network",
       role: "user",
@@ -194,11 +189,4 @@ export function waitCotProgressProps(
     agentName: spec.agentName,
     completing: spec.completing,
   };
-}
-
-export function waitCotStartedAt(
-  key: WaitCotPollableKey,
-  nowMs: number
-): number {
-  return nowMs - WAIT_COT_POLLABLE[key].elapsedMs;
 }

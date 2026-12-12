@@ -2170,6 +2170,32 @@ describe("Chat visual fixture rendering (no network)", () => {
     expect(xhrOpenSpy?.mock.calls ?? []).toHaveLength(0);
   });
 
+  it("mounts structured content and pollable wait fixtures without Vue extraneous-attr warnings", async () => {
+    const warnSpy = vi
+      .spyOn(console, "warn")
+      .mockImplementation(() => undefined);
+    try {
+      for (const [key, opts] of [
+        ["a2ui-lifecycle", { renderA2ui: true }],
+        ["wait-cot-design", {}],
+      ] as const) {
+        const wrapper = mountFixtureApp(getChatVisualFixture(key), null, opts);
+        await flushPromises();
+        await nextTick();
+        expect(
+          wrapper.findComponent({ name: "ChatMessageContent" }).exists()
+        ).toBe(true);
+        wrapper.unmount();
+      }
+      const vueWarnings = warnSpy.mock.calls
+        .map((args) => args.map(String).join(" "))
+        .filter((msg) => msg.includes("[Vue warn]"));
+      expect(vueWarnings).toEqual([]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it("keeps lifecycle geometry bounded for desktop and 375px viewports", async () => {
     const desktop = await runGeometryHarness({
       width: 1440,
