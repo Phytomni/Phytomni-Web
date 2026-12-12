@@ -13,7 +13,15 @@ Newest first.
 
 ## [Unreleased]
 
-_No changes recorded yet._
+### 🔒 Trust only a same-host proxy for client IPs
+
+- `app.trusted_proxies` now defaults to `127.0.0.1` and `::1`. The old
+  `192.0.0.0/8` and `172.16.0.0/12` default let peers in those ranges set
+  their own client IP, and ignored a same-host nginx, so every request
+  showed `127.0.0.1`.
+- Operators whose nginx connects from a container or another host must
+  set `app.trusted_proxies` to that exact address before upgrading; see
+  `docs/deployment/configuration.md`.
 
 ## [0.1.4] — 2026-09-25
 
