@@ -13,6 +13,14 @@ Newest first.
 
 ## [Unreleased]
 
+### 🐛 Admin-created guests keep the chat limit set in the form
+
+- Creating a guest now stores the chat limit entered by the administrator,
+  so 0 creates an inactive guest. Before, the server ignored the field and
+  always applied `guest_default_chat_limit`.
+- An empty field still uses `guest_default_chat_limit`; a negative or
+  non-integer value is rejected with `400`.
+
 ### 🔒 Trust only a same-host proxy for client IPs
 
 - `app.trusted_proxies` now defaults to `127.0.0.1` and `::1`. The old

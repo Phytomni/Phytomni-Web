@@ -419,7 +419,7 @@ func TestApiUserRegister_StoresBcrypt(t *testing.T) {
 func TestRegisterAddUser_StoresBcrypt(t *testing.T) {
 	gdb := setupUserTestDB(t)
 	ps := NewService()
-	if _, err := ps.RegisterAddUser(context.Background(), "adm@x.com", "Secret12!", "user", 0, "", "", ""); err != nil {
+	if _, err := ps.RegisterAddUser(context.Background(), "adm@x.com", "Secret12!", "user", 0, "", "", "", nil); err != nil {
 		t.Fatalf("admin create: %v", err)
 	}
 	var stored string
@@ -581,7 +581,7 @@ func TestWriteSites_FailClosedOnHashError(t *testing.T) {
 	t.Run("RegisterAddUser", func(t *testing.T) {
 		gdb := setupUserTestDB(t)
 		ps := NewService()
-		if ok, err := ps.RegisterAddUser(context.Background(), "adm@x.com", "Secret12!", "user", 0, "", "", ""); ok || err == nil {
+		if ok, err := ps.RegisterAddUser(context.Background(), "adm@x.com", "Secret12!", "user", 0, "", "", "", nil); ok || err == nil {
 			t.Errorf("admin-create must fail-closed on hash error, got ok=%v err=%v", ok, err)
 		}
 		var n int64
@@ -681,11 +681,11 @@ func TestRegisterAddUser_DuplicateEmailFriendlyError(t *testing.T) {
 	setupUserTestDBWithUniqueEmail(t)
 	ps := NewService()
 
-	if _, err := ps.RegisterAddUser(context.Background(), "dup@x.com", "Secret12!", "user", 0, "", "", ""); err != nil {
+	if _, err := ps.RegisterAddUser(context.Background(), "dup@x.com", "Secret12!", "user", 0, "", "", "", nil); err != nil {
 		t.Fatalf("first admin-create must succeed, got %v", err)
 	}
 
-	_, err := ps.RegisterAddUser(context.Background(), "dup@x.com", "Secret12!", "user", 0, "", "", "")
+	_, err := ps.RegisterAddUser(context.Background(), "dup@x.com", "Secret12!", "user", 0, "", "", "", nil)
 	if err == nil {
 		t.Fatal("second admin-create with same email must return an error")
 	}

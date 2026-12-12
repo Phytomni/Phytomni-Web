@@ -258,8 +258,8 @@ an on/off value, not a message count: nothing decrements it.
 
 Public self-registration creates a `user` account with `chat_limit` 0, so it
 stays inactive until an administrator grants access.
-`guest_default_chat_limit` (default 5) sets the initial `chat_limit` for guest
-accounts that an administrator creates.
+An administrator creating a guest can set its `chat_limit` in the form;
+`guest_default_chat_limit` (default 5) applies when that field is left empty.
 
 ### `bot` — Bot relay (critical)
 
