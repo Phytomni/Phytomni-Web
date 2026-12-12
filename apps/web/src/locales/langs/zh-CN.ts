@@ -307,7 +307,7 @@ export default {
     lastLoginAt: "最后登录",
     notLoggedIn: "未登录",
     chatLimit: "对话限制",
-    chatLimitPlaceholder: "请输入对话次数限制",
+    chatLimitPlaceholder: "0为禁止，大于0为允许（不按次数扣减）",
     unlimited: "无限制",
     validation: {
       emailRequired: "请输入用户名",
