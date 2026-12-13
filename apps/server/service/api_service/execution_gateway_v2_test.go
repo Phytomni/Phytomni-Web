@@ -24,8 +24,8 @@ func TestExecutionCancelBeforeDispatch(t *testing.T) {
 		}
 	}
 	stats, err := service.DispatchExecutionOutboxOnce(ctx, "worker")
-	if err != nil || stats.Claimed != 0 || fake.admitCall != 0 {
-		t.Fatalf("cancelled execution dispatched: stats=%#v calls=%d err=%v", stats, fake.admitCall, err)
+	if err != nil || stats.Claimed != 0 || len(fake.admitRequests) != 0 {
+		t.Fatalf("cancelled execution dispatched: stats=%#v calls=%d err=%v", stats, len(fake.admitRequests), err)
 	}
 	var turn model.ConversationTurnV2
 	if err := model.DB(ctx).Where("id = ?", turnID).Take(&turn).Error; err != nil || turn.Status != "cancelled" {
@@ -55,7 +55,7 @@ func TestExecutionCancelDoesNotConfirmUncertainDispatch(t *testing.T) {
 			service, fake, _ := admittedExecutionForWorker(t, id)
 			want := "admitted"
 			if state == "processing" {
-				if _, err := service.claimExecutionOutbox(ctx, "worker"); err != nil {
+				if _, _, err := service.claimExecutionOutbox(ctx, "worker"); err != nil {
 					t.Fatal(err)
 				}
 			} else {

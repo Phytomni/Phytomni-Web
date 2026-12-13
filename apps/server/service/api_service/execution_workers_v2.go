@@ -86,9 +86,45 @@ func botArgumentsForCommand(command canonicalMessageExecutionCommand) (map[strin
 	return args, nil
 }
 
-func (ps *Service) claimExecutionOutbox(ctx context.Context, workerID string) (*model.QuestionAgentExecutionOutbox, error) {
+// Mask any ambient actor on queue scans. Item SQL overrides just the two
+// SqlLogger keys, preserving worker cancellation and deadlines.
+type executionAuditContext struct {
+	context.Context
+	username string
+	userID   int64
+}
+
+func (c executionAuditContext) Value(key any) any {
+	switch key {
+	case "username":
+		return c.username
+	case "user_id":
+		return c.userID
+	}
+	return c.Context.Value(key)
+}
+
+func decodeExecutionCommand(raw, owner, executionID string) *canonicalMessageExecutionCommand {
+	var command canonicalMessageExecutionCommand
+	if err := json.Unmarshal([]byte(raw), &command); err != nil ||
+		owner == "" || executionID == "" || command.OwnerRef != owner || command.ExecutionID != executionID {
+		return nil
+	}
+	return &command
+}
+
+func (command *canonicalMessageExecutionCommand) auditContext(worker context.Context) context.Context {
+	ctx := executionAuditContext{Context: worker}
+	if command != nil && command.AuditUserID > 0 {
+		ctx.username, ctx.userID = command.OwnerRef, command.AuditUserID
+	}
+	return ctx
+}
+
+func (ps *Service) claimExecutionOutbox(ctx context.Context, workerID string) (*model.QuestionAgentExecutionOutbox, *canonicalMessageExecutionCommand, error) {
 	now := time.Now().UTC()
 	var claimed model.QuestionAgentExecutionOutbox
+	var command *canonicalMessageExecutionCommand
 	err := model.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var row model.QuestionAgentExecutionOutbox
 		err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
@@ -99,7 +135,8 @@ func (ps *Service) claimExecutionOutbox(ctx context.Context, workerID string) (*
 		}
 		wasExpiredLease := row.State == "processing" && row.LeaseUntil != nil && row.LeaseUntil.Before(now)
 		leaseUntil := now.Add(executionWorkerLease)
-		result := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionOutbox{}).
+		command = decodeExecutionCommand(row.CommandJSON, row.UserName, row.ExecutionID)
+		result := tx.WithContext(command.auditContext(ctx)).Model(&model.QuestionAgentExecutionOutbox{}).
 			Where("user_name = ? AND execution_id = ? AND revision = ?", row.UserName, row.ExecutionID, row.Revision).
 			Updates(map[string]any{
 				"state": "processing", "attempts": row.Attempts + 1,
@@ -120,9 +157,9 @@ func (ps *Service) claimExecutionOutbox(ctx context.Context, workerID string) (*
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &claimed, nil
+	return &claimed, command, nil
 }
 
 type dispatchClassification string
@@ -264,9 +301,10 @@ func (ps *Service) settleDispatchFailure(
 }
 
 func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID string) (ExecutionWorkerStats, error) {
+	ctx = executionAuditContext{Context: ctx}
 	stats := ExecutionWorkerStats{}
 	for stats.Claimed < executionWorkerBatch {
-		row, err := ps.claimExecutionOutbox(ctx, workerID)
+		row, command, err := ps.claimExecutionOutbox(ctx, workerID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return stats, nil
 		}
@@ -275,9 +313,9 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 		}
 		stats.Claimed++
 		observeExecutionMetricV2(metricDispatchClaimed)
-		var command canonicalMessageExecutionCommand
-		if err := json.Unmarshal([]byte(row.CommandJSON), &command); err != nil || command.ExecutionID != row.ExecutionID || command.OwnerRef != row.UserName {
-			state, settleErr := ps.settleDispatchFailure(ctx, row, classifiedDispatchFailure{
+		itemCtx := command.auditContext(ctx)
+		if command == nil {
+			state, settleErr := ps.settleDispatchFailure(itemCtx, row, classifiedDispatchFailure{
 				Classification: dispatchReject, Code: "poison_command", BoundaryState: dispatchBoundaryNotEntered,
 			})
 			if settleErr != nil {
@@ -289,9 +327,9 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 			}
 			continue
 		}
-		arguments, err := botArgumentsForCommand(command)
+		arguments, err := botArgumentsForCommand(*command)
 		if err != nil {
-			state, settleErr := ps.settleDispatchFailure(ctx, row, classifiedDispatchFailure{
+			state, settleErr := ps.settleDispatchFailure(itemCtx, row, classifiedDispatchFailure{
 				Classification: dispatchReject, Code: "invalid_command", BoundaryState: dispatchBoundaryNotEntered,
 			})
 			if settleErr != nil {
@@ -310,7 +348,7 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 		})
 		if err != nil {
 			failure := classifyDispatchFailure(err, dispatchBoundaryEntered)
-			state, settleErr := ps.settleDispatchFailure(ctx, row, failure)
+			state, settleErr := ps.settleDispatchFailure(itemCtx, row, failure)
 			if settleErr != nil {
 				return stats, settleErr
 			}
@@ -328,8 +366,8 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 			continue
 		}
 		now := time.Now().UTC()
-		err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			result := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionOutbox{}).
+		err = model.DB(itemCtx).Transaction(func(tx *gorm.DB) error {
+			result := tx.Model(&model.QuestionAgentExecutionOutbox{}).
 				Where("user_name = ? AND execution_id = ? AND state = ? AND lease_owner = ? AND revision = ?", row.UserName, row.ExecutionID, "processing", *row.LeaseOwner, row.Revision).
 				Updates(map[string]any{"state": "acknowledged", "acknowledged_at": now, "lease_owner": nil, "lease_until": nil, "revision": row.Revision + 1, "updated_at": now})
 			if result.Error != nil {
@@ -338,7 +376,7 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 			if result.RowsAffected != 1 {
 				return gorm.ErrRecordNotFound
 			}
-			if err := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
+			if err := tx.Model(&model.QuestionAgentExecutionAdmission{}).
 				Where("user_name = ? AND execution_id = ? AND request_fingerprint = ?", row.UserName, row.ExecutionID, command.Fingerprint).
 				Updates(map[string]any{
 					"bot_run_id": nullableString(response.RunID), "status": response.Status,
@@ -347,7 +385,7 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 				}).Error; err != nil {
 				return err
 			}
-			return tx.WithContext(ctx).Model(&model.ConversationTurnV2{}).
+			return tx.Model(&model.ConversationTurnV2{}).
 				Where("user_name = ? AND execution_id = ? AND delete_at IS NULL", row.UserName, row.ExecutionID).
 				Updates(map[string]any{"status": response.Status, "updated_at": now}).Error
 		})
@@ -621,7 +659,7 @@ func materializeProjectedTimelineFact(
 	if err := tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
 		Select("COALESCE(MAX(message_index), -1) AS value").
 		Where("user_name = ? AND dialogue_id = ? AND delete_at IS NULL", admission.UserName, *admission.DialogueID).
-		Scan(&currentIndex).Error; err != nil {
+		Take(&currentIndex).Error; err != nil {
 		return err
 	}
 	identity := fmt.Sprintf("%x", sha256.Sum256([]byte(admission.UserName+"\x00"+admission.ExecutionID+"\x00"+event.EventID)))
@@ -660,19 +698,29 @@ func materializeProjectedTimelineFact(
 	return tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&item).Error
 }
 
-func (ps *Service) claimProjectionAdmission(ctx context.Context, workerID string) (*model.QuestionAgentExecutionAdmission, error) {
+func (ps *Service) claimProjectionAdmission(ctx context.Context, workerID string) (*model.QuestionAgentExecutionAdmission, *canonicalMessageExecutionCommand, error) {
+	// Read the immutable command in the existing claim, without extending
+	// the locking read to the outbox or dropping admissions without a command.
+	const outbox = "FROM question_agent_execution_outbox o WHERE o.user_name = a.user_name AND o.execution_id = a.execution_id"
 	now := time.Now().UTC()
-	var claimed model.QuestionAgentExecutionAdmission
+	var row struct {
+		model.QuestionAgentExecutionAdmission
+		CommandJSON string
+	}
+	var command *canonicalMessageExecutionCommand
 	err := model.DB(ctx).Transaction(func(tx *gorm.DB) error {
-		var row model.QuestionAgentExecutionAdmission
-		err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("terminal_status IS NULL AND (bot_run_id IS NOT NULL OR EXISTS (SELECT 1 FROM question_agent_execution_outbox o WHERE o.user_name = question_agent_execution_admissions.user_name AND o.execution_id = question_agent_execution_admissions.execution_id AND o.state = ?)) AND (next_projection_at IS NULL OR next_projection_at <= ?) AND (projection_lease_until IS NULL OR projection_lease_until < ?)", "reconcile", now, now).
+		err := tx.Table("question_agent_execution_admissions AS a").
+			Select("a.*, (SELECT o.command_json "+outbox+") AS command_json").
+			Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("terminal_status IS NULL AND (bot_run_id IS NOT NULL OR EXISTS (SELECT 1 "+outbox+" AND o.state = ?))", "reconcile").
+			Where("(next_projection_at IS NULL OR next_projection_at <= ?) AND (projection_lease_until IS NULL OR projection_lease_until < ?)", now, now).
 			Order("updated_at ASC").Take(&row).Error
 		if err != nil {
 			return err
 		}
 		leaseUntil := now.Add(executionWorkerLease)
-		result := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
+		command = decodeExecutionCommand(row.CommandJSON, row.UserName, row.ExecutionID)
+		result := tx.WithContext(command.auditContext(ctx)).Model(&model.QuestionAgentExecutionAdmission{}).
 			Where("user_name = ? AND execution_id = ? AND projection_attempts = ? AND (next_projection_at IS NULL OR next_projection_at <= ?) AND (projection_lease_until IS NULL OR projection_lease_until < ?)", row.UserName, row.ExecutionID, row.ProjectionAttempts, now, now).
 			Updates(map[string]any{
 				"projection_lease_owner": workerID,
@@ -689,21 +737,20 @@ func (ps *Service) claimProjectionAdmission(ctx context.Context, workerID string
 		row.ProjectionLeaseOwner = &workerID
 		row.ProjectionLeaseUntil = &leaseUntil
 		row.ProjectionAttempts++
-		claimed = row
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return &claimed, nil
+	return &row.QuestionAgentExecutionAdmission, command, nil
 }
 
-func (ps *Service) projectAdmission(ctx context.Context, admission model.QuestionAgentExecutionAdmission) error {
-	page, _, err := ps.executionRuntimeClient().GetExecutionEventsV2(ctx, admission.UserName, admission.ExecutionID, admission.LatestCursor, 200)
+func (ps *Service) projectAdmission(worker context.Context, admission model.QuestionAgentExecutionAdmission, command *canonicalMessageExecutionCommand) error {
+	page, _, err := ps.executionRuntimeClient().GetExecutionEventsV2(worker, admission.UserName, admission.ExecutionID, admission.LatestCursor, 200)
 	if err != nil {
 		return err
 	}
-	snapshot, _, err := ps.executionRuntimeClient().GetExecutionSnapshotV2(ctx, admission.UserName, admission.ExecutionID)
+	snapshot, _, err := ps.executionRuntimeClient().GetExecutionSnapshotV2(worker, admission.UserName, admission.ExecutionID)
 	if err != nil {
 		return err
 	}
@@ -717,6 +764,7 @@ func (ps *Service) projectAdmission(ctx context.Context, admission model.Questio
 	now := time.Now().UTC()
 	contextPending := snapshot.ContextStage != nil &&
 		snapshot.ContextStage.ProposedBusinessContextVersion > admission.ContextRevision
+	ctx := command.auditContext(worker)
 	err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		for index := range page.Items {
 			if err := normalizeProjectedEventCitationReferences(&page.Items[index]); err != nil {
@@ -844,27 +892,20 @@ func (ps *Service) projectAdmission(ctx context.Context, admission model.Questio
 	if err != nil || !contextPending {
 		return err
 	}
-	return ps.acknowledgeProjectedContext(ctx, admission, snapshot)
+	return ps.acknowledgeProjectedContext(worker, admission, snapshot, command)
 }
 
 func (ps *Service) acknowledgeProjectedContext(
 	ctx context.Context,
 	admission model.QuestionAgentExecutionAdmission,
 	snapshot *rxBot.ExecutionProjectionV2,
+	command *canonicalMessageExecutionCommand,
 ) error {
 	stage := snapshot.ContextStage
 	if stage == nil || stage.ProposedBusinessContextVersion <= admission.ContextRevision {
 		return nil
 	}
-	var outbox model.QuestionAgentExecutionOutbox
-	if err := model.DB(ctx).WithContext(ctx).
-		Where("user_name = ? AND execution_id = ?", admission.UserName, admission.ExecutionID).
-		Take(&outbox).Error; err != nil {
-		return err
-	}
-	var command canonicalMessageExecutionCommand
-	if err := json.Unmarshal([]byte(outbox.CommandJSON), &command); err != nil ||
-		command.Conversation == nil || command.Conversation.TurnID != stage.TurnID {
+	if command == nil || command.Conversation == nil || command.Conversation.TurnID != stage.TurnID {
 		return errors.New("invalid projected context binding")
 	}
 	envelope := command.Conversation
@@ -885,7 +926,7 @@ func (ps *Service) acknowledgeProjectedContext(
 		updates["terminal_status"] = snapshot.Terminal.Status
 		updates["terminal_at"] = time.Now().UTC()
 	}
-	return model.DB(ctx).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	return model.DB(command.auditContext(ctx)).Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&model.QuestionAgentExecutionAdmission{}).
 			Where("user_name = ? AND execution_id = ? AND context_revision < ?",
 				admission.UserName, admission.ExecutionID, stage.ProposedBusinessContextVersion).
@@ -928,10 +969,11 @@ func (ps *Service) acknowledgeProjectedContext(
 }
 
 func (ps *Service) ProjectExecutionsOnce(ctx context.Context) (ExecutionWorkerStats, error) {
+	ctx = executionAuditContext{Context: ctx}
 	stats := ExecutionWorkerStats{}
 	workerID := fmt.Sprintf("projector-%d", time.Now().UnixNano())
 	for stats.Claimed < executionWorkerBatch {
-		admission, err := ps.claimProjectionAdmission(ctx, workerID)
+		admission, command, err := ps.claimProjectionAdmission(ctx, workerID)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return stats, stats.Error
 		}
@@ -940,14 +982,14 @@ func (ps *Service) ProjectExecutionsOnce(ctx context.Context) (ExecutionWorkerSt
 		}
 		stats.Claimed++
 		observeExecutionMetricV2(metricProjectionClaimed)
-		if err := ps.projectAdmission(ctx, *admission); err != nil {
+		if err := ps.projectAdmission(ctx, *admission, command); err != nil {
 			rxLog.SugarContext(ctx).Warnw(
 				"execution projection retry deferred",
 				"execution_id", admission.ExecutionID,
 				"projection_attempt", admission.ProjectionAttempts,
 				"error", err,
 			)
-			_ = model.DB(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
+			_ = model.DB(command.auditContext(ctx)).Model(&model.QuestionAgentExecutionAdmission{}).
 				Where("user_name = ? AND execution_id = ? AND projection_lease_owner = ? AND projection_attempts = ?", admission.UserName, admission.ExecutionID, workerID, admission.ProjectionAttempts).
 				Updates(map[string]any{"tracking_health": "degraded", "projection_lease_owner": nil, "projection_lease_until": nil, "next_projection_at": time.Now().UTC().Add(dispatchBackoff(admission.ProjectionAttempts)), "updated_at": time.Now().UTC()}).Error
 			stats.Error = fmt.Errorf("project %s: %w", admission.ExecutionID, err)

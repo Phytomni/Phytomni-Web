@@ -442,7 +442,7 @@ func TestTraceTargetsReuseCanonicalProjectionAndHistoryCache(t *testing.T) {
 		},
 	}
 	service := &Service{runtimeClient: fake}
-	if err := service.projectAdmission(ctx, admission); err != nil {
+	if err := service.projectAdmission(ctx, admission, nil); err != nil {
 		t.Fatal(err)
 	}
 	fake.pageErr = errors.New("bot unavailable")

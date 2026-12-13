@@ -32,6 +32,7 @@ type canonicalMessageExecutionCommand struct {
 	SchemaVersion      int                           `json:"schema_version"`
 	ExecutionID        string                        `json:"execution_id"`
 	OwnerRef           string                        `json:"owner_ref"`
+	AuditUserID        int64                         `json:"audit_user_id,omitempty"`
 	FingerprintVersion int                           `json:"fingerprint_version"`
 	Fingerprint        string                        `json:"fingerprint"`
 	AgentSlug          string                        `json:"agent_slug"`
@@ -218,6 +219,26 @@ func (ps *Service) findExecutionAdmission(
 	}, nil
 }
 
+// AuthMiddleware supplies the owner; OperationLog resolves the numeric ID
+// before admission. Never infer it later from a possibly reassigned username.
+func executionAuditUserID(ctx context.Context, owner string) int64 {
+	if owner == "" || ctx.Value("username") != owner {
+		return 0
+	}
+	var id int64
+	switch v := ctx.Value("user_id").(type) {
+	case int64:
+		id = v
+	case int:
+		id = int64(v)
+	case float64:
+		if v > 0 && v < 1<<53 && float64(int64(v)) == v {
+			id = int64(v)
+		}
+	}
+	return max(id, 0)
+}
+
 func (ps *Service) admitExecutionCommand(
 	ctx context.Context,
 	username string,
@@ -292,6 +313,7 @@ func (ps *Service) admitExecutionCommand(
 		}
 		admitted = &v1Submission{turn: turn, requestFingerprint: baseCommand.Fingerprint}
 		command := baseCommand
+		command.AuditUserID = executionAuditUserID(ctx, username)
 		if conversationV1 {
 			envelope, err := buildExecutionConversationEnvelope(
 				ctx, tx, username, in, target, permissions, *turn,
@@ -317,10 +339,11 @@ func (ps *Service) admitExecutionCommand(
 		var currentIndex struct {
 			Value int64
 		}
+		// GORM's Scan replaces the parameter-filtering logger on this aggregate.
 		if err := tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
 			Select("COALESCE(MAX(message_index), -1) AS value").
 			Where("user_name = ? AND dialogue_id = ?", username, turn.DialogueID).
-			Scan(&currentIndex).Error; err != nil {
+			Take(&currentIndex).Error; err != nil {
 			return err
 		}
 		turnID := turn.ID

@@ -71,7 +71,7 @@ type fakeExecutionRuntimeV2 struct {
 	page          *rxBot.ExecutionEventPageV2
 	snapshot      *rxBot.ExecutionProjectionV2
 	pageErr       error
-	admitCall     int
+	admitRequests []rxBot.ExecutionAdmissionRequestV2
 	settleErr     error
 	settled       []rxBot.ContextSettlementRequest
 	settleObserve func()
@@ -83,8 +83,8 @@ type fakeExecutionRuntimeV2 struct {
 	targetMeta    rxBot.ExecutionTargetContentMetadataV2
 }
 
-func (f *fakeExecutionRuntimeV2) AdmitExecutionV2(context.Context, rxBot.ExecutionAdmissionRequestV2) (*rxBot.ExecutionAdmissionResponseV2, rxBot.ResponseMeta, error) {
-	f.admitCall++
+func (f *fakeExecutionRuntimeV2) AdmitExecutionV2(_ context.Context, request rxBot.ExecutionAdmissionRequestV2) (*rxBot.ExecutionAdmissionResponseV2, rxBot.ResponseMeta, error) {
+	f.admitRequests = append(f.admitRequests, request)
 	return f.admission, rxBot.ResponseMeta{}, f.admitErr
 }
 func (f *fakeExecutionRuntimeV2) GetExecutionSnapshotV2(context.Context, string, string) (*rxBot.ExecutionProjectionV2, rxBot.ResponseMeta, error) {
@@ -179,8 +179,8 @@ func admittedExecutionForWorker(t *testing.T, executionID string) (*Service, *fa
 func TestExecutionDispatcherAcknowledgesOnceAndBindsRun(t *testing.T) {
 	service, fake, turnID := admittedExecutionForWorker(t, "turn-worker-ack")
 	stats, err := service.DispatchExecutionOutboxOnce(context.Background(), "worker-1")
-	if err != nil || stats.Acknowledged != 1 || fake.admitCall != 1 {
-		t.Fatalf("stats=%#v calls=%d err=%v", stats, fake.admitCall, err)
+	if err != nil || stats.Acknowledged != 1 || len(fake.admitRequests) != 1 {
+		t.Fatalf("stats=%#v calls=%d err=%v", stats, len(fake.admitRequests), err)
 	}
 	var admission model.QuestionAgentExecutionAdmission
 	if err := model.DB(context.Background()).Where("turn_id = ?", turnID).Take(&admission).Error; err != nil {
@@ -190,8 +190,8 @@ func TestExecutionDispatcherAcknowledgesOnceAndBindsRun(t *testing.T) {
 		t.Fatalf("admission=%#v", admission)
 	}
 	stats, err = service.DispatchExecutionOutboxOnce(context.Background(), "worker-2")
-	if err != nil || stats.Claimed != 0 || fake.admitCall != 1 {
-		t.Fatalf("duplicate stats=%#v calls=%d err=%v", stats, fake.admitCall, err)
+	if err != nil || stats.Claimed != 0 || len(fake.admitRequests) != 1 {
+		t.Fatalf("duplicate stats=%#v calls=%d err=%v", stats, len(fake.admitRequests), err)
 	}
 }
 
@@ -598,11 +598,11 @@ func TestExecutionProjectionLeaseHasSingleClaimant(t *testing.T) {
 	if _, err := service.DispatchExecutionOutboxOnce(context.Background(), "dispatcher"); err != nil {
 		t.Fatal(err)
 	}
-	first, err := service.claimProjectionAdmission(context.Background(), "projector-1")
+	first, _, err := service.claimProjectionAdmission(context.Background(), "projector-1")
 	if err != nil || first == nil {
 		t.Fatalf("first=%#v err=%v", first, err)
 	}
-	if second, err := service.claimProjectionAdmission(context.Background(), "projector-2"); !errors.Is(err, gorm.ErrRecordNotFound) || second != nil {
+	if second, _, err := service.claimProjectionAdmission(context.Background(), "projector-2"); !errors.Is(err, gorm.ErrRecordNotFound) || second != nil {
 		t.Fatalf("second=%#v err=%v", second, err)
 	}
 }
