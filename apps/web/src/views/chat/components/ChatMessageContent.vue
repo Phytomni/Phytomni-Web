@@ -533,11 +533,10 @@ function messageLifecyclePhase(): AgentTaskLifecycle["phase"] | null {
 const effectiveLifecyclePhase = computed(() => {
   const status = reportLifecycle.value.status;
   if (
-    (props.message.botProjection || props.message.botLifecycle) &&
-    (status === "SUCCEEDED" ||
-      status === "FAILED" ||
-      status === "TIMED_OUT" ||
-      status === "CANCELLED")
+    status === "SUCCEEDED" ||
+    status === "FAILED" ||
+    status === "TIMED_OUT" ||
+    status === "CANCELLED"
   ) {
     return status;
   }
