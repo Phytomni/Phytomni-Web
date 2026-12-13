@@ -368,6 +368,20 @@ describe("ChatMessageContent branch selection (truthiness gate)", () => {
     error_code: null,
   });
 
+  it("prefers terminal history to stale active polling without a projection", () => {
+    const wrapper = mountContent(
+      {
+        role: "assistant",
+        tool_name: "AnalystAgent",
+        status: "FAILED",
+        content: "",
+      },
+      { lifecycle: lifecycle("RUNNING") }
+    );
+    expect(wrapper.get(".agent-lifecycle").text()).toBe("Failed");
+    expect(wrapper.text()).not.toContain("Running");
+  });
+
   it("uses persisted message status before lifecycle polling attaches", () => {
     for (const tool_name of [
       "GeneNetworkAgent",
