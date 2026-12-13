@@ -543,6 +543,10 @@ export function useSendMessage(opts: {
     };
 
     const sendingMessages = chatState.renderedChat.messages;
+    const turnStart = sendingMessages.length;
+    // A rejected turn can still be visible without a persisted conversation.
+    const localDraft =
+      isLocalStorageChat(sendingDialogueId) && preRequestHistoryIds.size === 0;
     sendingMessages.push(userMessage);
 
     const sendingTitle = currentMessage;
@@ -601,7 +605,7 @@ export function useSendMessage(opts: {
 
     const discardRejectedLocalDraft = (): void => {
       clearPendingTurnIdentity(chatState, clientTurnId, draftFingerprint);
-      if (isLocalStorageChat(sendingDialogueId)) {
+      if (localDraft) {
         clearPendingChat(sendingDialogueId);
         removePendingChatListEntry(chatList.value, sendingDialogueId);
       }
@@ -622,13 +626,8 @@ export function useSendMessage(opts: {
       );
     };
 
-    if (isNewChat && isLocalStorageChat(sendingDialogueId)) {
-      const pendingMessages = sendingMessages as unknown as Array<{
-        role: string;
-        content: string;
-        [key: string]: unknown;
-      }>;
-      writePendingChat(sendingDialogueId, pendingMessages, {
+    if (localDraft) {
+      writePendingChat(sendingDialogueId, [userMessage], {
         title: sendingTitle,
         mode: capturedMode,
         onError: () => {
@@ -1323,15 +1322,10 @@ export function useSendMessage(opts: {
         // Snapshot the accepted turn so a later refresh can reopen this
         // still-local `new_*` row. Reconciliation may still replace the
         // record with the server dialogue id below.
-        if (
-          acceptedTurn &&
-          isNewChat &&
-          isLocalStorageChat(sendingDialogueId) &&
-          !identityAlreadyReconciled
-        ) {
+        if (acceptedTurn && localDraft && !identityAlreadyReconciled) {
           writePendingChat(
             sendingDialogueId,
-            sendingMessages as unknown as Array<{
+            sendingMessages.slice(turnStart) as unknown as Array<{
               role: string;
               content: string;
               [key: string]: unknown;
