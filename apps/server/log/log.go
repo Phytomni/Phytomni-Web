@@ -2,6 +2,7 @@ package log
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,15 +35,11 @@ var (
 	loggerMu      sync.Mutex
 	loggerClosers []io.Closer
 
-	config Config
-
 	stdout = filepath.Base(os.Stdout.Name())
 
 	stderr = filepath.Base(os.Stderr.Name())
 
 	defaultMaxSize = 1 << 9
-
-	enableLevel zapcore.Level
 )
 
 func init() {
@@ -53,6 +50,7 @@ func InitFromViper() error {
 	loggerMu.Lock()
 	defer loggerMu.Unlock()
 
+	var config Config
 	if err := viper.UnmarshalKey("log", &config); err != nil {
 		return err
 	}
@@ -62,6 +60,7 @@ func InitFromViper() error {
 		maxSize = defaultMaxSize
 	}
 
+	var enableLevel zapcore.Level
 	switch config.Level {
 
 	case "debug":
@@ -124,22 +123,33 @@ func InitFromViper() error {
 	if previousLogger != nil {
 		_ = previousLogger.Sync()
 	}
+	var closeErr error
 	for _, closer := range previousClosers {
-		_ = closer.Close()
+		closeErr = errors.Join(closeErr, closer.Close())
 	}
-	return nil
+	return closeErr
 }
 
 func Logger() *zap.Logger {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 	return logger
 }
 
 // ReplaceLoggerForTest swaps the process logger for a test observer.
 // The caller must restore via the returned function.
 func ReplaceLoggerForTest(next *zap.Logger) func() {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 	previous := logger
 	logger = next
-	return func() { logger = previous }
+	return func() {
+		loggerMu.Lock()
+		defer loggerMu.Unlock()
+		if logger == next {
+			logger = previous
+		}
+	}
 }
 
 func Flush() {
@@ -149,10 +159,10 @@ func Flush() {
 }
 
 func Sugar() *zap.SugaredLogger {
-	return logger.Sugar()
+	return Logger().Sugar()
 }
 
 func SugarContext(ctx context.Context) *zap.SugaredLogger {
 	requestID, _ := utils.RequestID(ctx)
-	return logger.Sugar().With("request_id", requestID)
+	return Sugar().With("request_id", requestID)
 }
