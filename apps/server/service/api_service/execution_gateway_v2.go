@@ -372,6 +372,16 @@ func (ps *Service) ExecutionCancelV2(ctx context.Context, username, executionID 
 				Where("user_name = ? AND execution_id = ? AND message_type = ? AND delete_at IS NULL", username, executionID, "assistant").
 				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error
 		})
+		if errors.Is(err, ErrExecutionCancelConflict) {
+			// A competing cancellation can commit between authorization and the conditional update.
+			current, readErr := authorizeExecution(ctx, username, executionID)
+			if readErr != nil {
+				return nil, readErr
+			}
+			if current.RunID == nil && current.TerminalStatus != nil && *current.TerminalStatus == "cancelled" {
+				return confirmed, nil
+			}
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -7,6 +7,8 @@ import (
 
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
+
+	"gorm.io/gorm"
 )
 
 func TestExecutionCancelBeforeDispatch(t *testing.T) {
@@ -30,6 +32,30 @@ func TestExecutionCancelBeforeDispatch(t *testing.T) {
 	var turn model.ConversationTurnV2
 	if err := model.DB(ctx).Where("id = ?", turnID).Take(&turn).Error; err != nil || turn.Status != "cancelled" {
 		t.Fatalf("turn status=%q err=%v", turn.Status, err)
+	}
+}
+
+func TestExecutionCancelConcurrentDuplicate(t *testing.T) {
+	const id = "cancel-overlap"
+	ctx := context.Background()
+	service, _, _ := admittedExecutionForWorker(t, id)
+	// Finish a competing cancellation after the initial read but before the claim.
+	competed := false
+	err := model.Default().Callback().Query().After("gorm:query").Register("test:overlap_cancel", func(tx *gorm.DB) {
+		if _, ok := tx.Statement.Dest.(*executionAdmission); !ok || competed {
+			return
+		}
+		competed = true
+		if _, err := service.ExecutionCancelV2(ctx, "alice", id, rxBot.ExecutionCancelRequestV2{RequestID: "winner"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply, err := service.ExecutionCancelV2(ctx, "alice", id, rxBot.ExecutionCancelRequestV2{RequestID: "duplicate"})
+	if err != nil || !competed || reply == nil || reply.RequestID != "duplicate" || reply.CancellationOutcome != "confirmed" {
+		t.Fatalf("overlapping cancellation: response=%#v err=%v", reply, err)
 	}
 }
 
