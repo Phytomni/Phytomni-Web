@@ -171,25 +171,26 @@ describe("ChatActivity", () => {
     expect(w.find("[data-testid='slot-body']").text()).toBe("analyst body");
   });
 
+  const lifecycle = (
+    phase: AgentTaskLifecycle["phase"]
+  ): AgentTaskLifecycle => ({
+    id: 9,
+    phase,
+    terminal: ["SUCCEEDED", "FAILED", "TIMED_OUT", "CANCELLED"].includes(phase),
+    child_task_count: 0,
+    child_work_accepted: false,
+    report_revision: 0,
+    artifact_summary: {
+      image_count: 0,
+      output_directory_count: 0,
+      has_report: false,
+    },
+    reconciliation: "FRESH",
+    tracking_degraded: false,
+    error_code: null,
+  });
+
   it("prefers a public lifecycle phase and announces it without hiding slot content", () => {
-    const lifecycle = (
-      phase: AgentTaskLifecycle["phase"]
-    ): AgentTaskLifecycle => ({
-      id: 9,
-      phase,
-      terminal: ["SUCCEEDED", "FAILED", "CANCELLED"].includes(phase),
-      child_task_count: 0,
-      child_work_accepted: false,
-      report_revision: 0,
-      artifact_summary: {
-        image_count: 0,
-        output_directory_count: 0,
-        has_report: false,
-      },
-      reconciliation: "FRESH",
-      tracking_degraded: false,
-      error_code: null,
-    });
     for (const [phase, label] of [
       ["PREPARING", "Preparing"],
       ["RUNNING", "Running"],
@@ -241,6 +242,29 @@ describe("ChatActivity", () => {
       "is-running"
     );
   });
+
+  it.each([
+    ["SUCCEEDED", "Succeeded"],
+    ["FAILED", "Failed"],
+    ["TIMED_OUT", "Timed out"],
+    ["CANCELLED", "Cancelled"],
+  ] as const)(
+    "lets %s override a stale streaming hint",
+    async (phase, label) => {
+      const wrapper = mountActivity({
+        stateKey,
+        streaming: true,
+        lifecycle: lifecycle("FINALIZING"),
+      });
+      const status = wrapper.get(".chat-activity__status");
+      expect(status.classes()).toContain("is-running");
+
+      await wrapper.setProps({ lifecycle: lifecycle(phase) });
+      expect(status.text()).toBe(label);
+      expect(status.classes()).toContain("is-done");
+      expect(status.classes()).not.toContain("is-running");
+    }
+  );
 
   it("uses semantic tokens for a compact timeline instead of nested cards", () => {
     const styles = ACTIVITY_SOURCE.slice(ACTIVITY_SOURCE.indexOf("<style"));

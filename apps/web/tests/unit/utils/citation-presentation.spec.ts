@@ -285,6 +285,41 @@ describe("canonical citation presentation", () => {
     ])
       expect(decodeCitationPresentation(value)).toBeNull();
   });
+  it("rejects unknown presentation, run and link fields", () => {
+    for (const value of [
+      { ...p, provider_payload: "private" },
+      { ...p, runs: [{ text: "Title", html: "<b>Title</b>" }] },
+      { ...p, links: [{ ...p.links[0], file_id: "private" }] },
+    ]) {
+      expect(decodeCitationPresentation(value)).toBeNull();
+    }
+  });
+  it("bounds run count, text, total text, link count and URL length in code points", () => {
+    const text = "\u{10400}".repeat(4096);
+    const runs = Array.from({ length: 4 }, () => ({ text }));
+    const href = "https://example.org/".padEnd(2048, "x");
+    const links = Array.from({ length: 16 }, () => ({
+      label: "Article",
+      href,
+    }));
+    const shortRuns = Array.from({ length: 256 }, () => ({ text: "x" }));
+    for (const value of [
+      { runs, links },
+      { runs: shortRuns, links: [] },
+    ]) {
+      expect(decodeCitationPresentation(value)).toEqual(value);
+    }
+    for (const value of [
+      { ...p, runs: [{ text: "bad\u0000text" }] },
+      { ...p, runs: [...shortRuns, { text: "x" }] },
+      { ...p, runs: [{ text: text + "x" }] },
+      { ...p, runs: [...runs, { text: "x" }] },
+      { ...p, links: [...links, p.links[0]] },
+      { ...p, links: [{ label: "Article", href: href + "x" }] },
+    ]) {
+      expect(decodeCitationPresentation(value)).toBeNull();
+    }
+  });
   it("strictly decodes canonical journal rows and rejects non-journal fields", () => {
     expect(
       decodeJournalCitationReferences([
@@ -351,6 +386,54 @@ describe("canonical citation presentation", () => {
       { citation: p },
     ]);
     expect(decodeCitationDocuments(null)).toBeUndefined();
+  });
+  it("keeps only bounded citation metadata without rebuilding rejected slots", () => {
+    const valid = {
+      title: "\u{10400}".repeat(512),
+      au: "Author",
+      ti: "Title",
+      so: "Source",
+      vl: 1.5,
+      bp: 1,
+      ep: null,
+      ar: "42",
+      py: 2026,
+      di: "10.1000/example",
+      dl: "https://example.org/article",
+      pm: Number.MAX_SAFE_INTEGER,
+      formatted_citation: "\u{10400}".repeat(4096),
+      doi_missing: false,
+      citation: p,
+    };
+    expect(
+      decodeCitationDocuments([
+        { ...valid, provider_payload: { private: true } },
+        { title: "Legacy", formatted_citation: "*untrusted formatting*" },
+        { title: "Invalid", citation: { ...p, file_id: "private" } },
+        {
+          title: "x".repeat(513),
+          au: "bad\u0000text",
+          ti: ["Title"],
+          vl: Infinity,
+          bp: Number.MAX_SAFE_INTEGER + 1,
+          ep: false,
+          formatted_citation: "x".repeat(4097),
+          doi_missing: "yes",
+          citation: p,
+        },
+        { formatted_citation: "bad\u0000text", doi_missing: true },
+      ])
+    ).toStrictEqual([
+      valid,
+      {
+        title: "Legacy",
+        formatted_citation: "*untrusted formatting*",
+        citation: null,
+      },
+      { title: "Invalid", citation: null },
+      { citation: p },
+      { doi_missing: true, citation: null },
+    ]);
   });
   it("never reconstructs presentation from metadata or formatted text", () => {
     expect(
