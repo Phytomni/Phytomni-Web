@@ -745,6 +745,64 @@ func (ps *Service) claimProjectionAdmission(ctx context.Context, workerID string
 	return &row.QuestionAgentExecutionAdmission, command, nil
 }
 
+func validateProjectionSelection(
+	command *canonicalMessageExecutionCommand,
+	admission model.QuestionAgentExecutionAdmission,
+	snapshot *rxBot.ExecutionProjectionV2,
+	page *rxBot.ExecutionEventPageV2,
+) error {
+	// Only command-backed turns carry a frozen selection contract.
+	if admission.TurnID == nil && admission.FingerprintVersion != executionFingerprintVersion && snapshot.ContextStage == nil {
+		return nil
+	}
+	if command == nil || command.OwnerRef != admission.UserName || command.ExecutionID != admission.ExecutionID ||
+		command.FingerprintVersion != admission.FingerprintVersion || command.Fingerprint != admission.RequestFingerprint {
+		return errors.New("invalid projection command binding")
+	}
+	envelope := command.Conversation
+	slug := snapshot.AgentSlug
+	if stage := snapshot.ContextStage; stage != nil {
+		if envelope == nil || envelope.TurnID != stage.TurnID {
+			return errors.New("invalid projected context binding")
+		}
+		if slug == "" || slug == expertRouterAgentSlug {
+			slug, _ = rxBot.SlugFor(stage.SelectedAgentID)
+		}
+		if stage.SelectedAgentID == "" || slugToToolName[slug] != stage.SelectedAgentID {
+			return ErrExpertRouteContract
+		}
+	}
+	if command.AgentSlug != expertRouterAgentSlug && slug != "" && slug != command.AgentSlug {
+		return ErrExpertRouteContract
+	}
+	if command.Mode != "expert" && command.AgentSlug != expertRouterAgentSlug {
+		return nil
+	}
+	// A router can queue or fail before selecting an agent. Its lifecycle
+	// is not evidence of a selection and must not carry any agent output.
+	if slug == "" || slug == expertRouterAgentSlug {
+		if snapshot.OutputRevision != 0 || snapshot.OutputOffset != 0 || len(snapshot.Results) != 0 ||
+			len(snapshot.Targets) != 0 || snapshot.Status == "succeeded" || snapshot.Status == "partial" {
+			return ErrExpertRouteContract
+		}
+		for _, event := range page.Items {
+			if !strings.HasPrefix(event.Type, "execution.") || event.Target != nil {
+				return ErrExpertRouteContract
+			}
+		}
+		return nil
+	}
+	tool, err := validateExpertResolvedTool(slug, command.AllowedTools, command.RequestedTool)
+	if err != nil {
+		return err
+	}
+	if envelope != nil && (!containsAgentTool(envelope.AllowedAgentIDs, tool) ||
+		envelope.RequestedAgentID != nil && *envelope.RequestedAgentID != tool) {
+		return ErrExpertRouteContract
+	}
+	return nil
+}
+
 func (ps *Service) projectAdmission(worker context.Context, admission model.QuestionAgentExecutionAdmission, command *canonicalMessageExecutionCommand) error {
 	page, _, err := ps.executionRuntimeClient().GetExecutionEventsV2(worker, admission.UserName, admission.ExecutionID, admission.LatestCursor, 200)
 	if err != nil {
@@ -757,12 +815,18 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 	if admission.BotRunID != nil && snapshot.RunID != "" && *admission.BotRunID != snapshot.RunID {
 		return errors.New("execution Bot correlation changed")
 	}
+	if err := validateProjectionSelection(command, admission, snapshot, page); err != nil {
+		return err
+	}
 	projectionJSON, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
 	}
 	now := time.Now().UTC()
-	contextPending := snapshot.ContextStage != nil &&
+	caughtUp := !page.HasMore && page.NextAfterSeq >= snapshot.LatestSeq
+	finalResponse := caughtUp && snapshot.Terminal != nil &&
+		(snapshot.Terminal.Status == "succeeded" || snapshot.Terminal.Status == "partial")
+	settleContext := finalResponse && snapshot.ContextStage != nil &&
 		snapshot.ContextStage.ProposedBusinessContextVersion > admission.ContextRevision
 	ctx := command.auditContext(worker)
 	err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
@@ -813,19 +877,33 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 		if messageContent != nil {
 			messageRevision, messageOffset = messageContent.Revision, messageContent.Offset
 		}
+		requireMessage := finalResponse && (settleContext || snapshot.OutputRevision > 0 || snapshot.OutputOffset > 0 || messageContent != nil)
+		if requireMessage && (expectedAssistantID == "" || messageContent == nil || !messageContent.Complete ||
+			messageRevision < snapshot.OutputRevision || messageOffset < snapshot.OutputOffset) {
+			return errors.New("final projected response incomplete")
+		}
 		updates := map[string]any{
-			"status": snapshot.Status, "latest_cursor": page.NextAfterSeq,
-			"projection_revision": snapshot.LatestSeq, "projection_json": string(projectionJSON),
+			"latest_cursor": page.NextAfterSeq,
 			"dispatch_revision": gorm.Expr(
 				"CASE WHEN dispatch_revision < ? THEN ? ELSE dispatch_revision END",
 				snapshot.OperationRevision,
 				snapshot.OperationRevision,
 			),
-			"content_revision": max(snapshot.OutputRevision, messageRevision),
-			"content_offset":   max(snapshot.OutputOffset, messageOffset),
-			"tracking_health":  snapshot.TrackingHealth, "last_bot_contact_at": now,
+			"tracking_health": snapshot.TrackingHealth, "last_bot_contact_at": now,
 			"projection_lease_owner": nil, "projection_lease_until": nil, "updated_at": now,
 		}
+		status := snapshot.Status
+		if snapshot.Terminal != nil && !caughtUp {
+			// The snapshot can already be terminal while the journal is still paginating.
+			status = admission.Status
+			updates["content_revision"] = max(admission.ContentRevision, messageRevision)
+			updates["content_offset"] = max(admission.ContentOffset, messageOffset)
+		} else {
+			updates["projection_revision"], updates["projection_json"] = snapshot.LatestSeq, string(projectionJSON)
+			updates["content_revision"] = max(snapshot.OutputRevision, messageRevision)
+			updates["content_offset"] = max(snapshot.OutputOffset, messageOffset)
+		}
+		updates["status"] = status
 		if snapshot.RunID != "" {
 			updates["bot_run_id"] = gorm.Expr("COALESCE(bot_run_id, ?)", snapshot.RunID)
 		}
@@ -834,7 +912,7 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 			nextProjectionAt = now
 		}
 		updates["next_projection_at"] = nextProjectionAt
-		if snapshot.Terminal != nil && !contextPending && !page.HasMore && page.NextAfterSeq >= snapshot.LatestSeq {
+		if snapshot.Terminal != nil && caughtUp && !settleContext {
 			updates["terminal_status"] = snapshot.Terminal.Status
 			updates["terminal_at"] = now
 		}
@@ -849,11 +927,11 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 		}
 		if admission.AssistantMessageID != nil {
 			timelineUpdates := map[string]any{
-				"status":     snapshot.Status,
+				"status":     status,
 				"updated_at": now,
 			}
 			timelineQuery := tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
-				Where("user_name = ? AND execution_id = ? AND message_id = ?", admission.UserName, admission.ExecutionID, *admission.AssistantMessageID)
+				Where("user_name = ? AND execution_id = ? AND message_id = ? AND message_type = ? AND delete_at IS NULL", admission.UserName, admission.ExecutionID, *admission.AssistantMessageID, "assistant")
 			if messageContent != nil {
 				timelineUpdates["content"] = messageContent.Text
 				timelineUpdates["content_revision"] = messageContent.Revision
@@ -869,13 +947,25 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 				}
 				timelineQuery = timelineQuery.Where("content_revision < ? OR (content_revision = ? AND content_offset <= ?)", messageContent.Revision, messageContent.Revision, messageContent.Offset)
 			}
-			if result := timelineQuery.Updates(timelineUpdates); result.Error != nil {
+			result := timelineQuery.Session(&gorm.Session{}).Updates(timelineUpdates)
+			if result.Error != nil {
 				return result.Error
+			}
+			if requireMessage && result.RowsAffected == 0 {
+				// MySQL reports no changes on an identical same-second settlement retry.
+				delete(timelineUpdates, "updated_at")
+				var matched int64
+				if err := timelineQuery.Where(timelineUpdates).Count(&matched).Error; err != nil {
+					return err
+				}
+				if matched != 1 {
+					return errors.New("final projected response not persisted")
+				}
 			}
 		}
 		if err := tx.WithContext(ctx).Model(&model.ConversationTurnV2{}).
 			Where("user_name = ? AND execution_id = ? AND delete_at IS NULL", admission.UserName, admission.ExecutionID).
-			Updates(map[string]any{"status": snapshot.Status, "updated_at": now}).Error; err != nil {
+			Updates(map[string]any{"status": status, "updated_at": now}).Error; err != nil {
 			return err
 		}
 		if err := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionOutbox{}).
@@ -889,7 +979,7 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 		}
 		return nil
 	})
-	if err != nil || !contextPending {
+	if err != nil || !settleContext {
 		return err
 	}
 	return ps.acknowledgeProjectedContext(worker, admission, snapshot, command)
