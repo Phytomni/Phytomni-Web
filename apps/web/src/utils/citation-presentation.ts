@@ -60,15 +60,28 @@ export function decodeCitationPresentation(
 ): CitationPresentation | null {
   if (
     !isRecord(value) ||
+    Object.keys(value).some((key) => key !== "runs" && key !== "links") ||
     !Array.isArray(value.runs) ||
-    !Array.isArray(value.links)
+    value.runs.length > 256 ||
+    !Array.isArray(value.links) ||
+    value.links.length > 16
   )
     return null;
   const runs: CitationRun[] = [];
+  let textLength = 0;
   for (const run of value.runs) {
     if (
       !isRecord(run) ||
+      Object.keys(run).some(
+        (key) =>
+          key !== "text" &&
+          key !== "bold" &&
+          key !== "italic" &&
+          key !== "vertical"
+      ) ||
       typeof run.text !== "string" ||
+      [...run.text].length > 4096 ||
+      run.text.includes("\u0000") ||
       (run.bold !== undefined && typeof run.bold !== "boolean") ||
       (run.italic !== undefined && typeof run.italic !== "boolean") ||
       (run.vertical !== undefined &&
@@ -76,6 +89,8 @@ export function decodeCitationPresentation(
         run.vertical !== "subscript")
     )
       return null;
+    textLength += [...run.text].length;
+    if (textLength > 16_384) return null;
     runs.push({
       text: run.text,
       ...(run.bold !== undefined ? { bold: run.bold } : {}),
@@ -88,9 +103,11 @@ export function decodeCitationPresentation(
   for (const link of value.links) {
     if (
       !isRecord(link) ||
+      Object.keys(link).some((key) => key !== "label" && key !== "href") ||
       typeof link.label !== "string" ||
       !LINK_LABELS.has(link.label) ||
       typeof link.href !== "string" ||
+      [...link.href].length > 2048 ||
       !isCitationHref(link.href)
     )
       return null;
