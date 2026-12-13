@@ -51,6 +51,8 @@ function needsHistoryHydration(
 
 export interface RemoteAgentLifecycleRun {
   state: Ref<BotRemoteAgentRunState>;
+  /** Only bound while the lifecycle owns the execution stream. */
+  executionRun?: ComputedRef<ExecutionRunState | null>;
   hydrate: (
     projection: BotRunProjection,
     identity?: Partial<RemoteAgentRunIdentity>
@@ -337,6 +339,9 @@ export function useRemoteAgentLifecycle(options: {
   };
 
   const stopExecutionTracking = (): void => {
+    if (Object.is(options.run.executionRun, executionRun)) {
+      delete options.run.executionRun;
+    }
     if (trackedExecutionId && trackedExecutionDialogueId) {
       executionEvents.disposeRun(
         trackedExecutionDialogueId,
@@ -380,6 +385,7 @@ export function useRemoteAgentLifecycle(options: {
           stopExecutionTracking();
           trackedExecutionId = executionId;
           trackedExecutionDialogueId = dialogueId;
+          options.run.executionRun = executionRun;
           void executionEvents.attachExecution(dialogueId, executionId);
         }
         if (
@@ -472,7 +478,12 @@ export function useRemoteAgentLifecycle(options: {
   const snapshot = computed(() => {
     const rowId = trackedRowId.value;
     if (rowId && executionRun.value) {
-      return executionSnapshot(rowId, executionRun.value);
+      const snapshot = executionSnapshot(rowId, executionRun.value);
+      if (options.run.state.value.phase === "cancelled") {
+        snapshot.phase = "CANCELLED";
+        snapshot.terminal = true;
+      }
+      return snapshot;
     }
     return rowId ? (lifecycle.snapshots.value[rowId] ?? null) : null;
   });

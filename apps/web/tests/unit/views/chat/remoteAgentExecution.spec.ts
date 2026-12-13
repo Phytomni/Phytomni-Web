@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ElMessage } from "element-plus";
+import { postExecutionAction } from "@/api/execution-events";
+import i18n from "@/locales";
 import {
   useBotRemoteAgentRun,
   type RemoteAgentChatState,
 } from "@/views/chat/composables/useBotRemoteAgentRun";
 import { useRemoteAgentLifecycle } from "@/views/chat/composables/useRemoteAgentLifecycle";
+import { deferred } from "../../../helpers/mockFactories";
 
 const transport = vi.hoisted(() => ({
   submit: vi.fn(),
@@ -112,12 +116,22 @@ function terminalEvents(executionId: string, status = "succeeded") {
   ];
 }
 
-function stream(events: unknown[]) {
+function cancellationReceipt(executionId: string, overrides = {}) {
+  return {
+    schema_version: 2,
+    execution_id: executionId,
+    request_id: transport.request.mock.calls[0][0].data.request_id,
+    status: "cancelled",
+    cancellation_outcome: "confirmed",
+    supervisor_revision: 0,
+    ...overrides,
+  };
+}
+
+function stream(events: unknown[], name = "execution_event") {
   return new Response(
     events
-      .map(
-        (event) => `event: execution_event\ndata: ${JSON.stringify(event)}\n\n`
-      )
+      .map((event) => `event: ${name}\ndata: ${JSON.stringify(event)}\n\n`)
       .join(""),
     { headers: { "Content-Type": "text/event-stream" } }
   );
@@ -127,10 +141,12 @@ describe("dedicated product execution V2", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.resetAllMocks();
+    vi.spyOn(ElMessage, "error").mockImplementation(vi.fn());
     transport.submit.mockImplementation(async ({ data }) => admission(data));
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -175,6 +191,215 @@ describe("dedicated product execution V2", () => {
       expect(owned.botLifecycle?.finalReport).toBe(report);
       expect(transport.request).not.toHaveBeenCalled();
       expect(transport.submit).toHaveBeenCalledOnce();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("accepts only matching raw V2 action receipts", async () => {
+    const action = {
+      executionId: "turn-action",
+      actionId: "action-1",
+      expectedRevision: 7,
+      surfaceId: "surface-1",
+      widget: "choice",
+      payload: { choice: "a" },
+    };
+    const receipt = {
+      schema_version: 2,
+      execution_id: action.executionId,
+      operation_id: action.actionId,
+      status: "running",
+      supervisor_revision: 8,
+    };
+    transport.request.mockResolvedValueOnce(receipt);
+    await expect(postExecutionAction(action)).resolves.toEqual(receipt);
+    for (const invalid of [
+      { code: 200, data: receipt },
+      { ...receipt, operation_id: "other" },
+      { ...receipt, schema_version: 1 },
+      { ...receipt, supervisor_revision: -1 },
+    ]) {
+      transport.request.mockResolvedValueOnce(invalid);
+      await expect(postExecutionAction(action)).rejects.toThrow(TypeError);
+    }
+  });
+
+  it.each(["conflict", "best_effort"])(
+    "requests cancellation at the tracked revision and keeps tracking after %s",
+    async (outcome) => {
+      const owned: RemoteAgentChatState = {};
+      const { run, lifecycle } = workspace(owned);
+      transport.stream.mockImplementationOnce(async ({ executionId }) =>
+        stream(
+          [
+            {
+              schema_version: 2,
+              execution_id: executionId,
+              status: "running",
+              latest_seq: 0,
+              output_revision: 3,
+              output_offset: 0,
+              operation_revision: 7,
+              tracking_health: "healthy",
+              results: [],
+              targets: [],
+            },
+          ],
+          "execution_snapshot"
+        )
+      );
+      try {
+        await run.submit(query);
+        await vi.advanceTimersByTimeAsync(0);
+        const executionId = transport.stream.mock.calls[0][0].executionId;
+        const before = run.state.value;
+        if (outcome === "conflict") {
+          transport.request.mockRejectedValueOnce({
+            response: { status: 409 },
+          });
+        } else {
+          transport.request.mockImplementationOnce(async () =>
+            cancellationReceipt(executionId, {
+              status: "running",
+              cancellation_outcome: outcome,
+            })
+          );
+        }
+        run.cancel();
+        expect(transport.request).toHaveBeenCalledExactlyOnceWith({
+          url: `/api/v1/executions/${executionId}/cancel`,
+          method: "post",
+          suppressErrorToast: true,
+          data: {
+            request_id: expect.stringMatching(/^cancel-.+/),
+            expected_revision: 7,
+            reason: "user_requested",
+          },
+        });
+        expect(run.state.value).toBe(before);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.state.value.phase).toBe("running");
+        expect(owned.generationStopped).toBe(false);
+        expect(owned.botLifecycle?.status).toBe("RUNNING");
+        expect(transport.stream.mock.calls[0][0].signal.aborted).toBe(false);
+        if (outcome === "conflict") {
+          expect(ElMessage.error).toHaveBeenCalledWith(
+            i18n.global.t("chat.execution.cancelFailed")
+          );
+        } else {
+          expect(ElMessage.error).not.toHaveBeenCalled();
+        }
+      } finally {
+        lifecycle.dispose();
+      }
+    }
+  );
+
+  it.each([
+    ["matching", {}, "cancelled"],
+    ["wrong request", { request_id: "cancel-other" }, "running"],
+    ["wrong execution", { execution_id: "turn-other" }, "running"],
+    ["not cancelled", { status: "succeeded" }, "running"],
+    ["not confirmed", { cancellation_outcome: "best_effort" }, "running"],
+  ] as const)(
+    "handles a %s cancellation receipt before dispatch without a Bot event",
+    async (_, overrides, phase) => {
+      const owned: RemoteAgentChatState = {};
+      const { run, lifecycle } = workspace(owned);
+      transport.stream.mockReturnValueOnce(deferred<Response>().promise);
+      try {
+        await run.submit(query);
+        const { executionId, signal } = transport.stream.mock.calls[0][0];
+        expect(lifecycle.snapshot.value?.phase).toBe("PREPARING");
+        transport.request.mockImplementationOnce(async () =>
+          cancellationReceipt(executionId, overrides)
+        );
+        run.cancel();
+        expect(run.state.value.phase).toBe("running");
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.state.value.phase).toBe(phase);
+        expect(owned.botLifecycle?.status).toBe(phase.toUpperCase());
+        expect(lifecycle.snapshot.value).toMatchObject({
+          phase: phase === "cancelled" ? "CANCELLED" : "PREPARING",
+          terminal: phase === "cancelled",
+        });
+        expect(signal.aborted).toBe(phase === "cancelled");
+      } finally {
+        lifecycle.dispose();
+      }
+    }
+  );
+
+  it.each(["succeeded", "cancelled"])(
+    "preserves the %s execution event over a late cancellation receipt",
+    async (status) => {
+      const { run, lifecycle } = workspace({});
+      const events = deferred<Response>();
+      const receipt = deferred<unknown>();
+      transport.stream.mockReturnValueOnce(events.promise);
+      transport.request.mockReturnValueOnce(receipt.promise);
+      try {
+        await run.submit(query);
+        const executionId = transport.stream.mock.calls[0][0].executionId;
+        run.cancel();
+        expect(run.state.value.phase).toBe("running");
+        events.resolve(stream(terminalEvents(executionId, status)));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.state.value.phase).toBe(status);
+        receipt.resolve(cancellationReceipt(executionId));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(run.state.value.phase).toBe(status);
+        expect(ElMessage.error).not.toHaveBeenCalled();
+        expect(run.state.value.finalReport).toBe(
+          status === "succeeded" ? report : ""
+        );
+        expect(run.cancel()).toBe(false);
+        expect(transport.request).toHaveBeenCalledOnce();
+      } finally {
+        lifecycle.dispose();
+      }
+    }
+  );
+
+  it("ignores an otherwise confirmed receipt after reset and resubmission", async () => {
+    const { run, lifecycle } = workspace({});
+    const receipt = deferred<unknown>();
+    transport.stream.mockReturnValue(deferred<Response>().promise);
+    transport.request.mockReturnValueOnce(receipt.promise);
+    try {
+      await run.submit(query);
+      const { executionId } = transport.stream.mock.calls[0][0];
+      run.cancel();
+      lifecycle.reset();
+      run.reset();
+      await run.submit(query);
+      const replacement = run.state.value;
+      expect(replacement.executionId).not.toBe(executionId);
+      receipt.resolve(cancellationReceipt(executionId));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run.state.value).toBe(replacement);
+      expect(run.state.value.phase).toBe("running");
+      expect(ElMessage.error).not.toHaveBeenCalled();
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it("does not cancel a stale or detached execution", async () => {
+    const owned: RemoteAgentChatState = {};
+    const { run, lifecycle } = workspace(owned);
+    transport.stream.mockReturnValueOnce(deferred<Response>().promise);
+    try {
+      await run.submit(query);
+      const executionId = owned.executionId;
+      owned.executionId = "turn-replacement";
+      expect(run.cancel()).toBe(false);
+      owned.executionId = executionId;
+      lifecycle.reset();
+      expect(run.cancel()).toBe(false);
+      expect(transport.request).not.toHaveBeenCalled();
+      expect(run.state.value.phase).toBe("running");
     } finally {
       lifecycle.dispose();
     }

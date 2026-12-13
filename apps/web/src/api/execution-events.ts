@@ -1,6 +1,8 @@
 import i18n from "@/locales";
+import { isRecord } from "@/api/contracts";
 import { requestApi, type ApiEnvelope } from "@/api/types";
 import { getToken } from "@/utils/auth";
+import request from "@/utils/request";
 import {
   decodeExecutionEvent,
   decodeExecutionEventPage,
@@ -191,6 +193,38 @@ export function openExecutionEventStreamById(data: {
   );
 }
 
+// The two control endpoints return a raw HTTP 202 operation receipt.
+async function postExecutionOperation(
+  executionId: string,
+  operation: "actions" | "cancel",
+  data: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const receipt = await request<unknown>({
+    url: publicExecutionURL(executionId, operation),
+    method: "post",
+    data,
+    suppressErrorToast: true,
+  });
+  if (
+    !isRecord(receipt) ||
+    receipt.schema_version !== 2 ||
+    receipt.execution_id !== executionId ||
+    (operation === "cancel"
+      ? receipt.request_id !== data.request_id
+      : receipt.operation_id !== data.action_id) ||
+    typeof receipt.status !== "string" ||
+    !receipt.status.trim() ||
+    typeof receipt.supervisor_revision !== "number" ||
+    !Number.isSafeInteger(receipt.supervisor_revision) ||
+    receipt.supervisor_revision < 0 ||
+    (receipt.cancellation_outcome !== undefined &&
+      typeof receipt.cancellation_outcome !== "string")
+  ) {
+    throw new TypeError("Invalid execution operation receipt");
+  }
+  return receipt;
+}
+
 export function postExecutionAction(data: {
   executionId: string;
   actionId: string;
@@ -198,25 +232,14 @@ export function postExecutionAction(data: {
   surfaceId: string;
   widget: string;
   payload: Readonly<Record<string, unknown>>;
-}): Promise<ApiEnvelope<Record<string, unknown>>> {
-  return requestApi(
-    {
-      url: publicExecutionURL(data.executionId, "actions"),
-      method: "post",
-      data: {
-        action_id: data.actionId,
-        expected_revision: data.expectedRevision,
-        surface_id: data.surfaceId,
-        widget: data.widget,
-        payload: data.payload,
-      },
-    },
-    (value) => {
-      if (typeof value !== "object" || value === null || Array.isArray(value))
-        throw new TypeError("invalid execution action response");
-      return value as Record<string, unknown>;
-    }
-  );
+}): Promise<Record<string, unknown>> {
+  return postExecutionOperation(data.executionId, "actions", {
+    action_id: data.actionId,
+    expected_revision: data.expectedRevision,
+    surface_id: data.surfaceId,
+    widget: data.widget,
+    payload: data.payload,
+  });
 }
 
 export function cancelExecution(data: {
@@ -224,21 +247,10 @@ export function cancelExecution(data: {
   requestId: string;
   expectedRevision: number;
   reason?: string;
-}): Promise<ApiEnvelope<Record<string, unknown>>> {
-  return requestApi(
-    {
-      url: publicExecutionURL(data.executionId, "cancel"),
-      method: "post",
-      data: {
-        request_id: data.requestId,
-        expected_revision: data.expectedRevision,
-        reason: data.reason ?? "user_requested",
-      },
-    },
-    (value) => {
-      if (typeof value !== "object" || value === null || Array.isArray(value))
-        throw new TypeError("invalid execution cancellation response");
-      return value as Record<string, unknown>;
-    }
-  );
+}): Promise<Record<string, unknown>> {
+  return postExecutionOperation(data.executionId, "cancel", {
+    request_id: data.requestId,
+    expected_revision: data.expectedRevision,
+    reason: data.reason ?? "user_requested",
+  });
 }

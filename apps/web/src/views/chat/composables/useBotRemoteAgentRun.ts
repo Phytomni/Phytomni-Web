@@ -1,7 +1,9 @@
 import { ref, watch, type Ref } from "vue";
+import { ElMessage } from "element-plus";
 import { runAgentProductAbortable } from "@/api/chat";
 import { isSuccessfulDataEnvelope } from "@/api/contracts";
-import { cancelTask } from "@/api/task";
+import { cancelExecution } from "@/api/execution-events";
+import i18n from "@/locales";
 import { abortRequest } from "@/utils/request";
 import {
   decodeAgentResultDelivery,
@@ -19,6 +21,7 @@ import type {
   BotResearchInputCapability,
 } from "./useBotCapabilities";
 import { useBotCapabilities } from "./useBotCapabilities";
+import type { RemoteAgentLifecycleRun } from "./useRemoteAgentLifecycle";
 import { parseBotProjection, type BotRunProjection } from "../botProjection";
 import {
   cloneBotInterop,
@@ -503,6 +506,52 @@ function capabilityLoader(
   return undefined;
 }
 
+function cancelTrackedExecution(
+  run: RemoteAgentLifecycleRun,
+  owned: RemoteAgentChatState
+): boolean {
+  const { executionId, dialogueId, messageId } = run.state.value;
+  const currentExecution = () => {
+    const live = run.executionRun?.value;
+    return live?.schemaVersion === 2 &&
+      !live.terminal &&
+      live.executionId === executionId &&
+      owned.executionId === executionId &&
+      owned.dialogueId === dialogueId &&
+      owned.messageId === messageId
+      ? live
+      : null;
+  };
+  const execution = currentExecution();
+  if (!execution) return false;
+  void cancelExecution({
+    executionId: execution.executionId,
+    requestId: `cancel-${createClientTurnId()}`,
+    expectedRevision: execution.operationRevision,
+    reason: "user_requested",
+  })
+    .then((receipt) => {
+      // A confirmed pre-dispatch cancellation has no Bot terminal event.
+      if (
+        receipt.status === "cancelled" &&
+        receipt.cancellation_outcome === "confirmed" &&
+        currentExecution()
+      ) {
+        run.state.value = {
+          ...run.state.value,
+          phase: "cancelled",
+          status: "CANCELLED",
+        };
+      }
+    })
+    .catch(() => {
+      if (currentExecution()) {
+        ElMessage.error(i18n.global.t("chat.execution.cancelFailed"));
+      }
+    });
+  return true;
+}
+
 export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
   state: Ref<BotRemoteAgentRunState>;
   submit: (input: RemoteAgentSubmitInput) => Promise<BotRunProjection | null>;
@@ -865,31 +914,15 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
   };
 
   const cancel = (): boolean => {
+    if (state.value.executionId) return cancelTrackedExecution(run, owned);
     const token = activeToken;
-    const messageId = owned.messageId ?? state.value.messageId;
-    if (
-      !messageId &&
-      !(token && !token.cancelled && owned.activeRequestId === token.id)
-    ) {
+    if (!token || token.cancelled || owned.activeRequestId !== token.id) {
       return false;
     }
     owned.generationStopped = true;
     syncCancelledOwner();
-    if (messageId) {
-      void Promise.resolve(cancelTask(messageId))
-        .catch(() => undefined)
-        .finally(() => {
-          if (token && !token.cancelled) {
-            token.cancelled = true;
-            abortRequest(token.id);
-          }
-        });
-      return true;
-    }
-    if (token && !token.cancelled) {
-      token.cancelled = true;
-      abortRequest(token.id);
-    }
+    token.cancelled = true;
+    abortRequest(token.id);
     return true;
   };
 
@@ -925,5 +958,6 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     };
   };
 
-  return { state, submit, hydrate, cancel, abortTransport, reset };
+  const run = { state, submit, hydrate, cancel, abortTransport, reset };
+  return run;
 }
