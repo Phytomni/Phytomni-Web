@@ -499,6 +499,7 @@ import {
   FIXTURE_ACTIVITY_STATE_KEY,
   getPhase3COverlay,
   type Phase3CLogProps,
+  type Phase3CProgressProps,
   type Phase3COverlaySpec,
 } from "../../fixtures/chat";
 import type { TransferSnapshot } from "@/utils/transfer-progress";
@@ -849,15 +850,16 @@ function buildFixtureEvent(
 
 const progressRun = computed((): ExecutionRunState | null => {
   const overlay = phase3cOverlay.value;
-  if (!overlay || overlay.kind !== "progress" || !overlay.progress) {
+  const progress =
+    waitCotSendingProgress.value ??
+    (overlay?.kind === "progress" ? (overlay.progress ?? null) : null);
+  if (!progress) {
     return null;
   }
   const executionId = `turn-fixture-${props.fixture?.key ?? "progress"}`;
   const run = createExecutionRunState(executionId, 2);
-  const occurredAt = new Date(
-    overlay.progress.startedAt ?? Date.now()
-  ).toISOString();
-  const completed = overlay.progress.completing;
+  const occurredAt = new Date(progress.startedAt ?? Date.now()).toISOString();
+  const completed = progress.completing;
   run.status = completed ? "succeeded" : "running";
   run.delivery = "connected";
   run.startedAt = occurredAt;
@@ -1283,13 +1285,6 @@ onUnmounted(() => {
   background-color: var(--phy-bubble-assistant-bg);
   padding: 0;
   border-radius: var(--phy-radius-lg);
-}
-
-.loading-message :deep(.send-progress) {
-  width: 100%;
-  background: transparent;
-  border-color: transparent;
-  box-shadow: none;
 }
 
 .chat-main-layout,

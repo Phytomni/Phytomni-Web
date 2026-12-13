@@ -63,7 +63,7 @@ capture_fixture() {
     agent-browser --session "${SESSION}" wait --fn \
         "document.querySelector('[data-testid=chat-visual-root]')?.dataset.fixtureReady === 'true'"
     agent-browser --session "${SESSION}" wait --fn \
-        "document.querySelector('[data-test=send-progress]') !== null"
+        "document.querySelector('.execution-rail, .agent-lifecycle[role=status]') !== null"
     agent-browser --session "${SESSION}" wait 450
     agent-browser --session "${SESSION}" screenshot \
         "${EVIDENCE_DIR}/${stem}.png"

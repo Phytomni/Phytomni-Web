@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { flushPromises } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, type Component } from "vue";
 import {
   CHAT_VISUAL_FIXTURE_KEYS,
   CHAT_VISUAL_LOCALES,
@@ -32,6 +32,10 @@ import {
   isPhase3CFixtureKey,
   getPhase3COverlay,
 } from "../../../fixtures/chat";
+import {
+  WAIT_COT_POLLABLE_KEYS,
+  WAIT_COT_SENDING_KEYS,
+} from "../../../visual/chat/wait-cot-fixtures";
 import zhCN from "@/locales/langs/zh-CN";
 import { createTestAppContext } from "../../../helpers/test-app-context";
 
@@ -77,6 +81,10 @@ const UPLOAD_ASSERT_SOURCE = readFileSync(
 );
 const UPLOAD_CAPTURE_SOURCE = readFileSync(
   resolve(VISUAL_CHAT, "capture-upload-matrix.sh"),
+  "utf8"
+);
+const WAIT_COT_CAPTURE_SOURCE = readFileSync(
+  resolve(VISUAL_CHAT, "capture-wait-cot-matrix.sh"),
   "utf8"
 );
 
@@ -1166,6 +1174,14 @@ describe("Chat visual fixture script contracts", () => {
     expect(UPLOAD_CAPTURE_SOURCE).toContain("capture only creates evidence");
     expect(UPLOAD_CAPTURE_SOURCE).not.toContain("resumable-upload");
   });
+
+  it("locks wait-cot capture readiness selector to live execution and lifecycle surfaces", () => {
+    expect(WAIT_COT_CAPTURE_SOURCE).not.toContain("send-progress");
+    expect(WAIT_COT_CAPTURE_SOURCE).toContain(
+      ".execution-rail, .agent-lifecycle[role=status]"
+    );
+    expect(APP_SOURCE).not.toContain(".send-progress");
+  });
 });
 
 describe("Chat visual fixture geometry negative controls", () => {
@@ -1623,7 +1639,7 @@ const mountFixtureApp = (
         '<div data-testid="scientific-markdown" :data-ns="citationNamespace === undefined ? \'__absent__\' : String(citationNamespace)">{{ source }}</div>',
     },
     teleport: true,
-  } as Record<string, unknown>;
+  } as Record<string, boolean | Component>;
   if (options.renderA2ui) delete stubs.StreamMessage;
   if (options.renderRoutingControls) delete stubs.ChatAgentPicker;
 
@@ -1720,7 +1736,7 @@ describe("Chat visual fixture rendering (no network)", () => {
           .get('[data-testid="attachment-chip-detail-progress"]')
           .attributes("aria-valuenow")
       ).toMatch(/^\d+$/);
-      expect(strip.get(`[data-testid="${actionTestId}"]`).exists()).toBe(true);
+      expect(strip.find(`[data-testid="${actionTestId}"]`).exists()).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(xhrOpenSpy?.mock.calls ?? []).toHaveLength(0);
       wrapper.unmount();
@@ -2170,27 +2186,60 @@ describe("Chat visual fixture rendering (no network)", () => {
     expect(xhrOpenSpy?.mock.calls ?? []).toHaveLength(0);
   });
 
-  it("mounts structured content and pollable wait fixtures without Vue extraneous-attr warnings", async () => {
+  it("mounts structured content and wait-cot fixtures without framework warnings", async () => {
     const warnSpy = vi
       .spyOn(console, "warn")
       .mockImplementation(() => undefined);
     try {
-      for (const [key, opts] of [
-        ["a2ui-lifecycle", { renderA2ui: true }],
-        ["wait-cot-design", {}],
-      ] as const) {
-        const wrapper = mountFixtureApp(getChatVisualFixture(key), null, opts);
+      const a2uiWrapper = mountFixtureApp(
+        getChatVisualFixture("a2ui-lifecycle"),
+        null,
+        { renderA2ui: true }
+      );
+      try {
         await flushPromises();
         await nextTick();
         expect(
-          wrapper.findComponent({ name: "ChatMessageContent" }).exists()
+          a2uiWrapper.findComponent({ name: "ChatMessageContent" }).exists()
         ).toBe(true);
-        wrapper.unmount();
+      } finally {
+        a2uiWrapper.unmount();
       }
-      const vueWarnings = warnSpy.mock.calls
+
+      for (const key of WAIT_COT_POLLABLE_KEYS) {
+        const wrapper = mountFixtureApp(getChatVisualFixture(key));
+        try {
+          await flushPromises();
+          await nextTick();
+          expect(
+            wrapper.findComponent({ name: "ChatMessageContent" }).exists()
+          ).toBe(true);
+          expect(wrapper.find('.agent-lifecycle[role="status"]').exists()).toBe(
+            true
+          );
+        } finally {
+          wrapper.unmount();
+        }
+      }
+
+      for (const key of WAIT_COT_SENDING_KEYS) {
+        const wrapper = mountFixtureApp(getChatVisualFixture(key));
+        try {
+          await flushPromises();
+          await nextTick();
+          expect(
+            wrapper.findComponent({ name: "ExecutionActivityPanel" }).exists()
+          ).toBe(true);
+          expect(wrapper.find(".execution-rail").exists()).toBe(true);
+        } finally {
+          wrapper.unmount();
+        }
+      }
+
+      const frameworkWarnings = warnSpy.mock.calls
         .map((args) => args.map(String).join(" "))
-        .filter((msg) => msg.includes("[Vue warn]"));
-      expect(vueWarnings).toEqual([]);
+        .filter((msg) => /\[Vue warn\]|\[intlify\]/.test(msg));
+      expect(frameworkWarnings).toEqual([]);
     } finally {
       warnSpy.mockRestore();
     }
