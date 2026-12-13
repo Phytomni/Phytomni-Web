@@ -325,35 +325,57 @@ func (ps *Service) ExecutionActionV2(ctx context.Context, username, executionID 
 	return response, err
 }
 
+var ErrExecutionCancelConflict = errors.New("execution cannot be cancelled locally")
+
 func (ps *Service) ExecutionCancelV2(ctx context.Context, username, executionID string, request rxBot.ExecutionCancelRequestV2) (*rxBot.ExecutionOperationResponseV2, error) {
 	admission, err := authorizeExecution(ctx, username, executionID)
 	if err != nil {
 		return nil, err
 	}
 	if admission.RunID == nil {
+		confirmed := &rxBot.ExecutionOperationResponseV2{
+			SchemaVersion: 2, ExecutionID: executionID, RequestID: request.RequestID,
+			Status: "cancelled", CancellationOutcome: "confirmed",
+		}
+		if admission.TerminalStatus != nil && *admission.TerminalStatus == "cancelled" {
+			return confirmed, nil
+		}
 		now := time.Now().UTC()
 		err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
-			if err := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionOutbox{}).
-				Where("user_name = ? AND execution_id = ? AND state IN ?", username, executionID, []string{"pending", "retry"}).
-				Updates(map[string]any{"state": "cancelled", "updated_at": now}).Error; err != nil {
+			// A missing run ID does not exclude a worker claim or a lost Bot acknowledgement.
+			// Only the latest boundary is stored, so earlier attempts may be uncertain.
+			result := tx.Model(&model.QuestionAgentExecutionOutbox{}).
+				Where("user_name = ? AND execution_id = ?", username, executionID).
+				Where("(state = ? AND attempts = 0) OR (state = ? AND attempts = 1 AND boundary_state = ?)", "pending", "retry", dispatchBoundaryNotEntered).
+				Updates(map[string]any{"state": "cancelled", "revision": gorm.Expr("revision + 1"), "updated_at": now})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrExecutionCancelConflict
+			}
+			result = tx.Model(&model.QuestionAgentExecutionAdmission{}).
+				Where("user_name = ? AND execution_id = ? AND bot_run_id IS NULL AND terminal_status IS NULL", username, executionID).
+				Updates(map[string]any{"status": "cancelled", "terminal_status": "cancelled", "terminal_at": now, "updated_at": now})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrExecutionCancelConflict
+			}
+			if err := tx.Model(&model.ConversationTurnV2{}).
+				Where("user_name = ? AND execution_id = ? AND delete_at IS NULL", username, executionID).
+				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error; err != nil {
 				return err
 			}
-			if err := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
-				Where("user_name = ? AND execution_id = ? AND terminal_status IS NULL", username, executionID).
-				Updates(map[string]any{"status": "cancelled", "terminal_status": "cancelled", "terminal_at": now, "updated_at": now}).Error; err != nil {
-				return err
-			}
-			return tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
-				Where("user_name = ? AND execution_id = ? AND message_type = ?", username, executionID, "assistant").
+			return tx.Model(&model.ConversationMessageV2{}).
+				Where("user_name = ? AND execution_id = ? AND message_type = ? AND delete_at IS NULL", username, executionID, "assistant").
 				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error
 		})
 		if err != nil {
 			return nil, err
 		}
-		return &rxBot.ExecutionOperationResponseV2{
-			SchemaVersion: 2, ExecutionID: executionID, RequestID: request.RequestID,
-			Status: "cancelled", CancellationOutcome: "confirmed",
-		}, nil
+		return confirmed, nil
 	}
 	response, _, err := ps.executionRuntimeClient().CancelExecutionV2(ctx, username, executionID, request)
 	return response, err

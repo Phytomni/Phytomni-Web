@@ -1,0 +1,85 @@
+package api_service
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	rxBot "phytomni-server/external/bot"
+	"phytomni-server/model"
+)
+
+func TestExecutionCancelBeforeDispatch(t *testing.T) {
+	const id = "cancel-before-dispatch"
+	ctx := context.Background()
+	service, fake, turnID := admittedExecutionForWorker(t, id)
+	request := rxBot.ExecutionCancelRequestV2{RequestID: "cancel-pending"}
+	if _, err := service.ExecutionCancelV2(ctx, "bob", id, request); !errors.Is(err, ErrExecutionRunOwnership) {
+		t.Fatalf("cross-owner cancellation: %v", err)
+	}
+	for range 2 {
+		response, err := service.ExecutionCancelV2(ctx, "alice", id, request)
+		if err != nil || response == nil || response.CancellationOutcome != "confirmed" {
+			t.Fatalf("cancel pending: response=%#v err=%v", response, err)
+		}
+	}
+	stats, err := service.DispatchExecutionOutboxOnce(ctx, "worker")
+	if err != nil || stats.Claimed != 0 || fake.admitCall != 0 {
+		t.Fatalf("cancelled execution dispatched: stats=%#v calls=%d err=%v", stats, fake.admitCall, err)
+	}
+	var turn model.ConversationTurnV2
+	if err := model.DB(ctx).Where("id = ?", turnID).Take(&turn).Error; err != nil || turn.Status != "cancelled" {
+		t.Fatalf("turn status=%q err=%v", turn.Status, err)
+	}
+}
+
+func TestExecutionCancelRetryBeforeContact(t *testing.T) {
+	const id = "cancel-before-contact"
+	ctx := context.Background()
+	service, fake, _ := admittedExecutionForWorker(t, id)
+	fake.admitErr = rxBot.ErrExecutionServiceTokenMissing
+	if stats, err := service.DispatchExecutionOutboxOnce(ctx, "worker"); err != nil || stats.Retried != 1 {
+		t.Fatalf("retry before contact: stats=%#v err=%v", stats, err)
+	}
+	response, err := service.ExecutionCancelV2(ctx, "alice", id, rxBot.ExecutionCancelRequestV2{RequestID: "cancel"})
+	if err != nil || response == nil || response.CancellationOutcome != "confirmed" {
+		t.Fatalf("cancel before contact: response=%#v err=%v", response, err)
+	}
+}
+
+func TestExecutionCancelDoesNotConfirmUncertainDispatch(t *testing.T) {
+	for _, state := range []string{"processing", "retry", "rejected"} {
+		t.Run(state, func(t *testing.T) {
+			const id = "cancel-after-claim"
+			ctx := context.Background()
+			service, fake, _ := admittedExecutionForWorker(t, id)
+			want := "admitted"
+			if state == "processing" {
+				if _, err := service.claimExecutionOutbox(ctx, "worker"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				fake.admitErr = context.DeadlineExceeded
+				if state == "rejected" {
+					fake.admitErr = &rxBot.APIError{Status: 400}
+					want = "failed"
+				}
+				if _, err := service.DispatchExecutionOutboxOnce(ctx, "worker"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			response, err := service.ExecutionCancelV2(ctx, "alice", id, rxBot.ExecutionCancelRequestV2{RequestID: "cancel"})
+			if !errors.Is(err, ErrExecutionCancelConflict) || response != nil {
+				t.Errorf("false cancellation: response=%#v err=%v", response, err)
+			}
+			admission, err := authorizeExecution(ctx, "alice", id)
+			if err != nil || admission.Status != want {
+				t.Fatalf("admission=%#v err=%v, want %s", admission, err, want)
+			}
+			var message model.ConversationMessageV2
+			if err := model.DB(ctx).Where("execution_id = ? AND message_type = ?", id, "assistant").Take(&message).Error; err != nil || message.Status != want {
+				t.Fatalf("message status=%q err=%v, want %s", message.Status, err, want)
+			}
+		})
+	}
+}

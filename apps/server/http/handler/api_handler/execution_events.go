@@ -468,6 +468,10 @@ func (ph *Handler) ExecutionSnapshot(ctx *gin.Context) {
 }
 
 func executionControlError(ctx *gin.Context, err error) {
+	if errors.Is(err, api_service.ErrExecutionCancelConflict) {
+		ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusConflict, "message": i18n.T(ctx, "execution.control_rejected")})
+		return
+	}
 	if errors.Is(err, api_service.ErrExecutionRunOwnership) {
 		ctx.JSON(http.StatusNotFound, gin.H{"code": http.StatusNotFound, "message": i18n.T(ctx, "execution.resource_not_found")})
 		return
