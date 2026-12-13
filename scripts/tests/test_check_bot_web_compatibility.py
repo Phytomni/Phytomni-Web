@@ -1372,30 +1372,7 @@ def test_legacy_response_fixtures_allow_documented_output_fields(fixture_id: str
             assert violations == []
 
 
-def test_default_off_gate_is_required(tmp_path: Path):
-    root = tmp_path
-    manifest_path = root / checker.MANIFEST_REL
-    manifest_path.parent.mkdir(parents=True)
-    manifest_path.write_text(json.dumps(release_manifest()), encoding="utf-8")
-
-    for relative in checker.SCOPED_FILES.values():
-        path = root / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if relative == checker.SCOPED_FILES["web_agents"]:
-            path.write_text(
-                'export const CANONICAL_AGENT_TOOLS = ["ChatAgent"] as const;\n',
-                encoding="utf-8",
-            )
-        elif relative == checker.SCOPED_FILES["go_agents"]:
-            path.write_text('var CanonicalAgentTool = map[string]string{}\n', encoding="utf-8")
-        else:
-            path.write_text("stream_enabled: true\n", encoding="utf-8")
-
-    violations = checker.check(root)
-    assert any("default" in violation and "false" in violation for violation in violations)
-
-
-def test_multiturn_v1_default_off_gate_rejects_enabled(tmp_path: Path):
+def test_removed_web_stream_switch_must_stay_removed(tmp_path: Path):
     root = tmp_path
     manifest_path = root / checker.MANIFEST_REL
     manifest_path.parent.mkdir(parents=True)
@@ -1405,14 +1382,12 @@ def test_multiturn_v1_default_off_gate_rejects_enabled(tmp_path: Path):
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         source = (checker.ROOT / relative).read_text(encoding="utf-8")
-        if name == "feature_config":
-            source = source.replace(
-                "multiturn_v1_enabled: false", "multiturn_v1_enabled: true"
-            )
+        if name == "web_stream":
+            source += "\nconst streamEnabled = import.meta.env.VITE_STREAM_ENABLED;\n"
         path.write_text(source, encoding="utf-8")
 
     violations = checker.check(root)
-    assert any("multiturn_v1_enabled" in violation for violation in violations)
+    assert "Web VITE_STREAM_ENABLED switch must be removed" in violations
 
 
 def test_current_go_alias_and_query_maps_are_checked(tmp_path: Path):
