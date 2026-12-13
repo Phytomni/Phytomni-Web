@@ -1,4 +1,4 @@
-import { ref, type Ref } from "vue";
+import { ref, watch, type Ref } from "vue";
 import { runAgentProductAbortable } from "@/api/chat";
 import { isSuccessfulDataEnvelope } from "@/api/contracts";
 import { cancelTask } from "@/api/task";
@@ -247,7 +247,7 @@ function initialState(owned: RemoteAgentChatState): BotRemoteAgentRunState {
   return {
     ...lifecycle,
     ...(delivery ? { delivery } : {}),
-    phase: initialPhase(lifecycle.status, projection),
+    phase: initialPhase(lifecycle.status, projection, owned.executionId),
     requestId: owned.activeRequestId?.trim() || null,
     uploadTransfer: owned.uploadTransfer ?? null,
     projection,
@@ -337,11 +337,16 @@ function committedPhase(
 
 function initialPhase(
   status: BotLifecycleStatus,
-  projection: BotRunProjection | null
+  projection: BotRunProjection | null,
+  executionId?: string
 ): RemoteAgentRunPhase {
   return (
     committedPhase(status) ??
-    (projection ? phaseFor(projection.status) : "idle")
+    (projection
+      ? phaseFor(projection.status)
+      : executionId
+        ? "running"
+        : "idle")
   );
 }
 
@@ -533,6 +538,7 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
   };
 
   const syncOwnedState = () => {
+    if (state.value.phase === "idle") return;
     const delivery = safeDeliveryCopy(state.value.delivery);
     owned.botProjection =
       safeProjectionCopy(state.value.projection) ?? undefined;
@@ -562,8 +568,13 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
       ...(delivery ? { delivery } : {}),
     };
     owned.artifactLinks = cloneArtifactLinks(state.value.artifactLinks);
+    owned.dialogueId = state.value.dialogueId ?? undefined;
+    owned.messageId = state.value.messageId ?? undefined;
     owned.executionId = state.value.executionId ?? undefined;
   };
+
+  // Execution settlement can change the phase without a Bot projection.
+  watch(state, syncOwnedState, { flush: "sync" });
 
   const hydrate = (
     projection: BotRunProjection,
@@ -603,10 +614,6 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
       executionId,
       error: null,
     };
-    owned.dialogueId = dialogueId ?? undefined;
-    owned.messageId = messageId ?? undefined;
-    owned.executionId = executionId ?? undefined;
-    syncOwnedState();
   };
 
   const syncCancelledOwner = () => {
@@ -631,7 +638,6 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     owned.activeRequestId = "";
     owned.isSending = false;
     owned.uploadTransfer = null;
-    syncOwnedState();
   };
 
   const ensureCapabilitiesLoaded = async (): Promise<void> => {
@@ -766,10 +772,9 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
       artifactLinks: [],
       dialogueId: null,
       messageId: null,
-      executionId: clientTurnId,
+      executionId: null,
       error: null,
     };
-    syncOwnedState();
 
     try {
       const response = await runAgentProductAbortable(
@@ -783,28 +788,37 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
       if (!isSuccessfulDataEnvelope(response)) {
         throw new Error("invalid response envelope");
       }
-      const projection = parseBotProjection(response.data);
-      const lifecycle = reduceBotProjection(state.value, projection);
       const identity = responseIdentity(response);
       if (identity.executionId && identity.executionId !== clientTurnId) {
         throw new Error("execution identity mismatch");
       }
-      const executionId = identity.executionId ?? clientTurnId;
+      // A retried V2 admission echoes the current turn status, not the answer.
+      const admitted = response.data?.schema_version === 2;
+      if (
+        admitted &&
+        (response.data.tool_name !== tool ||
+          response.data.execution_id !== clientTurnId ||
+          !response.data.status?.trim() ||
+          !identity.dialogueId ||
+          !identity.messageId ||
+          !Number.isSafeInteger(Number(identity.messageId)))
+      ) {
+        throw new Error("invalid execution admission");
+      }
+      const projection = admitted ? null : parseBotProjection(response.data);
       state.value = {
         ...state.value,
-        ...lifecycle,
-        phase: phaseFor(projection.status),
+        ...(projection
+          ? reduceBotProjection(state.value, projection)
+          : freshLifecycle),
+        phase: projection ? phaseFor(projection.status) : "running",
         requestId,
         projection,
         dialogueId: identity.dialogueId,
         messageId: identity.messageId,
-        executionId,
+        executionId: identity.executionId ?? clientTurnId,
         error: null,
       };
-      owned.dialogueId = identity.dialogueId ?? undefined;
-      owned.messageId = identity.messageId ?? undefined;
-      owned.executionId = executionId;
-      syncOwnedState();
       clearPendingTurn(clientTurnId, turnFingerprint);
       return projection;
     } catch (error) {
@@ -826,7 +840,6 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
             ? "projection_invalid"
             : "request_failed",
       };
-      syncOwnedState();
       throw error;
     } finally {
       const ownsRequest = activeToken === token;

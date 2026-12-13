@@ -1,7 +1,10 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import { getAnswerCheck } from "@/api/chat";
 import type { AgentRunPhase, AgentTaskLifecycle } from "@/api/types";
-import type { RemoteAgentTool } from "@/constants/agents";
+import {
+  REMOTE_AGENT_PRODUCT_REGISTRY,
+  type RemoteAgentTool,
+} from "@/constants/agents";
 import type { BotRunProjection } from "@/views/chat/botProjection";
 import type {
   BotRemoteAgentRunState,
@@ -12,6 +15,7 @@ import { findRemoteAgentHistorySnapshot } from "./remoteAgentHistory";
 import { useChatStates } from "./useChatStates";
 import { useExecutionEvents } from "./useExecutionEvents";
 import type { ExecutionRunState } from "../streaming/executionEvents";
+import { executionReportProjection } from "../utils/report-presentation";
 
 const SAFE_ROW_ID = /^[1-9]\d{0,18}$/u;
 const ACTIVE_PHASES = new Set(["submitting", "running", "input_required"]);
@@ -365,6 +369,10 @@ export function useRemoteAgentLifecycle(options: {
     ]) => {
       const rowId = positiveRowId(messageId);
       if (executionId) {
+        if (!ACTIVE_PHASES.has(phase)) {
+          stopExecutionTracking();
+          return;
+        }
         if (
           trackedExecutionId !== executionId ||
           trackedExecutionDialogueId !== dialogueId
@@ -420,9 +428,28 @@ export function useRemoteAgentLifecycle(options: {
   const stopExecutionStateWatch = watch(
     executionRun,
     (state) => {
-      if (!state) return;
-      const phase = executionPhase(state);
       const current = options.run.state.value;
+      if (
+        !state ||
+        state.executionId !== trackedExecutionId ||
+        !ACTIVE_PHASES.has(current.phase)
+      )
+        return;
+      const phase = executionPhase(state);
+      if (state.terminal?.status === "succeeded") {
+        const matchesTool =
+          (!state.selectedAgentId || state.selectedAgentId === options.tool) &&
+          (!state.agentSlug ||
+            state.agentSlug ===
+              REMOTE_AGENT_PRODUCT_REGISTRY[options.tool].slug);
+        const report =
+          matchesTool &&
+          executionReportProjection(state, options.tool, state.outputText);
+        if (report) {
+          options.run.hydrate(report);
+          return;
+        }
+      }
       const nextPhase = remotePhase(phase);
       const nextStatus =
         phase === "SUCCEEDED" ||
@@ -438,8 +465,6 @@ export function useRemoteAgentLifecycle(options: {
           status: nextStatus,
         };
       }
-      const rowId = trackedRowId.value;
-      if (rowId && state.terminal) reconcileTerminalHistory(rowId);
     },
     { deep: true, immediate: true }
   );
