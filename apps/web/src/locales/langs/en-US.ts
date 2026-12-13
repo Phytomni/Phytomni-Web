@@ -308,6 +308,8 @@ export default {
     chatLimitPlaceholder:
       "0 blocks chat; any positive value allows it (not a message count)",
     unlimited: "Unlimited",
+    chatAllowed: "Allowed",
+    chatBlocked: "Blocked",
     validation: {
       emailRequired: "Please enter username",
       emailFormat: "Please enter a valid email address",
