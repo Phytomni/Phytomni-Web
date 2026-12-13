@@ -165,6 +165,7 @@ const mountContent = (
             references: Array,
             resources: Array,
             ns: String,
+            renderingFileId: String,
             embedded: Boolean,
             showActions: Boolean,
             showReferences: Boolean,
@@ -204,6 +205,7 @@ const mountContent = (
           ({
             "chat.lifecycle.preparing": "Preparing",
             "chat.lifecycle.running": "Running",
+            "chat.lifecycle.finalizing": "Finalizing",
             "chat.lifecycle.succeeded": "Succeeded",
             "chat.lifecycle.failed": "Failed",
             "chat.lifecycle.timed_out": "Timed out",
@@ -366,6 +368,69 @@ describe("ChatMessageContent branch selection (truthiness gate)", () => {
     tracking_degraded: false,
     error_code: null,
   });
+
+  it("hides an Analyst acknowledgement while running and after success overtakes history", async () => {
+    const message: ChatMessage = {
+      role: "assistant",
+      tool_name: "AnalystAgent",
+      status: "RUNNING",
+      content: "Task created successfully:synthetic",
+      instantMessage: true,
+    };
+    const wrapper = mountContent(message);
+    expect(wrapper.get(".agent-lifecycle").text()).toBe("Running");
+    expect(wrapper.find('[data-testid="scientific-markdown"]').exists()).toBe(
+      false
+    );
+
+    await wrapper.setProps({
+      message: { ...message, instantMessage: false },
+      lifecycle: lifecycle("SUCCEEDED"),
+    });
+    expect(wrapper.get(".message-text").text()).toBe("Succeeded");
+    expect(wrapper.find('[data-testid="routing-notice"]').exists()).toBe(false);
+
+    await wrapper.setProps({ message: { ...message, content: "# Report" } });
+    expect(wrapper.get('[data-testid="scientific-markdown"]').text()).toBe(
+      "# Report"
+    );
+  });
+
+  it("shows only the terminal status when a projection ends a stale running task", () => {
+    const wrapper = mountContent(
+      {
+        role: "assistant",
+        tool_name: "AnalystAgent",
+        status: "RUNNING",
+        content: "Task created: synthetic",
+        botProjection: parseBotProjection({
+          agent: "AnalystAgent",
+          status: "FAILED",
+          report_revision: 2,
+        }),
+      },
+      { lifecycle: lifecycle("RUNNING") }
+    );
+    expect(wrapper.get(".agent-lifecycle").text()).toBe("Failed");
+    expect(wrapper.text()).toBe("Failed");
+  });
+
+  it.each(["DigitalDesignAgent", "GeneNetworkAgent"])(
+    "keeps %s placeholders out of the report while images finalize",
+    (tool_name) => {
+      const run = lifecycle("FINALIZING");
+      run.artifact_summary.image_count = 1;
+      const wrapper = mountContent(
+        { role: "assistant", tool_name, content: "Server task created: test" },
+        { lifecycle: run }
+      );
+      expect(wrapper.get(".agent-lifecycle").text()).toBe("Finalizing");
+      expect.soft(wrapper.find(".images-loading").exists()).toBe(true);
+      expect(wrapper.find('[data-testid="scientific-markdown"]').exists()).toBe(
+        false
+      );
+    }
+  );
 
   it("uses persisted message status before lifecycle polling attaches", () => {
     for (const tool_name of [
@@ -567,6 +632,8 @@ describe("ChatMessageContent branch selection (truthiness gate)", () => {
     expect(wrapper.get('[data-testid="routing-notice"]').text()).toMatch(
       /routingFallbackChat|fell back to Chat/
     );
+    const notice = wrapper.get('[data-testid="routing-notice"]');
+    expect(notice.attributes("role")).toBe("status");
   });
 
   it("shows the selected agent after a successful Expert route", () => {
@@ -577,9 +644,35 @@ describe("ChatMessageContent branch selection (truthiness gate)", () => {
       route_reason_code: "ROUTER_SELECTED",
     });
 
-    expect(wrapper.get('[data-testid="routing-notice"]').text()).toMatch(
-      /Knowledge Agent|routingSelectedAgent/
+    const label = wrapper.get('[data-testid="routing-notice"]');
+    expect(label.text()).toBe("Knowledge Agent");
+    expect(label.attributes("role")).toBeUndefined();
+  });
+
+  it("labels a known running agent without adding a second live status", () => {
+    const wrapper = mountContent({
+      role: "assistant",
+      content: "",
+      tool_name: "ReviewAgent",
+      status: "RUNNING",
+    });
+
+    expect(wrapper.get('[data-testid="routing-notice"]').text()).toBe(
+      "Review Agent"
     );
+    expect(wrapper.findAll('[role="status"]')).toHaveLength(1);
+    expect(wrapper.get('[role="status"]').text()).toBe("Running");
+  });
+
+  it("does not infer a route from the agent on a V2 execution shell", () => {
+    const wrapper = mountContent({
+      role: "assistant",
+      content: "",
+      tool_name: "ReviewAgent",
+      status: "RUNNING",
+      executionId: "turn-running",
+    });
+    expect(wrapper.find('[data-testid="routing-notice"]').exists()).toBe(false);
   });
 
   it("hides routing notices for instant chat", () => {
@@ -900,6 +993,33 @@ describe("ChatMessageContent DeepGenome lifecycle presentation", () => {
     id: "42",
     tool_name: "DeepGenomeAgent",
     ...overrides,
+  });
+
+  it.each([
+    { id: "42", executionId: undefined, expected: "42" },
+    { id: "demo", executionId: undefined, expected: undefined },
+    { id: "msg-assistant", executionId: "turn-42", expected: undefined },
+    { id: "77", executionId: "turn-77", expected: undefined },
+  ])(
+    "only supplies a persisted row id for inline PDF export ($id)",
+    ({ id, executionId, expected }) => {
+      const wrapper = mountContent(
+        deepGenomeMessage({ id, executionId, content: "# Report" }),
+        { artifactPreview: null }
+      );
+      const viewer = wrapper.getComponent({ name: "DeepGenomeResultViewer" });
+      expect(viewer.props("renderingFileId")).toBe(expected);
+    }
+  );
+
+  it("keeps final actions off a persisted finalizing report", () => {
+    const wrapper = mountContent(
+      deepGenomeMessage({ status: "FINALIZING", content: "# Report" }),
+      { artifactPreview: null }
+    );
+    expect(wrapper.get(".agent-lifecycle").text()).toBe("Finalizing");
+    const viewer = wrapper.getComponent({ name: "DeepGenomeResultViewer" });
+    expect(viewer.props("showActions")).toBe(false);
   });
 
   it("passes DeepGenome Markdown newlines and literal backslashes unchanged", () => {
@@ -1333,6 +1453,15 @@ describe("ChatMessageContent overflow and agent image presentation", () => {
   ]
     .map((m) => m[1])
     .join("\n");
+
+  it("preserves user whitespace without adding gaps to assistant Markdown", () => {
+    expect(contentStyles).toMatch(
+      /\.phy-bubble-user\s*\{[^}]*white-space:\s*pre-wrap/
+    );
+    expect(contentStyles).toMatch(
+      /\.phy-bubble-assistant\s*\{[^}]*white-space:\s*normal/
+    );
+  });
 
   it("owns internal overflow so wide table/code/image children stay in transcript", () => {
     expect(contentStyles).toMatch(/min-width:\s*0/);

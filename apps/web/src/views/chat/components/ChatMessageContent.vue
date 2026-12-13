@@ -2,7 +2,7 @@
   <div
     v-if="routingNotice"
     class="routing-notice"
-    role="status"
+    :role="message.route_reason_code === 'CHAT_FALLBACK' ? 'status' : undefined"
     data-testid="routing-notice"
   >
     {{ routingNotice }}
@@ -211,6 +211,7 @@
         :references="message.doc_list || []"
         :resources="message.resources ?? []"
         :ns="'m' + index"
+        :rendering-file-id="deepGenomeRowId"
         :show-actions="showDeepGenomeFinalActions"
         :show-references="hasDeepGenomeReferences"
         embedded
@@ -235,6 +236,7 @@
       :instant-message="(message?.instantMessage && isLastMessage) || false"
       @finish="emit('finish')"
     />
+    <template v-else-if="hidePlaceholderBody" />
     <ScientificMarkdownTypewriter
       v-else-if="message?.instantMessage && isLastMessage"
       :source="chatContentToText(message.content)"
@@ -339,7 +341,7 @@ import type { ChatMessage } from "../types";
 import {
   CANONICAL_AGENT_DISPLAY_NAMES,
   CANONICAL_AGENT_ZH_NAMES,
-  type CanonicalAgentTool,
+  isCanonicalAgentTool,
 } from "@/constants/agents";
 import type { A2uiSurfaceActionEvent } from "../composables/useA2uiInteraction";
 import type { ScientificCitationActivation } from "@/utils/scientific-markdown/types";
@@ -351,6 +353,7 @@ import {
   isDeepGenomeTransportPlaceholder,
   isMeaningfulDeepGenomeReport,
 } from "../utils/artifact-policy";
+import { isApprovedReportText } from "../utils/valid-report-ledger";
 import {
   reportLifecycleForMessage,
   reportPresentationFor,
@@ -405,15 +408,21 @@ const routingNotice = computed(() => {
   if (reason === "CHAT_FALLBACK") {
     return t("chat.routingFallbackChat");
   }
-  if (reason !== "ROUTER_SELECTED" && reason !== "EXPLICIT_SELECTION") {
+  const pendingAgent =
+    !reason && !props.message.executionId && isActiveLifecycle.value;
+  if (
+    reason !== "ROUTER_SELECTED" &&
+    reason !== "EXPLICIT_SELECTION" &&
+    !pendingAgent
+  ) {
     return "";
   }
   const tool = props.message.tool_name;
-  if (!tool || !(tool in CANONICAL_AGENT_ZH_NAMES)) return "";
+  if (!isCanonicalAgentTool(tool)) return "";
   const agent =
     locale.value === "zh-CN"
-      ? CANONICAL_AGENT_ZH_NAMES[tool as CanonicalAgentTool]
-      : CANONICAL_AGENT_DISPLAY_NAMES[tool as CanonicalAgentTool];
+      ? CANONICAL_AGENT_ZH_NAMES[tool]
+      : CANONICAL_AGENT_DISPLAY_NAMES[tool];
   return t("chat.routingSelectedAgent", { agent });
 });
 
@@ -469,6 +478,16 @@ const hasMeaningfulDeepGenomeReport = computed(
 const hasDeepGenomeReferences = computed(
   () => isDeepGenomeMessage.value && (props.message.doc_list?.length ?? 0) > 0
 );
+// Rendering files belong to question_agent_logs, not V2 timeline messages.
+const deepGenomeRowId = computed(() => {
+  const { id, executionId } = props.message;
+  if (!id || executionId) return undefined;
+  try {
+    return normalizePositiveTaskRowId(id);
+  } catch {
+    return undefined;
+  }
+});
 
 function messageLifecyclePhase(): AgentTaskLifecycle["phase"] | null {
   const status = props.message.status?.trim().toUpperCase();
@@ -485,15 +504,14 @@ function messageLifecyclePhase(): AgentTaskLifecycle["phase"] | null {
   if (status === "CANCELED") return "CANCELLED";
   if (
     isResearchMessage.value &&
-    (status === "RESOLVING_INPUTS" ||
-      status === "PLANNING" ||
-      status === "FINALIZING")
+    (status === "RESOLVING_INPUTS" || status === "PLANNING")
   ) {
     return status;
   }
   if (
     status === "PREPARING" ||
     status === "RUNNING" ||
+    status === "FINALIZING" ||
     status === "SUCCEEDED" ||
     status === "FAILED" ||
     status === "TIMED_OUT" ||
@@ -504,14 +522,10 @@ function messageLifecyclePhase(): AgentTaskLifecycle["phase"] | null {
   if (
     isDeepGenomeMessage.value &&
     !hasMeaningfulDeepGenomeReport.value &&
-    isDeepGenomeTransportPlaceholder(props.message.content)
+    isDeepGenomeTransportPlaceholder(props.message.content) &&
+    deepGenomeRowId.value
   ) {
-    try {
-      normalizePositiveTaskRowId(props.message.id ?? "");
-      return "PREPARING";
-    } catch {
-      return null;
-    }
+    return "PREPARING";
   }
   return null;
 }
@@ -536,14 +550,16 @@ const isBlankExecutionShell = computed(
     chatContentToText(props.message.content).trim() === "" &&
     !(props.message.blocks && props.message.blocks.length)
 );
-const isResearchNonterminal = computed(
+const isActiveLifecycle = computed(
   () =>
-    isResearchMessage.value &&
-    (effectiveLifecyclePhase.value === "PREPARING" ||
-      effectiveLifecyclePhase.value === "RESOLVING_INPUTS" ||
-      effectiveLifecyclePhase.value === "PLANNING" ||
-      effectiveLifecyclePhase.value === "RUNNING" ||
-      effectiveLifecyclePhase.value === "FINALIZING")
+    effectiveLifecyclePhase.value === "PREPARING" ||
+    effectiveLifecyclePhase.value === "RESOLVING_INPUTS" ||
+    effectiveLifecyclePhase.value === "PLANNING" ||
+    effectiveLifecyclePhase.value === "RUNNING" ||
+    effectiveLifecyclePhase.value === "FINALIZING"
+);
+const isResearchNonterminal = computed(
+  () => isResearchMessage.value && isActiveLifecycle.value
 );
 const lifecycleLabel = computed(() => {
   if (isBlankExecutionShell.value) {
@@ -596,19 +612,20 @@ const isTerminalLifecycle = computed(
     effectiveLifecyclePhase.value === "TIMED_OUT" ||
     effectiveLifecyclePhase.value === "CANCELLED"
 );
-const hasSpecializedReport = computed(
-  () =>
-    typeof props.message.content === "string" &&
-    props.message.content.trim() !== ""
+const hasSpecializedReport = computed(() =>
+  isApprovedReportText(props.message.tool_name ?? "", props.message.content)
 );
-const activeSpecializedLifecycle = computed(
+const hidePlaceholderBody = computed(
   () =>
-    effectiveLifecyclePhase.value === "PREPARING" ||
-    effectiveLifecyclePhase.value === "RUNNING"
+    props.message.role === "assistant" &&
+    !props.message.executionId &&
+    effectiveLifecyclePhase.value !== null &&
+    typeof props.message.content === "string" &&
+    !hasSpecializedReport.value
 );
 const awaitingSpecializedImages = computed(
   () =>
-    activeSpecializedLifecycle.value &&
+    isActiveLifecycle.value &&
     (props.lifecycle?.artifact_summary.image_count ?? 0) > 0
 );
 const selectedImages = computed(() =>
@@ -664,8 +681,15 @@ const shouldShowSpecializedNoData = computed(() => {
   max-width: 100%;
   overflow-x: auto;
   word-break: break-word;
-  white-space: pre-wrap;
   box-sizing: border-box;
+
+  &.phy-bubble-user {
+    white-space: pre-wrap;
+  }
+
+  &.phy-bubble-assistant {
+    white-space: normal;
+  }
 
   :deep(pre),
   :deep(table),
