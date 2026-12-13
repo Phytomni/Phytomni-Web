@@ -173,6 +173,14 @@ def test_vitest_coverage_contract_is_explicit_and_thresholds_are_stable() -> Non
         "src/views/chat/composables/useStreamMessage.ts",
         "src/stores/actionObserver.ts",
         "src/styles/tokens.ts",
+        "src/router/webHistory.ts",
+        "src/components/ScientificMarkdown.vue",
+        "src/components/scientific/ScientificRenderBoundary.vue",
+        "src/utils/scientific-markdown/citations.ts",
+        "src/utils/scientific-markdown/headings.ts",
+        "src/utils/scientific-markdown/resources.ts",
+        "src/components/research/artifact-overflow.ts",
+        "src/views/chat/utils/artifact-chrome.ts",
     }
     configured = set(re.findall(r'"(src/[^"\n]+)"', coverage))
     assert configured == expected_include
