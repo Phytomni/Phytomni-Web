@@ -312,6 +312,8 @@ export default {
     chatLimit: "对话限制",
     chatLimitPlaceholder: "0为禁止，大于0为允许（不按次数扣减）",
     unlimited: "无限制",
+    chatAllowed: "允许",
+    chatBlocked: "禁止",
     validation: {
       emailRequired: "请输入用户名",
       emailFormat: "请输入正确的邮箱地址",
