@@ -1033,7 +1033,7 @@ describe("ChatInteractionV2 — behavior matrix", () => {
     ],
     [
       "DeepGenome",
-      "FINALIZING",
+      "PLANNING",
       {
         tool_name: "DeepGenomeAgent",
         content: "### Synthetic genomic report",
@@ -1054,6 +1054,24 @@ describe("ChatInteractionV2 — behavior matrix", () => {
       wrapper.unmount();
     }
   );
+
+  it("shows the finalizing status alongside a DeepGenome report", () => {
+    const wrapper = mountChatMessageContent({
+      message: {
+        tool_name: "DeepGenomeAgent",
+        status: "FINALIZING",
+        content: "### Synthetic genomic report",
+      },
+    });
+
+    expect(wrapper.get('.agent-lifecycle[role="status"]').text()).toBe(
+      "Finalizing"
+    );
+    expect(
+      wrapper.find('[data-testid="deep-genome-result-viewer"]').exists()
+    ).toBe(true);
+    wrapper.unmount();
+  });
 
   it("routes a surface intent through the owning message and resolves it in place", async () => {
     expect(CHAT_SOURCE).toContain(
