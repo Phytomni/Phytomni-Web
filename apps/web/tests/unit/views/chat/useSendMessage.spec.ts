@@ -67,8 +67,9 @@ vi.mock("@/utils/network-error", () => ({
 
 import { useSendMessage } from "@/views/chat/composables/useSendMessage";
 import { getAnswerCheck, getQueryAbortable } from "@/api/chat";
-import { clearPendingChat } from "@/utils/pending-chat";
+import { clearPendingChat, writePendingChat } from "@/utils/pending-chat";
 import { useChatStates } from "@/views/chat/composables/useChatStates";
+import { createExecutionRunState } from "@/views/chat/streaming/executionEvents";
 import { ElMessage } from "element-plus";
 
 const mockGetQueryAbortable = vi.mocked(getQueryAbortable);
@@ -1287,6 +1288,324 @@ describe("useSendMessage", () => {
 
     expect(state.pendingTurnId).toBeNull();
     expect(state.pendingTurnFingerprint).toBeNull();
+  });
+
+  describe("V2 send recovery", () => {
+    const tempId = "new_limit";
+    const rejection = {
+      response: { status: 422, data: { pre_dispatch: true } },
+    };
+    const attachExecution = vi.fn(async (dialogueId: string, id: string) => {
+      const state = getChatState(dialogueId);
+      state.executionRuns[id] ??= createExecutionRunState(id, 2);
+      state.selectedExecutionRunId = id;
+    });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      const error = vi.spyOn(console, "error").mockImplementation(vi.fn());
+      currentChatId.value = tempId;
+      states.set(
+        tempId,
+        makeState({
+          mode: "expert",
+          selectedAgent: "DataAgent",
+          fileList: [completedUpload()],
+          executionRuns: {},
+          selectedExecutionRunId: null,
+        })
+      );
+      return () => {
+        error.mockRestore();
+        vi.useRealTimers();
+      };
+    });
+
+    async function startAdmission() {
+      const state = stateFor(currentChatId.value);
+      const admission = deferred<ApiEnvelope<DecodedQueryData>>();
+      mockGetQueryAbortable.mockReturnValueOnce(admission.promise);
+      const sending = makeComposable({ attachExecution }).sendMessage();
+      await Promise.resolve();
+      const id = mustGet(state.pendingTurnId, "V2 request");
+      expect(state.executionRuns[id]).toBeDefined();
+      return { admission, sending, id, state };
+    }
+
+    it("drops only the rejected draft, sidebar row and temporary execution before refresh", async () => {
+      chatList.value.push({
+        id: 0,
+        dialogue_id: "new_peer",
+        title: "hi",
+        isPending: true,
+        date: "",
+        isFavorite: false,
+      });
+      const { admission, sending, id, state } = await startAdmission();
+      currentChatId.value = "new_peer";
+      currentChat.value = { messages: [] };
+      admission.reject(rejection);
+      await sending;
+
+      expect(mockClearPendingChat).toHaveBeenCalledExactlyOnceWith(tempId);
+      expect(mockClearPendingChat).toHaveBeenCalledBefore(
+        getHistoryQuestionData
+      );
+      expect(chatList.value.map((chat) => chat.dialogue_id)).toEqual([
+        "A",
+        "B",
+        "new_peer",
+      ]);
+      expect(state.executionRuns[id]).toBeUndefined();
+      expect(state.selectedExecutionRunId).toBeNull();
+      expect(state.pendingTurnId).toBeNull();
+      expect(state.pendingTurnFingerprint).toBeNull();
+      expect(state.selectedAgent).toBe("DataAgent");
+      expect(state.fileList).toHaveLength(1);
+      expect(currentChatId.value).toBe("new_peer");
+    });
+
+    it.each([
+      ["unmarked", { response: { status: 422 } }],
+      [
+        "unauthorized",
+        { response: { status: 401, data: { pre_dispatch: true } } },
+      ],
+      [
+        "forbidden",
+        { response: { status: 403, data: { pre_dispatch: true } } },
+      ],
+      ["already admitted", rejection],
+      ["superseded", rejection],
+    ] as const)("keeps retry state: %s", async (outcome, failure) => {
+      const { admission, sending, id, state } = await startAdmission();
+      if (outcome === "already admitted") state.executionRuns[id].latestSeq = 1;
+      if (outcome === "superseded") state.activeRequestId = "newer-request";
+      admission.reject(failure);
+      await sending;
+
+      expect(state.pendingTurnId).toBe(id);
+      expect(state.pendingTurnFingerprint).not.toBeNull();
+      expect(state.selectedExecutionRunId).toBe(id);
+      expect(state.executionRuns[id]).toBeDefined();
+      expect(mockClearPendingChat).not.toHaveBeenCalled();
+      expect(chatList.value[0].dialogue_id).toBe(tempId);
+      expect(state.fileList).toHaveLength(1);
+      expect(state.selectedAgent).toBe("DataAgent");
+    });
+
+    async function sendV2(overrides: Partial<DecodedQueryData>) {
+      const { admission, sending, id } = await startAdmission();
+      admission.resolve({
+        code: 200,
+        data: {
+          schema_version: 2,
+          execution_id: id,
+          user_message_id: "msg-user",
+          assistant_message_id: "msg-assistant",
+          dialogue_id: "server-chat",
+          id: "7",
+          status: "SUCCEEDED",
+          tool_name: "DataAgent",
+          answer: "",
+          ...overrides,
+        },
+      });
+      await Promise.all([sending, vi.runAllTimersAsync()]);
+      return id;
+    }
+
+    it.each(["RUNNING", "SUCCEEDED", "FAILED"])(
+      "settles a %s replay after a timeout as a single ordered turn",
+      async (status) => {
+        const state = stateFor(tempId);
+        mockGetQueryAbortable.mockRejectedValueOnce({
+          response: { status: 504 },
+        });
+        await makeComposable({ attachExecution }).sendMessage();
+        const id = mustGet(state.pendingTurnId, "retry ID");
+        expect(state.executionRuns[id]).toBeDefined();
+        expect(mockClearPendingChat).not.toHaveBeenCalled();
+        state.messageInput = "hi";
+        getHistoryQuestionData.mockImplementationOnce(async () => {
+          states.delete(tempId);
+          states.set("server-chat", state);
+          return {
+            status: "reconciled",
+            tempId,
+            serverId: "server-chat",
+            rekey: { outcome: "moved" },
+          };
+        });
+
+        expect(await sendV2({ status })).toBe(id);
+
+        expect(messagesFor(state, "replayed turn")).toMatchObject([
+          { role: "user", id: "msg-user", executionId: id, content: "hi" },
+          {
+            role: "assistant",
+            id: "msg-assistant",
+            sourceMessageId: "msg-assistant",
+            parentMessageId: "msg-user",
+            executionId: id,
+            status,
+          },
+        ]);
+        expect(state.pendingTurnId).toBeNull();
+        expect(state.pendingTurnFingerprint).toBeNull();
+        expect(state.selectedAgent).toBe("");
+        expect(state.fileList).toEqual([]);
+        expect(getHistoryQuestionData).toHaveBeenLastCalledWith(tempId, {
+          blockingDialogueId: "server-chat",
+        });
+        expect(state.historyHydration).toBe("ready");
+        expect(attachExecution).toHaveBeenLastCalledWith("server-chat", id);
+        expect(states.has(tempId)).toBe(false);
+      }
+    );
+
+    it("keeps tracking an established dialogue without a rekey result", async () => {
+      currentChatId.value = "A";
+      stateFor("A").executionRuns = {};
+      const id = await sendV2({ status: "RUNNING", dialogue_id: "A" });
+
+      expect(attachExecution.mock.calls).toEqual([
+        ["A", id],
+        ["A", id],
+      ]);
+      expect(writePendingChat).not.toHaveBeenCalled();
+    });
+
+    it("keeps the ordered pair and live content already restored by history", async () => {
+      const state = stateFor(tempId);
+      mockGetQueryAbortable.mockRejectedValueOnce({
+        response: { status: 504 },
+      });
+      await makeComposable({ attachExecution }).sendMessage();
+      const executionId = mustGet(state.pendingTurnId, "restored execution");
+      const pair = [
+        { role: "user", id: "msg-user", executionId, content: "hi" },
+        {
+          role: "assistant",
+          id: "msg-assistant",
+          executionId,
+          content: "restored",
+        },
+      ];
+      state.renderedChat = { messages: [...pair] };
+      state.historyQuestion = [...pair];
+      state.messageInput = "hi";
+      Object.assign(state.executionRuns[executionId], {
+        status: "succeeded",
+        outputText: "restored",
+        latestSeq: 5,
+      });
+      expect(await sendV2({ status: "SUCCEEDED" })).toBe(executionId);
+
+      expect(messagesFor(state, "restored replay")).toEqual(pair);
+      expect(state.historyQuestion).toEqual(pair);
+      expect(state.pendingTurnId).toBeNull();
+    });
+
+    it("does not release a newer request while refreshing history", async () => {
+      const state = stateFor(tempId);
+      getHistoryQuestionData.mockImplementationOnce(async () => {
+        state.activeRequestId = "newer-request";
+        state.fileList = [completedUpload("next.txt", "file_next")];
+        return undefined;
+      });
+      await sendV2({ status: "ADMITTED" });
+
+      expect(state.activeRequestId).toBe("newer-request");
+      expect(state.isSending).toBe(true);
+      expect(state.fileList[0].assetId).toBe("file_next");
+      expect(attachExecution).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the accepted execution when only the history refresh fails", async () => {
+      const state = stateFor(tempId);
+      getHistoryQuestionData.mockRejectedValueOnce(rejection);
+      const id = await sendV2({ status: "RUNNING" });
+
+      expect(state.isSending).toBe(false);
+      expect(state.activeRequestId).toBe("");
+      expect(state.executionRuns[id]).toBeDefined();
+      expect(mockClearPendingChat).not.toHaveBeenCalled();
+      expect(attachExecution).toHaveBeenCalledExactlyOnceWith(tempId, id);
+      expect(lastMessageFor(state, "accepted").id).toBe("msg-assistant");
+    });
+
+    it("retains an accepted pair without redirecting its stream on a rekey collision", async () => {
+      const state = stateFor(tempId);
+      attachExecution.mockImplementationOnce(async (_, id) => {
+        state.executionRuns[id] = {
+          ...createExecutionRunState(id, 2),
+          status: "running",
+          latestSeq: 3,
+          outputText: "live output",
+        };
+      });
+      getHistoryQuestionData.mockResolvedValueOnce({
+        status: "retained",
+        tempId,
+        reason: "collision",
+      });
+      const id = await sendV2({ status: "ADMITTED" });
+
+      expect(attachExecution).toHaveBeenCalledExactlyOnceWith(tempId, id);
+      expect(mockClearPendingChat).not.toHaveBeenCalled();
+      expect(writePendingChat).toHaveBeenCalledTimes(2);
+      const snapshot = vi.mocked(writePendingChat).mock.calls.at(-1)?.[1];
+      expect(snapshot).toMatchObject([
+        { role: "user", id: "msg-user", executionId: id },
+        { role: "assistant", id: "msg-assistant", executionId: id },
+      ]);
+      expect(lastMessageFor(state, "live preview").content).toBe("live output");
+      expect(snapshot?.[1]).toEqual({
+        role: "assistant",
+        content: "",
+        id: "msg-assistant",
+        executionId: id,
+      });
+      expect(state.isSending).toBe(false);
+    });
+
+    it.each([
+      { execution_id: "other-turn" },
+      { schema_version: 1 },
+      { user_message_id: " " },
+      { user_message_id: "msg-user " },
+      { assistant_message_id: "" },
+      { assistant_message_id: "msg-user" },
+      { assistant_message_id: "existing-assistant" },
+    ])(
+      "does not accept a malformed V2 identity as a blocking answer: %o",
+      async (fields) => {
+        const state = stateFor(tempId);
+        state.renderedChat = {
+          messages: [
+            buildChatMessage({
+              id: "existing-assistant",
+              executionId: "prior-turn",
+            }),
+          ],
+        };
+        const id = await sendV2({
+          ...fields,
+          tool_name: "ChatAgent",
+          answer: "wrong answer",
+        });
+
+        expect(lastMessageFor(state, "invalid replay").content).toBe(
+          "chat.sendFailed"
+        );
+        expect(state.pendingTurnId).toBe(id);
+        expect(state.selectedAgent).toBe("DataAgent");
+        expect(state.fileList).toHaveLength(1);
+        expect(getHistoryQuestionData).toHaveBeenCalledWith(tempId, undefined);
+        expect(attachExecution).toHaveBeenCalledExactlyOnceWith(tempId, id);
+      }
+    );
   });
 
   it("two existing dialogues start in the same millisecond with unique keys and distinct parent row ids", async () => {

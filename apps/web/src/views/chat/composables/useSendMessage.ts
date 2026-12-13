@@ -20,8 +20,10 @@ import {
 } from "../utils/format";
 import { readServerFile } from "../utils/agent-log";
 import {
+  clearPendingChat,
   writePendingChat,
   isLocalStorageChat,
+  removePendingChatListEntry,
   upsertPendingChatListEntry,
 } from "@/utils/pending-chat";
 import { isNetworkError } from "@/utils/network-error";
@@ -67,6 +69,11 @@ type ChatUserStore = {
   FedLogOut: () => Promise<unknown>;
 };
 type ChatMode = ChatUIState["mode"];
+
+// Only provisional rows from this logical turn may be replaced on retry.
+// A symbol keeps this marker out of pending-chat storage and wire payloads.
+const retryTurn = Symbol("retryTurn");
+type LocalMessage = ChatMessage & { [retryTurn]?: string };
 
 function isCanonicalToolName(value: unknown): value is string {
   return typeof value === "string" && CANONICAL_TOOL_SET.has(value);
@@ -114,7 +121,7 @@ function clearPendingTurnIdentity(
   chatState: ChatUIState,
   clientTurnId: string,
   draftFingerprint: string
-): void {
+): boolean {
   if (
     chatState.pendingTurnId === clientTurnId &&
     chatState.pendingTurnFingerprint !== null &&
@@ -125,7 +132,22 @@ function clearPendingTurnIdentity(
   ) {
     chatState.pendingTurnId = null;
     chatState.pendingTurnFingerprint = null;
+    return true;
   }
+  return false;
+}
+
+// attachExecution seeds an "admitted" run at cursor zero before the POST
+// returns. Once the stream advances, a failed retry cannot undo that admission.
+function hasExecutionProgress(run: ChatMessage["executionRun"]): boolean {
+  return Boolean(
+    run &&
+    (run.latestSeq > 0 ||
+      run.status !== "admitted" ||
+      run.botRunId ||
+      run.terminal ||
+      run.outputRevision > 0)
+  );
 }
 
 function settlePendingTurnIdentity(
@@ -306,7 +328,7 @@ function hasMalformedExpertRunIdentity(value: unknown): boolean {
   return false;
 }
 
-const SAFE_DIALOGUE_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
+const SAFE_CHAT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/u;
 
 function attachBlockingLegacyFields(
   message: ChatMessage,
@@ -385,7 +407,7 @@ function attachBlockingA2ui(
     data.id === undefined || data.id === null ? "" : String(data.id);
   if (
     !runId ||
-    !SAFE_DIALOGUE_ID_PATTERN.test(dialogueId) ||
+    !SAFE_CHAT_ID_PATTERN.test(dialogueId) ||
     !/^[1-9]\d*$/u.test(messageId)
   ) {
     return;
@@ -523,14 +545,15 @@ export function useSendMessage(opts: {
 
     // Keep the user-visible/persisted query exactly as authored. Attachment
     // metadata is carried separately as bounded asset references.
-    const userMessage: ChatMessage = {
+    const draft = {
       role: "user",
       content: currentMessage,
       attachments:
         capturedAttachments.length > 0 ? [...capturedAttachments] : undefined,
     };
+    const userMessage: LocalMessage = { ...draft };
 
-    const sendingMessages = chatState.renderedChat.messages;
+    const sendingMessages: LocalMessage[] = chatState.renderedChat.messages;
     sendingMessages.push(userMessage);
 
     const sendingTitle = currentMessage;
@@ -582,6 +605,14 @@ export function useSendMessage(opts: {
       chatState.pendingTurnId
         ? chatState.pendingTurnId
         : createClientTurnId();
+    const retrying = chatState.pendingTurnId === clientTurnId;
+    if (retrying) {
+      for (let i = sendingMessages.length - 1; i >= 0; i--) {
+        if (sendingMessages[i][retryTurn] === clientTurnId) {
+          sendingMessages.splice(i, 1);
+        }
+      }
+    }
     chatState.pendingTurnId = clientTurnId;
     chatState.pendingTurnFingerprint = draftFingerprint;
 
@@ -607,13 +638,13 @@ export function useSendMessage(opts: {
       }
     };
 
-    if (isNewChat && isLocalStorageChat(sendingDialogueId)) {
-      const pendingMessages = sendingMessages as unknown as Array<{
-        role: string;
-        content: string;
-        [key: string]: unknown;
-      }>;
-      writePendingChat(sendingDialogueId, pendingMessages, {
+    // A rejected follow-up must not discard an earlier accepted local turn.
+    const localDraftId =
+      isLocalStorageChat(sendingDialogueId) && preRequestHistoryIds.size === 0
+        ? sendingDialogueId
+        : undefined;
+    if (isNewChat && localDraftId) {
+      writePendingChat(localDraftId, [draft], {
         title: sendingTitle,
         mode: capturedMode,
         onError: () => {
@@ -622,11 +653,7 @@ export function useSendMessage(opts: {
           }
         },
       });
-      upsertPendingChatListEntry(
-        chatList.value,
-        sendingDialogueId,
-        sendingTitle
-      );
+      upsertPendingChatListEntry(chatList.value, localDraftId, sendingTitle);
     }
 
     if (isForeground(sendingDialogueId)) {
@@ -662,6 +689,7 @@ export function useSendMessage(opts: {
           .catch(() => undefined);
       }
       const response = await responsePromise;
+      if (chatState.activeRequestId !== requestKey) return;
 
       // On response: first fast-animate the progress bar to 100% (CSS 300ms), then swap in the answer.
       if (!chatState.generationStopped) {
@@ -674,34 +702,58 @@ export function useSendMessage(opts: {
       // without `code` and rejects explicit non-success envelopes.
       if (isSuccessfulDataEnvelope<QueryData>(response)) {
         const responseData = response.data;
-        const asyncAccepted =
+        if (
           executionV2TransportEnabled() &&
-          responseData.schema_version === 2 &&
-          typeof responseData.execution_id === "string" &&
-          responseData.execution_id.length > 0 &&
-          responseData.execution_id === clientTurnId &&
-          ["ADMITTED", "admitted", "queued", "dispatching"].includes(
-            responseData.status ?? ""
-          );
-        if (asyncAccepted) {
+          (responseData.schema_version === 2 ||
+            responseData.user_message_id !== undefined ||
+            responseData.assistant_message_id !== undefined)
+        ) {
+          // Idempotent admission returns the turn's current status, including
+          // terminal states. Only the ordered identities establish acceptance.
+          const {
+            execution_id: executionId,
+            user_message_id: userMessageId,
+            assistant_message_id: assistantMessageId,
+          } = responseData;
           if (
-            typeof responseData.user_message_id !== "string" ||
-            responseData.user_message_id.length === 0 ||
-            typeof responseData.assistant_message_id !== "string" ||
-            responseData.assistant_message_id.length === 0
+            responseData.schema_version !== 2 ||
+            executionId !== clientTurnId ||
+            typeof userMessageId !== "string" ||
+            !SAFE_CHAT_ID_PATTERN.test(userMessageId) ||
+            typeof assistantMessageId !== "string" ||
+            !SAFE_CHAT_ID_PATTERN.test(assistantMessageId) ||
+            userMessageId === assistantMessageId
           ) {
             throw new Error("invalid v2 message identity");
           }
-          const executionId = responseData.execution_id as string;
-          const userMessageId = responseData.user_message_id as string;
-          const assistantMessageId =
-            responseData.assistant_message_id as string;
+          if (chatState.activeRequestId !== requestKey) return;
+          const messages = chatState.renderedChat?.messages ?? sendingMessages;
+          const restored = (role: "user" | "assistant", id: string) => {
+            const row = messages.find(
+              (message) =>
+                message.id === id ||
+                (message.executionId === executionId && message.role === role)
+            );
+            if (
+              row &&
+              (row.executionId !== executionId ||
+                row.id !== id ||
+                row.role !== role)
+            ) {
+              throw new Error("conflicting v2 message identity");
+            }
+            return row;
+          };
+          const restoredUser = restored("user", userMessageId);
+          const restoredAssistant = restored("assistant", assistantMessageId);
           if (
             typeof responseData.dialogue_id === "string" &&
-            responseData.dialogue_id !== ""
+            responseData.dialogue_id.trim() !== ""
           ) {
             blockingDialogueId = responseData.dialogue_id;
           }
+          if (chatState.generationStopped) return;
+
           userMessage.id = userMessageId;
           userMessage.sourceMessageId = userMessageId;
           userMessage.executionId = executionId;
@@ -709,7 +761,9 @@ export function useSendMessage(opts: {
           const assistantMessage: ChatMessage = {
             role: "assistant",
             content: currentRun?.outputText ?? "",
-            status: currentRun?.status ?? responseData.status ?? "ADMITTED",
+            status: hasExecutionProgress(currentRun)
+              ? currentRun.status
+              : (responseData.status ?? "ADMITTED"),
             instantMessage: true,
             tool_name: responseData.tool_name ?? capturedActiveAgentName,
             id: assistantMessageId,
@@ -726,15 +780,37 @@ export function useSendMessage(opts: {
             contentOffset: currentRun?.outputOffset ?? 0,
             contentLength: currentRun?.outputOffset ?? 0,
           };
-          if (
-            chatState.activeRequestId === requestKey &&
-            !chatState.generationStopped
-          ) {
-            sendingMessages.push(assistantMessage);
+          // A history hydration can win the race with this POST. Keep its
+          // richer ordered rows and never commit the same pair twice.
+          const optimisticIndex = messages.indexOf(userMessage);
+          if (restoredUser && optimisticIndex !== -1) {
+            messages.splice(optimisticIndex, 1);
+          } else if (!restoredUser && optimisticIndex === -1) {
+            messages.push(userMessage);
+          }
+          if (!restoredAssistant) {
+            messages.push(assistantMessage);
             commitSuccessfulTurn(chatState, userMessage, assistantMessage);
-            acceptedTurn = true;
-            acceptedExecutionId = executionId;
-            settleAcceptedTurn(assistantMessage, true);
+          }
+          acceptedTurn = true;
+          acceptedExecutionId = executionId;
+          settleAcceptedTurn(assistantMessage, true);
+          // Until rekey succeeds, retain only the original draft plus the
+          // ordered IDs needed to resume. Never persist output or run state.
+          if (localDraftId && (isNewChat || retrying)) {
+            writePendingChat(
+              localDraftId,
+              [
+                { ...draft, id: userMessageId, executionId },
+                {
+                  role: "assistant",
+                  content: "",
+                  id: assistantMessageId,
+                  executionId,
+                },
+              ],
+              { title: sendingTitle, mode: capturedMode }
+            );
           }
           return;
         }
@@ -1143,9 +1219,7 @@ export function useSendMessage(opts: {
         return;
       }
 
-      if (isDefinitePreDispatch4xx(error)) {
-        clearPendingTurnIdentity(chatState, clientTurnId, draftFingerprint);
-      }
+      userMessage[retryTurn] = clientTurnId;
 
       // check whether it's a token-expired error
       if (detail?.code === 403) {
@@ -1184,8 +1258,29 @@ export function useSendMessage(opts: {
         return;
       }
 
+      const status = typeof response?.status === "number" ? response.status : 0;
+      const networkError = isNetworkError(error);
+      if (
+        !networkError &&
+        status !== 401 &&
+        status !== 403 &&
+        detail?.code !== 401 &&
+        isDefinitePreDispatch4xx(error) &&
+        !hasExecutionProgress(chatState.executionRuns?.[clientTurnId]) &&
+        clearPendingTurnIdentity(chatState, clientTurnId, draftFingerprint)
+      ) {
+        delete chatState.executionRuns?.[clientTurnId];
+        if (chatState.selectedExecutionRunId === clientTurnId) {
+          chatState.selectedExecutionRunId = null;
+        }
+        if (localDraftId) {
+          clearPendingChat(localDraftId);
+          removePendingChatListEntry(chatList.value, localDraftId);
+        }
+      }
+
       // check for a network/timeout error; if so, first verify whether the message was sent successfully
-      if (isNetworkError(error) && !chatState.generationStopped) {
+      if (networkError && !chatState.generationStopped) {
         try {
           // wait a short while to give the server time to process the request
           await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -1240,8 +1335,6 @@ export function useSendMessage(opts: {
         chatState.activeRequestId === requestKey &&
         !chatState.generationStopped
       ) {
-        const status =
-          typeof response?.status === "number" ? response.status : 0;
         const isTimeout = status === 504;
         const surfaced =
           status >= 400 && status < 500 && status !== 401 && status !== 403
@@ -1252,6 +1345,7 @@ export function useSendMessage(opts: {
           : (surfaced ?? t("chat.sendFailed"));
         const requestID = safeWebRequestID(responseData?.request_id);
         sendingMessages.push({
+          [retryTurn]: clientTurnId,
           role: "assistant",
           content: requestID
             ? `${baseMessage}\n\n${t("chat.requestId")}: ${requestID}`
@@ -1268,23 +1362,37 @@ export function useSendMessage(opts: {
         });
       }
     } finally {
-      // Capture ownership before the first await. Only the request that still
-      // owns this dialogue may reconcile a temporary id, update its title, or
-      // release lifecycle fields. A stale request must be entirely read-only.
       const ownsLifecycle = chatState.activeRequestId === requestKey;
+      const wasStopped = chatState.generationStopped;
+      let reconciliation: DialogueReconciliationResult | undefined;
       if (ownsLifecycle) {
-        const wasStopped = chatState.generationStopped;
         const historyOpts =
           blockingDialogueId !== undefined ? { blockingDialogueId } : undefined;
-        const reconciliation = await getHistoryQuestionData(
-          sendingDialogueId,
-          historyOpts
-        );
+        try {
+          reconciliation = await getHistoryQuestionData(
+            sendingDialogueId,
+            historyOpts
+          );
+        } catch {
+          console.error("Failed to refresh chat history");
+        }
+      }
+
+      // Recheck ownership after the refresh: the coordinator may have moved
+      // this state, retained it on collision, or yielded to a newer send.
+      if (ownsLifecycle && chatState.activeRequestId === requestKey) {
+        let executionDialogueId = isLocalStorageChat(sendingDialogueId)
+          ? undefined
+          : sendingDialogueId;
         if (reconciliation?.status === "reconciled") {
           chatState.historyHydration = "ready";
+          executionDialogueId = reconciliation.serverId;
         }
-        if (acceptedExecutionId && opts.attachExecution) {
-          const executionDialogueId = blockingDialogueId ?? sendingDialogueId;
+        if (
+          acceptedExecutionId &&
+          executionDialogueId &&
+          opts.attachExecution
+        ) {
           void opts
             .attachExecution(executionDialogueId, acceptedExecutionId)
             .catch(() => undefined);
