@@ -1415,6 +1415,38 @@ describe("useSendMessage", () => {
       return id;
     }
 
+    it("restores the pending draft and accepted identities after a corrected rejection", async () => {
+      const first = await startAdmission();
+      first.admission.reject(rejection);
+      await first.sending;
+      expect(mockClearPendingChat).toHaveBeenCalledWith(tempId);
+      vi.mocked(writePendingChat).mockClear();
+
+      first.state.messageInput = "corrected";
+      const id = await sendV2({ status: "ADMITTED" });
+      expect(id).not.toBe(first.id);
+      expect(chatList.value[0].dialogue_id).toBe(tempId);
+      expect(
+        vi.mocked(writePendingChat).mock.calls.map((call) => call[1])
+      ).toMatchObject([
+        [{ role: "user", content: "corrected" }],
+        [
+          {
+            role: "user",
+            content: "corrected",
+            id: "msg-user",
+            executionId: id,
+          },
+          {
+            role: "assistant",
+            content: "",
+            id: "msg-assistant",
+            executionId: id,
+          },
+        ],
+      ]);
+    });
+
     it.each(["RUNNING", "SUCCEEDED", "FAILED"])(
       "settles a %s replay after a timeout as a single ordered turn",
       async (status) => {

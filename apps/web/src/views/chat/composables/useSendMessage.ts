@@ -643,7 +643,7 @@ export function useSendMessage(opts: {
       isLocalStorageChat(sendingDialogueId) && preRequestHistoryIds.size === 0
         ? sendingDialogueId
         : undefined;
-    if (isNewChat && localDraftId) {
+    if (localDraftId) {
       writePendingChat(localDraftId, [draft], {
         title: sendingTitle,
         mode: capturedMode,
@@ -797,7 +797,7 @@ export function useSendMessage(opts: {
           settleAcceptedTurn(assistantMessage, true);
           // Until rekey succeeds, retain only the original draft plus the
           // ordered IDs needed to resume. Never persist output or run state.
-          if (localDraftId && (isNewChat || retrying)) {
+          if (localDraftId) {
             writePendingChat(
               localDraftId,
               [
