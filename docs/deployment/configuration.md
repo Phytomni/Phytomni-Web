@@ -137,11 +137,12 @@ applicable EULA and use that directory with the test command above or
 does not configure production exports or replace the production font-source
 and license responsibilities described above.
 
-### `auth` — public self-registration gate (default ON)
+### `auth` — public self-registration policy (default ON, guest)
 
 ```yaml
 auth:
   registration_enabled: true
+  registration_default_role: guest
 ```
 
 When `auth.registration_enabled` is missing or `true`, public
@@ -150,10 +151,37 @@ that public route: it returns HTTP 403 with the localized closed-registration
 message. `GET /api/v1/auth/capabilities` remains public and reports the
 `registration_enabled` boolean for client presentation.
 
-`POST /api/v1/users` still requires an administrator token and remains usable
-when public registration is closed. Changing this value requires a Go service
-restart; no schema migration is involved. To roll back, set the key back to
-`true` and restart the Go service.
+`auth.registration_default_role` accepts only these exact strings:
+
+| Value      | Stored description | Initial chat allowance                     |
+| ---------- | ------------------ | ------------------------------------------ |
+| `guest`    | `Guest`            | `guest_default_chat_limit`, including zero |
+| `user`     | `Regular User`     | Existing non-guest initialization (zero)   |
+| `vip_user` | `VIP User`         | Existing non-guest initialization (zero)   |
+
+An absent role defaults to `guest`. This intentionally changes the previous
+fixed `user` assignment: operators who want regular-user signup must explicitly
+set `user`; `vip_user` is also available. Explicit empty/whitespace strings,
+null, non-string values, aliases such as `vip`, case variants, padded values,
+administrator roles, and agent-specific roles are invalid. They reject otherwise
+valid public registrations with HTTP 503 and the existing localized
+service-unavailable message, before password hashing or account creation.
+Invalid role settings do not prevent startup or affect login. An explicit
+`registration_enabled: false` still wins and returns 403 even with an invalid
+role. The capability response continues to report only the switch, not the role.
+
+Guests receive the configured allowance without changing `guest_default_chat_limit`
+or `chatlimit.enforce` defaults. Other roles retain their existing quota and
+permission semantics. Clients cannot select their role or initial allowance.
+
+Both settings require a Go service restart and affect only future public
+registrations. Existing users, roles, quotas, sessions, and first-login behavior
+are unchanged; no schema migration or backfill is involved. `POST /api/v1/users`
+still requires an administrator token and is independent of both settings,
+including when public registration is closed or its role is invalid. To stop new
+signups, set `registration_enabled: false` and restart; to restore regular-user
+signup, set the role to `user` and restart while keeping registration enabled.
+Neither action changes accounts already created.
 
 ### `redis` — user/product layer (critical; fail-open)
 
@@ -243,22 +271,25 @@ Benign optimization. Cache boundary = security boundary (ownership checked
 before the cache; only raw keys cached, never signed URLs; only `SUCCEEDED` +
 non-empty results). Set `false` to bypass without affecting revocation/ratelimit.
 
-### `chatlimit` — invitation access gate (dark-launched OFF)
+### `chatlimit` — chat access gate (dark-launched OFF)
 
 ```yaml
 chatlimit:
-  enforce: false # ON ⇒ self-registered users (chat_limit=0) blocked from /query
+  enforce: false # ON ⇒ users whose chat_limit is 0 are blocked from /query
 ```
 
-`false` = everyone can chat. Flip `true` only when the invitation model is
-active. With `true`, `admin`/`super_admin`/`vip_user` bypass the check and
-every other user needs `chat_limit > 0`; fail-open on DB error. `chat_limit` is
-an on/off value, not a message count: nothing decrements it.
+`false` = everyone can chat. With `true`, `admin`/`super_admin`/`vip_user`
+bypass the check and every other user needs `chat_limit > 0`; fail-open on DB
+error. `chat_limit` is an on/off value, not a message count: nothing decrements
+it.
 
-Public self-registration creates a `user` account with `chat_limit` 0, so it
-stays inactive until an administrator grants access.
-An administrator creating a guest can set its `chat_limit` in the form;
-`guest_default_chat_limit` (default 5) applies when that field is left empty.
+`guest_default_chat_limit` (example value 5) sets the initial `chat_limit` for
+public registrations with the `guest` role. With the example value,
+self-registered guests can chat even when `enforce` is on. To keep them
+inactive until an administrator grants access, set
+`guest_default_chat_limit: 0`. An explicit zero stays zero. An administrator
+creating a guest can set its `chat_limit` in the form; the default applies
+only when that field is left empty.
 
 ### `bot` — Bot relay (critical)
 

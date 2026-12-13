@@ -177,8 +177,10 @@ var chatGateBypassCodes = map[string]bool{"admin": true, "super_admin": true, "v
 // otherwise chat_limit > 0 is required. fail-open: a user-load error passes
 // through (do not falsely reject real users on DB flakiness; consistent with the
 // rate-limit layer — authentication never degrades). chat_limit is an on/off
-// value, never decremented. Self-registered users have chat_limit=0 → inactive
-// until an admin grants access.
+// value, never decremented. Public registrations get the role from
+// auth.registration_default_role; a guest starts at guest_default_chat_limit, so
+// set that to 0 to keep self-registered guests inactive until an admin grants
+// access.
 func (ps *Service) CheckChatAllowed(ctx context.Context, email string) error {
 	if !viper.GetBool("chatlimit.enforce") {
 		return nil
