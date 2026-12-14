@@ -35,30 +35,41 @@ func (ps *Service) AsyncTaskList(ctx context.Context, username string, current, 
 		current = 1
 	}
 
-	var QuestionAgentLogList []*common.ApiAsyncTaskListResponse
-
-	// Reusable owner-scoped query: Session freezes user_name + status + resource
-	// conditions so Count and paged Find each clone from the same scoped base —
-	// no cross-contamination and no accidental full-table scan (cross-user
-	// isolation is explicit, not reliant on implicit chain-instance state).
-	scoped := model.DB(ctx).Model(&model.QuestionAgentLog{}).
-		Where("user_name = ?", username).
-		Where("status = ? or status = ? or status = ?", "RUNNING", "SUCCEEDED", "FAILED").
+	db := model.DB(ctx).WithContext(ctx)
+	legacy := db.Model(&model.QuestionAgentLog{}).
+		Where("user_name = ? AND delete_at IS NULL", username).
+		Where("status IN ?", []string{"RUNNING", "SUCCEEDED", "FAILED"}).
 		Where("NULLIF(TRIM(server_id), '') IS NOT NULL OR NULLIF(TRIM(task_id), '') IS NOT NULL OR NULLIF(TRIM(bot_run_id), '') IS NOT NULL").
 		Session(&gorm.Session{})
 
+	// Page the shared numeric namespace before loading any long answers or logs.
+	index := legacy.Select("id, created_at")
+	hasTurns := db.Migrator().HasTable(&model.ConversationTurnV2{})
+	if hasTurns {
+		turns := db.Model(&model.ConversationTurnV2{}).Select("id, created_at").
+			Where("user_name = ? AND delete_at IS NULL", username)
+		index = db.Table("(? UNION ALL ?) AS owned_tasks", index, turns)
+	}
+	scoped := index.Session(&gorm.Session{})
 	var total int64
-	if err := scoped.Count(&total).Error; err != nil {
+	if err := scoped.Select("count(*)").Scan(&total).Error; err != nil {
 		return nil, 0, 0, err
 	}
 
 	totalPages := int((total + int64(size) - 1) / int64(size))
 	offset := (current - 1) * size
-	if err := scoped.Order("created_at DESC").Offset(offset).Limit(size).Find(&QuestionAgentLogList).Error; err != nil {
+	var ids []int64
+	if err := scoped.Select("id").Order("created_at DESC, id DESC").Offset(offset).Limit(size).Scan(&ids).Error; err != nil {
 		return nil, 0, 0, err
 	}
-
-	for _, v := range QuestionAgentLogList {
+	rows := make([]*common.ApiAsyncTaskListResponse, 0, len(ids))
+	if len(ids) == 0 {
+		return rows, total, totalPages, nil
+	}
+	if err := legacy.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, 0, 0, err
+	}
+	for _, v := range rows {
 		answer, err := normalizeCitationAnswerForTool(v.ToolName, v.Answer)
 		if err != nil {
 			return nil, 0, 0, err
@@ -80,7 +91,55 @@ func (ps *Service) AsyncTaskList(ctx context.Context, username string, current, 
 		}
 	}
 
-	return QuestionAgentLogList, total, totalPages, nil
+	if hasTurns {
+		turns, err := executionTaskRows(db, username, ids)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		rows = append(rows, turns...)
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].Id > rows[j].Id
+		}
+		return rows[i].CreatedAt.After(rows[j].CreatedAt)
+	})
+	return rows, total, totalPages, nil
+}
+
+func executionTaskRows(db *gorm.DB, username string, ids []int64) ([]*common.ApiAsyncTaskListResponse, error) {
+	// Keep the owner's turn visible even if its admission cannot be verified.
+	// Only a matching admission can supply a public execution control identity.
+	var turns []struct {
+		common.ApiAsyncTaskListResponse
+		BoundID string
+	}
+	err := db.Table("conversation_turns_v2 AS t").
+		Select(`t.id, t.user_name, t.dialogue_id, t.query, t.tool_name, t.created_at, t.updated_at,
+			a.execution_id AS bound_id, COALESCE(a.terminal_status, NULLIF(a.status, ''), t.status) AS status`).
+		Joins(`LEFT JOIN question_agent_execution_admissions AS a ON
+			a.user_name = t.user_name AND a.execution_id = t.execution_id
+			AND a.turn_id = t.id AND a.dialogue_id = t.dialogue_id`).
+		Where("t.user_name = ? AND t.delete_at IS NULL AND t.id IN ?", username, ids).
+		Scan(&turns).Error
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]*common.ApiAsyncTaskListResponse, 0, len(turns))
+	for i := range turns {
+		row := &turns[i].ApiAsyncTaskListResponse
+		if ValidateClientTurnID(turns[i].BoundID) == nil {
+			row.ExecutionID = turns[i].BoundID
+		}
+		switch strings.ToLower(row.Status) {
+		case "partial", "skipped", "cancellation_requested":
+			row.Status = strings.ToUpper(row.Status)
+		default:
+			row.Status, _ = lifecyclePhase(row.Status, "")
+		}
+		rows = append(rows, row)
+	}
+	return rows, nil
 }
 
 func (ps *Service) AsyncTaskInfo(ctx context.Context, id int, username string) (QuestionAgentLogList *model.QuestionAgentLog, err error) {

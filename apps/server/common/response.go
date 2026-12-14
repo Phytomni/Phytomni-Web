@@ -51,6 +51,7 @@ type GeneListResponse struct {
 }
 
 type ApiAsyncTaskListResponse struct {
+	ExecutionID     string     `gorm:"-" json:"execution_id,omitempty"`
 	Id              int64      `gorm:"column:id;type:bigint(20) unsigned;primary_key;AUTO_INCREMENT;comment:primary key ID" json:"id"`
 	DialogueId      string     `gorm:"column:dialogue_id;type:varchar(255);comment:state: dialogue id;NOT NULL" json:"dialogue_id"`
 	FId             int64      `gorm:"column:f_id;type:int(11);comment:state: parent id;NOT NULL" json:"f_id"`

@@ -88,6 +88,7 @@
                   <el-button
                     v-if="isCancellable(row)"
                     class="task-cancel-action"
+                    :loading="cancelling.has(row.execution_id)"
                     @click="handleCancel(row)"
                   >
                     {{ $t("taskManager.cancel") }}
@@ -150,6 +151,7 @@ const currentPage = ref(1);
 const pageSize = ref(10);
 const total = ref(0);
 const tableData = ref<AsyncTaskRecord[]>([]);
+const cancelling = ref(new Set<string>());
 const watchedRowIds = new Set<string>();
 const backgroundTools = new Set([
   "AnalystAgent",
@@ -159,6 +161,8 @@ const backgroundTools = new Set([
 ]);
 const terminalStatuses = new Set([
   "SUCCEEDED",
+  "PARTIAL",
+  "SKIPPED",
   "FAILED",
   "CANCELLED",
   "CANCELED",
@@ -198,8 +202,9 @@ const isWatchableRow = (
   typeof row.id === "number" &&
   Number.isInteger(row.id) &&
   row.id > 0 &&
-  typeof row.tool_name === "string" &&
-  backgroundTools.has(row.tool_name) &&
+  (Boolean(row.execution_id) ||
+    (typeof row.tool_name === "string" &&
+      backgroundTools.has(row.tool_name))) &&
   !terminalStatuses.has(normalizeRawStatus(row.status));
 
 const replaceWatchedRows = (rows: AsyncTaskRecord[]) => {
@@ -302,7 +307,9 @@ const displayStatus = (status?: string) => {
 
 const effectiveStatus = (data: AsyncTaskRecord) =>
   displayStatus(
-    data.id && data.id > 0
+    data.id &&
+      data.id > 0 &&
+      !terminalStatuses.has(normalizeRawStatus(data.status))
       ? lifecycle.snapshots.value[String(data.id)]?.phase || data.status
       : data.status
   );
@@ -311,8 +318,13 @@ const showStatus = (data: AsyncTaskRecord) => {
   switch (effectiveStatus(data)) {
     case "SUCCEEDED":
       return t("common.finished");
+    case "PARTIAL":
+      return t("chat.execution.operationStatus.partial");
+    case "SKIPPED":
+      return t("chat.execution.todoStatus.skipped");
     case "FAILED":
       return t("common.failed");
+    case "CANCELLATION_REQUESTED":
     case "RUNNING":
       return t("common.running");
     case "PREPARING":
@@ -353,18 +365,27 @@ const handleTaskClick = (data: AsyncTaskRecord) => {
 };
 
 const isCancellable = (row: AsyncTaskRecord): boolean =>
+  Boolean(row.execution_id) &&
+  row.status !== "CANCELLATION_REQUESTED" &&
   typeof row.id === "number" &&
-  Number.isInteger(row.id) &&
+  Number.isSafeInteger(row.id) &&
   row.id > 0 &&
-  !terminalStatuses.has(effectiveStatus(row));
+  !lifecycle.snapshots.value[String(row.id)]?.terminal &&
+  ["RUNNING", "PREPARING"].includes(effectiveStatus(row));
 
 const handleCancel = async (row: AsyncTaskRecord) => {
-  if (!isCancellable(row) || row.id === undefined) return;
+  const executionId = row.execution_id;
+  if (!isCancellable(row) || !executionId || cancelling.value.has(executionId))
+    return;
+  cancelling.value.add(executionId);
   try {
-    await cancelTask(row.id);
-    await fetchData();
+    await cancelTask(row);
   } catch {
-    ElMessage.error(t("taskManager.cancelFailed"));
+    if (!isDisposed) ElMessage.error(t("taskManager.cancelFailed"));
+  } finally {
+    // HTTP 202 can be best effort. Only the owner projection settles the UI.
+    if (!isDisposed) await fetchData();
+    cancelling.value.delete(executionId);
   }
 };
 

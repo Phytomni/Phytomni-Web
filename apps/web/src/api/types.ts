@@ -324,6 +324,7 @@ export interface GeneListResponse {
 
 export interface AsyncTaskRecord {
   id?: number;
+  execution_id?: string;
   dialogue_id?: string;
   f_dialogue_id?: string;
   query?: string;
@@ -1907,11 +1908,26 @@ export function decodeGeneDetailResponse(value: unknown): GeneDetail {
   };
 }
 
+export function isTaskExecutionId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(value)
+  );
+}
+
 function decodeAsyncTaskRecord(value: unknown): AsyncTaskRecord {
   if (!isRecord(value)) invalid("task list response");
   const result: AsyncTaskRecord = {};
   const numericId = optionalNumberField(value, "id", "task list response");
   if (numericId !== undefined) result.id = numericId;
+  const executionId = optionalStringField(
+    value,
+    "execution_id",
+    "task list response"
+  );
+  if (isTaskExecutionId(executionId)) {
+    result.execution_id = executionId;
+  }
   const fields: Array<keyof Omit<AsyncTaskRecord, "id">> = [
     "dialogue_id",
     "f_dialogue_id",

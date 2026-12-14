@@ -15,6 +15,7 @@ import { createTestAppContext } from "../helpers/test-app-context";
 
 const mocks = vi.hoisted(() => ({
   getTaskList: vi.fn(),
+  cancelTask: vi.fn(),
   getChatdownloadURL: vi.fn(),
   error: vi.fn(),
   lifecycleOptions: undefined as
@@ -31,7 +32,10 @@ const mocks = vi.hoisted(() => ({
   disposeLifecycle: vi.fn(),
 }));
 
-vi.mock("@/api/task", () => ({ getTaskList: mocks.getTaskList }));
+vi.mock("@/api/task", () => ({
+  getTaskList: mocks.getTaskList,
+  cancelTask: mocks.cancelTask,
+}));
 vi.mock("@/api/chat", () => ({ getChatdownloadURL: mocks.getChatdownloadURL }));
 vi.mock("@/views/chat/composables/useAgentRunLifecycle", async () => {
   const { ref } = await vi.importActual<typeof import("vue")>("vue");
@@ -228,6 +232,8 @@ const mountView = () => {
 describe("Task Manager workspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.getTaskList.mockReset();
+    mocks.cancelTask.mockReset();
     mocks.lifecycleOptions = undefined;
     mocks.lifecycleSnapshots.value = {};
     mocks.getTaskList.mockResolvedValue(successResponse);
@@ -235,6 +241,90 @@ describe("Task Manager workspace", () => {
       code: 200,
       data: "https://signed.example/results.zip",
     });
+  });
+
+  it("only cancels verified active V2 tasks and never promotes a best-effort receipt", async () => {
+    const task = {
+      ...rows[2],
+      id: 14,
+      execution_id: "turn-14",
+      tool_name: "ReviewAgent",
+    };
+    mocks.getTaskList.mockResolvedValue({
+      code: 200,
+      data: {
+        gene_list: [
+          ...rows,
+          task,
+          { ...task, id: 15, execution_id: "turn-15", status: "SUCCEEDED" },
+        ],
+        total: 5,
+      },
+    });
+    mocks.cancelTask.mockResolvedValueOnce({
+      status: "cancelled",
+      cancellation_outcome: "best_effort",
+    });
+    const { wrapper } = mountView();
+    await flushPromises();
+    expect(wrapper.findAll(".task-cancel-action")).toHaveLength(1);
+    expect(mocks.watchRow).toHaveBeenCalledWith("14");
+    const button = wrapper.get("button.task-cancel-action");
+    await Promise.all([button.trigger("click"), button.trigger("click")]);
+    await flushPromises();
+    expect(mocks.cancelTask).toHaveBeenCalledExactlyOnceWith(task);
+    expect(mocks.getTaskList).toHaveBeenCalledTimes(2);
+    expect(wrapper.findAll(".task-cancel-action")).toHaveLength(1);
+    expect(mocks.error).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("refreshes on conflict and respects a confirmed terminal row over stale polling", async () => {
+    const task = { ...rows[2], execution_id: "turn-13" };
+    const response = (status: string) => ({
+      code: 200,
+      data: { gene_list: [{ ...task, status }], total: 1 },
+    });
+    mocks.getTaskList
+      .mockResolvedValueOnce(response("RUNNING"))
+      .mockResolvedValueOnce(response("RUNNING"))
+      .mockResolvedValueOnce(response("CANCELLED"));
+    mocks.cancelTask
+      .mockRejectedValueOnce({ response: { status: 409 } })
+      .mockResolvedValueOnce({
+        status: "cancelled",
+        cancellation_outcome: "confirmed",
+      });
+    mocks.lifecycleSnapshots.value = {
+      "13": { phase: "RUNNING", terminal: false },
+    };
+    const { wrapper } = mountView();
+    await flushPromises();
+    await wrapper.get("button.task-cancel-action").trigger("click");
+    await flushPromises();
+    expect(mocks.error).toHaveBeenCalledOnce();
+    expect(mocks.getTaskList).toHaveBeenCalledTimes(2);
+    await wrapper.get("button.task-cancel-action").trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".task-cancel-action").exists()).toBe(false);
+    expect(mocks.getTaskList).toHaveBeenCalledTimes(3);
+    wrapper.unmount();
+  });
+
+  it("does not offer cancellation or polling on a V2 partial result", async () => {
+    const task = { ...rows[2], execution_id: "turn-13", status: "PARTIAL" };
+    mocks.getTaskList.mockResolvedValueOnce({
+      code: 200,
+      data: { gene_list: [task], total: 1 },
+    });
+    const { wrapper } = mountView();
+    await flushPromises();
+    expect(wrapper.get(".task-status-badge").text()).toBe(
+      "Partially completed"
+    );
+    expect(wrapper.find(".task-cancel-action").exists()).toBe(false);
+    expect(mocks.watchRow).not.toHaveBeenCalled();
+    wrapper.unmount();
   });
 
   it("watches only positive current-page background rows with three-way concurrency", async () => {

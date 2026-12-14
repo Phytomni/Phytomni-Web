@@ -188,6 +188,7 @@ No Token required to access.
 
 - **URL**: `/api/v1/async-tasks`
 - **Method**: `GET`
+- **Response**: `data.gene_list` pages the authenticated owner's retained tasks and V2 turns together, newest first. A V2 row includes `execution_id` only when its owner, turn, and dialogue match the execution admission. Rows without that binding are read-only. The numeric `id` is for lifecycle reads, never an execution ID.
 - **Parameters**:
   - `current` (int, optional): Current page
   - `size` (int, optional): Page size
@@ -217,16 +218,12 @@ No Token required to access.
 
 #### Cancel Task
 
-- **URL**: `/api/v1/async-tasks/{id}/cancel`
+- **URL**: `/api/v1/executions/{execution_id}/cancel`
 - **Method**: `POST`
-- **Authentication**: Required. The authenticated user is the task owner; a browser must not provide a Bot run ID or owner identity. The request has no body.
-- **Parameters**:
-  - `id` (positive int64, path, required): Web-owned task row ID. Non-positive, non-decimal, and overflowing values return HTTP 400.
-- **Success response**: The same bounded lifecycle envelope as `GET /async-tasks/{id}/lifecycle`. Already-emitted tokens remain on the row as a cancelled draft and are not an official report.
-- **Errors**:
-  - HTTP 400: invalid path ID.
-  - HTTP 404: missing task and cross-owner task requests intentionally use the same response body.
-  - HTTP 409: the task is already succeeded, failed, timed out, or finalizing.
+- **Authentication**: Required. The gateway verifies ownership. Never supply a Bot run ID or owner identity.
+- **Request**: Read `GET /api/v1/executions/{execution_id}` first. For an active, matching V2 snapshot send JSON with a unique `request_id`, `expected_revision` from `data.operation_revision`, and `reason: "user_requested"`.
+- **Response**: HTTP 202 returns a raw operation receipt. Match both execution and request IDs. A requested or best-effort cancellation does not establish a cancelled terminal outcome. Refresh the task list to read the authoritative state.
+- **Errors**: HTTP 400 for invalid input, HTTP 404 for unknown or unowned executions, HTTP 409 for conflicting or uncertain dispatch.
 
 #### Get Analyst Log
 

@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"phytomni-server/db"
+	rxBot "phytomni-server/external/bot"
+	"phytomni-server/model"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -35,6 +37,80 @@ func setupAsyncListDB(t *testing.T) *gorm.DB {
 	}
 	db.Set("phytomni-server", gdb)
 	return gdb
+}
+
+func TestAsyncTaskListCombinesOwnedTasksAndCancelsOnlyBoundExecutions(t *testing.T) {
+	ctx := context.Background()
+	service, _, turnID := admittedExecutionForWorker(t, "turn-listed")
+	gdb := model.DB(ctx)
+	if err := gdb.Exec(`INSERT INTO question_agent_logs
+		(id, dialogue_id, user_name, task_id, status, created_at, delete_at) VALUES
+		(101, 'history', 'alice', 'old-a', 'RUNNING', '2000-01-01', NULL),
+		(102, 'private', 'bob', 'old-b', 'RUNNING', '2000-01-01', NULL),
+		(103, 'deleted', 'alice', 'old-c', 'RUNNING', '2000-01-01', '2000-01-02')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Exec(`INSERT INTO conversation_turns_v2
+		(id, user_name, execution_id, dialogue_id, operation, query, title_query, tool_name, mode, status, created_at, updated_at, delete_at) VALUES
+		(201, 'alice', 'turn-unbound', 'extra', 'append', 'extra', '', 'ReviewAgent', 'expert', 'running', '2001-01-01', '2001-01-01', NULL),
+		(202, 'bob', 'turn-listed', 'private', 'append', 'private', '', 'ChatAgent', 'instant', 'running', '2001-01-01', '2001-01-01', NULL),
+		(203, 'alice', 'turn-deleted', 'gone', 'append', 'gone', '', 'ChatAgent', 'instant', 'running', '2001-01-01', '2001-01-01', '2001-01-02')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	first, total, pages, err := service.AsyncTaskList(ctx, "alice", 1, 2)
+	if err != nil || total != 3 || pages != 2 || len(first) != 2 {
+		t.Fatalf("first page: total=%d pages=%d rows=%d err=%v", total, pages, len(first), err)
+	}
+	if first[0].Id != turnID || first[0].Status != "PREPARING" || first[0].ExecutionID != "turn-listed" ||
+		first[0].DialogueId != "dialogue-worker" || first[0].Query != "hello" ||
+		first[1].Id != 201 || first[1].ExecutionID != "" || first[1].Status != "RUNNING" {
+		t.Fatalf("incorrect turn bindings: %+v %+v", first[0], first[1])
+	}
+	second, _, _, err := service.AsyncTaskList(ctx, "alice", 2, 2)
+	if err != nil || len(second) != 1 || second[0].Id != 101 || second[0].ExecutionID != "" || second[0].TaskId != "old-a" {
+		t.Fatalf("legacy page: rows=%+v err=%v", second, err)
+	}
+	bob, _, _, err := service.AsyncTaskList(ctx, "bob", 1, 10)
+	if err != nil || len(bob) != 2 || bob[0].Id != 202 || bob[0].ExecutionID != "" {
+		t.Fatalf("cross-owner binding: rows=%+v err=%v", bob, err)
+	}
+	if _, err := service.ExecutionCancelV2(ctx, "alice", first[0].ExecutionID, rxBot.ExecutionCancelRequestV2{RequestID: "cancel-listed"}); err != nil {
+		t.Fatal(err)
+	}
+	after, _, _, err := service.AsyncTaskList(ctx, "alice", 1, 2)
+	if err != nil || len(after) != 2 || after[0].Status != "CANCELLED" {
+		t.Fatalf("cancelled execution missing: rows=%+v err=%v", after, err)
+	}
+}
+
+func TestAsyncTaskListRejectsMismatchedExecutionBindings(t *testing.T) {
+	ctx := context.Background()
+	for _, field := range []string{"turn_id", "dialogue_id"} {
+		t.Run(field, func(t *testing.T) {
+			service, _, _ := admittedExecutionForWorker(t, "turn-bind")
+			admission := model.DB(ctx).Model(&model.QuestionAgentExecutionAdmission{}).Where("execution_id = ?", "turn-bind")
+			if err := admission.Update(field, nil).Error; err != nil {
+				t.Fatal(err)
+			}
+			rows, _, _, err := service.AsyncTaskList(ctx, "alice", 1, 10)
+			if err != nil || len(rows) != 1 || rows[0].ExecutionID != "" {
+				t.Fatalf("unverified %s: rows=%+v err=%v", field, rows, err)
+			}
+		})
+	}
+}
+
+func TestAsyncTaskListPreservesPartialTerminalOutcome(t *testing.T) {
+	ctx := context.Background()
+	service, _, _ := admittedExecutionForWorker(t, "turn-partial")
+	if err := model.DB(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
+		Where("execution_id = ?", "turn-partial").Update("terminal_status", "partial").Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, _, _, err := service.AsyncTaskList(ctx, "alice", 1, 10)
+	if err != nil || len(rows) != 1 || rows[0].Status != "PARTIAL" {
+		t.Fatalf("partial terminal not preserved: rows=%+v err=%v", rows, err)
+	}
 }
 
 // AsyncTaskList must enforce cross-user list isolation: both the total from
