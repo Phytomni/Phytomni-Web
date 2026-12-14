@@ -27,6 +27,7 @@ export function releaseDialogueUploads(
     class="chat-page-root"
     data-testid="chat-root"
     :data-chat-state="chatStateAttr"
+    :data-chat-mode="chatMode"
     :data-sidebar-drawer-state="sidebarDrawerStateAttr"
     :data-focused-upload-id="focusedUploadLocalId || undefined"
   >

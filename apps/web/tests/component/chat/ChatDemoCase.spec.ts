@@ -214,6 +214,21 @@ afterEach(() => {
 });
 
 describe("ChatView demo case tapes", () => {
+  it("exposes the active chat mode to geometry checks on the live route", async () => {
+    const { wrapper } = await mountChatView("/chat");
+    try {
+      const root = wrapper.get('[data-testid="chat-root"]');
+      expect(root.attributes("data-chat-mode")).toBe("expert");
+      wrapper
+        .getComponent({ name: "ChatComposer" })
+        .vm.$emit("update:chatMode", "instant");
+      await nextTick();
+      expect(root.attributes("data-chat-mode")).toBe("instant");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   // Real 256-source rendering and print cloning exceeded 5s under full coverage.
   // Keep the complete interaction assertions within a bounded per-test budget.
   it("opens the real DeepGenome protocol and all source excerpts through the actual Chat artifact", async () => {
