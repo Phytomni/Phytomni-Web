@@ -68,7 +68,6 @@ const MAX_SURFACEABLE_CLIENT_MESSAGE = 512;
 type ChatUserStore = {
   FedLogOut: () => Promise<unknown>;
 };
-type ChatMode = ChatUIState["mode"];
 
 // Only provisional rows from this logical turn may be replaced on retry.
 // A symbol keeps this marker out of pending-chat storage and wire payloads.
@@ -83,20 +82,6 @@ function safeWebRequestID(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   const normalized = value.trim();
   return SAFE_WEB_REQUEST_ID_PATTERN.test(normalized) ? normalized : undefined;
-}
-
-function clearCapturedSelectionAfterAcceptance(
-  chatState: ChatUIState,
-  capturedMode: ChatMode,
-  capturedSelectedAgent: string
-): void {
-  if (
-    capturedMode === "expert" &&
-    capturedSelectedAgent !== "" &&
-    chatState.selectedAgent === capturedSelectedAgent
-  ) {
-    chatState.selectedAgent = "";
-  }
 }
 
 function surfaceableClientMessage(value: unknown): string | undefined {
@@ -629,13 +614,6 @@ export function useSendMessage(opts: {
         draftFingerprint,
         durableRowId
       );
-      if (capturedMode !== "expert" || acceptedExpertResponse) {
-        clearCapturedSelectionAfterAcceptance(
-          chatState,
-          capturedMode,
-          capturedSelectedAgent
-        );
-      }
     };
 
     // A rejected follow-up must not discard an earlier accepted local turn.
