@@ -148,6 +148,11 @@ function createDemoRouter() {
     history: createMemoryHistory(),
     routes: [
       { path: "/chat", name: "chat", component: ChatView },
+      ...["review", "brief-gene"].map((demoKey) => ({
+        path: `/cases/${demoKey}-agent`,
+        component: ChatView,
+        meta: { demoKey },
+      })),
       {
         path: "/cases/knowledge-agent",
         name: "knowledgeAgentCase",
@@ -214,6 +219,71 @@ afterEach(() => {
 });
 
 describe("ChatView demo case tapes", () => {
+  it.each(["review", "brief-gene"])(
+    "restores Cases and the original draft on Back from %s",
+    async (key) => {
+      const { wrapper, router } = await mountChatView("/chat");
+      try {
+        const states = chatViewState.states;
+        if (!states) throw new Error("Missing chat state");
+        const draft = states.currentChatId.value;
+        states.messageInput.value = "Unsent draft";
+        await router.push(`/cases/${key}-agent`);
+        await nextTick();
+        expect(states.currentChatId.value).toBe(`demo:${key}`);
+        expect(wrapper.find('[data-testid="chat-cases"]').exists()).toBe(false);
+
+        router.back();
+        await flushPromises();
+        await nextTick();
+        expect(router.currentRoute.value.path).toBe("/chat");
+        expect(states.currentChatId.value).toBe(draft);
+        expect(states.messageInput.value).toBe("Unsent draft");
+        expect(wrapper.find('[data-testid="chat-cases"]').exists()).toBe(true);
+        expect(wrapper.find('[data-testid="chat-message-row"]').exists()).toBe(
+          false
+        );
+        expect(chatSendHarness.getQueryAbortable).not.toHaveBeenCalled();
+      } finally {
+        wrapper.unmount();
+      }
+    }
+  );
+
+  it("leaves a directly opened case for a writable chat", async () => {
+    const { wrapper, router } = await mountChatView("/cases/review-agent");
+    try {
+      await router.push("/chat");
+      await nextTick();
+      expect(chatViewState.states?.currentChatId.value).toMatch(/^new_/);
+      expect(wrapper.find('[data-testid="chat-cases"]').exists()).toBe(true);
+      expect(wrapper.find('[data-testid="chat-composer"]').exists()).toBe(true);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("keeps Ask this agent separate from a pre-existing draft", async () => {
+    const { wrapper, router } = await mountChatView("/chat");
+    try {
+      const states = chatViewState.states;
+      if (!states) throw new Error("Missing chat state");
+      const draftId = states.currentChatId.value;
+      states.messageInput.value = "Keep this draft";
+      await router.push("/cases/knowledge-agent");
+      await wrapper
+        .get('[data-testid="chat-demo-ask-button"]')
+        .trigger("click");
+      await flushPromises();
+      expect(states.currentChatId.value).not.toBe(draftId);
+      expect(states.getChatState(draftId).messageInput).toBe("Keep this draft");
+      expect(states.selectedAgent.value).toBe("KnowledgeAgent");
+      expect(states.messageInput.value).toBe("");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("exposes the active chat mode to geometry checks on the live route", async () => {
     const { wrapper } = await mountChatView("/chat");
     try {

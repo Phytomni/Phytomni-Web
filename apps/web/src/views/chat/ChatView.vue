@@ -1144,7 +1144,12 @@ const {
   refreshingMessages,
 } = useChatStates();
 
+// The router reuses ChatView. A case must not replace the draft behind it.
+let dialogueBeforeDemo = "";
 function applyDemoTape(key: AgentCaseDemoKey): void {
+  if (!isDemoDialogueId(currentChatId.value)) {
+    dialogueBeforeDemo = currentChatId.value;
+  }
   const applied = applyAgentCaseDemo({
     demoKey: key,
     currentChatId,
@@ -1160,6 +1165,14 @@ watch(
     if (!key) {
       demoEmpty.value = null;
       demoError.value = null;
+      if (route.name === "chat" && isDemoDialogueId(currentChatId.value)) {
+        if (dialogueBeforeDemo && chatStates.value[dialogueBeforeDemo]) {
+          currentChatId.value = dialogueBeforeDemo;
+        } else {
+          createEmptyDialogue();
+        }
+      }
+      dialogueBeforeDemo = "";
       return;
     }
     applyDemoTape(key);
@@ -1807,13 +1820,7 @@ const {
   digitalDesignImagesLoading,
 } = useAgentImages(currentChat);
 
-// Start a new chat
-const startNewChat = () => {
-  if (demoKey.value) {
-    void router.push({ name: "chat" });
-  }
-  releaseDialogueUploads(currentChatId.value, uploadQueue.cancelDialogue);
-  // Create the state for a new chat
+function createEmptyDialogue() {
   const newDialogueId = "new_" + Date.now();
   const newChatState = getChatState(newDialogueId);
   newChatState.historyHydration = "new";
@@ -1822,6 +1829,15 @@ const startNewChat = () => {
   // Set the current chat ID to the newly created ID
   currentChatId.value = newDialogueId;
   currentChat.value = { messages: [] };
+}
+
+// Start a new chat
+const startNewChat = () => {
+  if (demoKey.value) {
+    void router.push({ name: "chat" });
+  }
+  releaseDialogueUploads(currentChatId.value, uploadQueue.cancelDialogue);
+  createEmptyDialogue();
 
   // Remove the id parameter from the URL
   const url = new URL(window.location.href);
@@ -2299,10 +2315,15 @@ const chatAgentRunLifecycle = useChatAgentRunLifecycle({
 function onAskThisAgent(): void {
   const key = demoKey.value;
   if (!key) return;
+  const previous = dialogueBeforeDemo;
   void askThisAgentFromDemo({
     demoKey: key,
     router,
-    startNewChat,
+    // A direct case entry already gets an empty dialogue on exit. Leave
+    // any restored draft and its uploads intact when starting the new one.
+    startNewChat: () => {
+      if (previous && currentChatId.value === previous) createEmptyDialogue();
+    },
     chatMode,
     messageInput,
     selectedAgent,
