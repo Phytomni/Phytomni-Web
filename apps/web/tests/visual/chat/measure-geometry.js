@@ -23,7 +23,7 @@
   function captureEvidence() {
     const metadata = captureMetadata();
     return {
-      fixtureSource: "tests/visual/chat",
+      fixtureSource,
       contract:
         typeof metadata?.contract === "string" ? metadata.contract : null,
       sourceSha:
@@ -154,6 +154,12 @@
   const roots = document.querySelectorAll(
     '[data-testid="chat-root"], [data-testid="chat-visual-root"]'
   );
+  const fixtureSource =
+    roots.length !== 1
+      ? null
+      : roots[0].getAttribute("data-testid") === "chat-root"
+        ? "authenticated-route"
+        : "tests/visual/chat";
   if (roots.length !== 1) {
     return persistFailure(
       { root: { present: false, count: roots.length } },
@@ -178,7 +184,7 @@
       )}"`
     );
   }
-  const chatMode = root.getAttribute("data-chat-mode") || "instant";
+  const chatMode = root.getAttribute("data-chat-mode");
   if (chatMode !== "instant" && chatMode !== "expert") {
     return persistFailure(
       { root: measureRect(root), state, chatMode },

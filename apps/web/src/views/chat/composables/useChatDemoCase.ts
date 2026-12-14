@@ -80,15 +80,14 @@ export function demoAskTarget(demoKey: AgentCaseDemoKey): {
 export async function askThisAgentFromDemo(options: {
   demoKey: AgentCaseDemoKey;
   router: { push: (to: { name: string }) => Promise<unknown> };
-  startNewChat: () => void;
   chatMode: { value: "instant" | "expert" };
   messageInput: { value: string };
   selectedAgent: { value: string };
   authorizedAgentTools: readonly string[];
 }): Promise<void> {
   const target = demoAskTarget(options.demoKey);
-  await options.router.push({ name: "chat" });
-  options.startNewChat();
+  // A fresh /chat history entry creates its own dialogue in ChatView.
+  if (await options.router.push({ name: "chat" })) return;
   options.chatMode.value = target.chatMode;
   options.messageInput.value = target.query;
   if (options.authorizedAgentTools.includes(target.tool)) {

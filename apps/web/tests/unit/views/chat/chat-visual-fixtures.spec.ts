@@ -90,6 +90,7 @@ const WAIT_COT_CAPTURE_SOURCE = readFileSync(
 
 type GeometryResult = {
   pass: boolean;
+  evidence: { fixtureSource: string | null };
   chatMode?: string | null;
   composer?: { bottom: number };
   attachmentStrip?: Rect;
@@ -116,7 +117,8 @@ type Rect = {
 type GeometryHarnessOptions = {
   state?: "empty" | "populated";
   chatMode?: "instant" | "expert";
-  chatModeOverride?: string;
+  chatModeOverride?: string | null;
+  rootTestId?: "chat-root" | "chat-visual-root";
   emptyScrollPosition?: "top" | "cases";
   includeCases?: boolean;
   includeQuickSelect?: boolean;
@@ -171,7 +173,10 @@ async function runGeometryHarness(
   const height = options.height ?? 900;
   const drawerState = options.drawerState ?? "not-mobile";
   const state = options.state ?? "populated";
-  const chatMode = options.chatModeOverride ?? options.chatMode ?? "instant";
+  const chatMode =
+    options.chatModeOverride !== undefined
+      ? options.chatModeOverride
+      : (options.chatMode ?? "instant");
   const emptyScrollPosition = options.emptyScrollPosition ?? "top";
   const includeCases = options.includeCases ?? state === "empty";
   const includeQuickSelect =
@@ -241,6 +246,8 @@ async function runGeometryHarness(
   const drawerScrim = makeElement(rect(0, 0, width, height));
   const root = Object.assign(makeElement(rect(0, 0, width, height)), {
     getAttribute: (name: string) => {
+      if (name === "data-testid")
+        return options.rootTestId ?? "chat-visual-root";
       if (name === "data-chat-state") return state;
       if (name === "data-sidebar-drawer-state") return drawerState;
       if (name === "data-empty-scroll-position") return emptyScrollPosition;
@@ -1153,7 +1160,7 @@ describe("Chat visual fixture script contracts", () => {
 
   it("locks the unified attachment capture matrix and evidence boundary", () => {
     expect(UPLOAD_CAPTURE_SOURCE).toContain(
-      'EVIDENCE_DIR="${REPO_ROOT}/.codex/evidence/frontend-v2/unified-attachments"'
+      'new-evidence-run.sh" unified-attachments'
     );
     expect(UPLOAD_CAPTURE_SOURCE).toContain(
       '"320 568"\n    "390 844"\n    "480 800"\n    "768 1024"\n    "1024 768"\n    "1366 768"\n    "1920 1080"\n    "2560 1440"'
@@ -1358,6 +1365,43 @@ describe("Chat visual fixture geometry negative controls", () => {
       /mode=expert requires 1 quick selection regions/
     );
   });
+
+  it.each([null, ""])(
+    "fails closed for missing or empty mode %j",
+    async (mode) => {
+      const result = await runGeometryHarness({
+        rootTestId: "chat-root",
+        state: "empty",
+        chatModeOverride: mode,
+      });
+      expect(result.pass).toBe(false);
+      expect(result.chatMode).toBe(mode);
+      expect(result.error).toMatch(/data-chat-mode must be instant\|expert/);
+      expect(result.evidence.fixtureSource).toBe("authenticated-route");
+      expect(() =>
+        runInNewContext(ASSERT_GEOMETRY_SOURCE, {
+          window: { __PHY_CHAT_GEOMETRY_RESULT__: result },
+        })
+      ).toThrow(/data-chat-mode/);
+    }
+  );
+
+  it.each([
+    ["chat-root", "authenticated-route"],
+    ["chat-visual-root", "tests/visual/chat"],
+  ] as const)(
+    "identifies the source of an Expert measurement on %s",
+    async (rootTestId, source) => {
+      const result = await runGeometryHarness({
+        rootTestId,
+        state: "empty",
+        chatMode: "expert",
+        includeCases: true,
+      });
+      expect(result.pass).toBe(true);
+      expect(result.evidence.fixtureSource).toBe(source);
+    }
+  );
 
   it("rejects an unsupported chat mode with explicit failure context", async () => {
     const result = await runGeometryHarness({

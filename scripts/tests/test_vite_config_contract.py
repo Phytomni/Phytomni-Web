@@ -152,9 +152,8 @@ def test_vitest_coverage_contract_is_explicit_and_thresholds_are_stable() -> Non
         "src/components/ChatModeSelector.vue",
         "src/permission.ts",
         "src/views/forgot-password/ForgotPasswordView.vue",
-        "src/utils/citation.ts",
-        "src/utils/markdown-inline.ts",
-        "src/utils/sanitizer-diff.ts",
+        "src/utils/citation-presentation.ts",
+        "src/utils/scientific-markdown/inline-formatting.ts",
         "src/utils/reference-renderer.ts",
         "src/views/chat/utils/message-parse.ts",
         "src/views/chat/composables/useChatHistoryGroups.ts",
@@ -164,7 +163,7 @@ def test_vitest_coverage_contract_is_explicit_and_thresholds_are_stable() -> Non
         "src/views/chat/composables/useComposer.ts",
         "src/views/chat/streaming/aguiEvents.ts",
         "src/views/chat/streaming/eventReducer.ts",
-        "src/views/chat/streaming/incrementalMarkdown.ts",
+        "src/views/chat/components/blocks/MarkdownBlock.vue",
         "src/views/chat/streaming/blockRegistry.ts",
         "src/views/chat/streaming/a2uiParse.ts",
         "src/views/chat/streaming/a2uiAction.ts",
@@ -180,6 +179,8 @@ def test_vitest_coverage_contract_is_explicit_and_thresholds_are_stable() -> Non
         "src/views/chat/utils/artifact-chrome.ts",
     }
     configured = set(re.findall(r'"(src/[^"\n]+)"', coverage))
+    missing = sorted(path for path in configured if not (WEB_ROOT / path).is_file())
+    assert not missing, f"Missing coverage targets: {missing}"
     assert configured == expected_include
     assert "thresholdAutoUpdate" not in config
     assert "autoUpdate: false" in thresholds

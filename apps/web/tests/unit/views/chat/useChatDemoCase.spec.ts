@@ -92,27 +92,29 @@ describe("useChatDemoCase", () => {
     const chatMode = ref<"instant" | "expert">("instant");
     const messageInput = ref("sample question");
     const selectedAgent = ref("");
-    const startNewChat = vi.fn(() => {
-      chatMode.value = "instant";
-      messageInput.value = "leftover";
-      selectedAgent.value = "";
-    });
     const router = {
-      push: vi.fn().mockResolvedValue(undefined),
+      push: vi
+        .fn()
+        .mockResolvedValueOnce({ type: "aborted" })
+        .mockResolvedValueOnce(undefined),
     };
 
-    await askThisAgentFromDemo({
-      demoKey: "knowledge",
+    const options = {
+      demoKey: "knowledge" as const,
       router,
-      startNewChat,
       chatMode,
       messageInput,
       selectedAgent,
       authorizedAgentTools: ["KnowledgeAgent"],
-    });
+    };
 
+    await askThisAgentFromDemo(options);
+    expect(chatMode.value).toBe("instant");
+    expect(messageInput.value).toBe("sample question");
+    expect(selectedAgent.value).toBe("");
+    await askThisAgentFromDemo(options);
     expect(router.push).toHaveBeenCalledWith({ name: "chat" });
-    expect(startNewChat).toHaveBeenCalledTimes(1);
+    expect(router.push).toHaveBeenCalledTimes(2);
     expect(chatMode.value).toBe("expert");
     expect(selectedAgent.value).toBe("KnowledgeAgent");
     expect(messageInput.value).toBe("");

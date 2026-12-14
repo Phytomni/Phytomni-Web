@@ -15,6 +15,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "happy-dom",
+    // Formula accessibility depends on real styles, not just the rendered markup.
+    css: { include: [/\/katex\/dist\/katex\.min\.css$/] },
     setupFiles: ["./tests/setup.ts"],
     include: [
       "tests/unit/**/*.{test,spec}.ts",
@@ -23,21 +25,8 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reporter: ["text", "json", "html"],
-      // Coverage gate enforces the 80%/75% threshold on FULLY-tested files only.
-      // `src/api/chat.ts` is intentionally OUT of include (its spec exists and
-      // runs, but only `getReactionType` is tested — the file has ~35 thin
-      // axios wrappers and gating against the full surface would force ~30
-      // identical assertion templates). When reaction-related tests grow
-      // (TW-D10 / TW-D8 territory), include can expand to cover chat.ts.
-      // The list below is the curated set whose specs meet all four thresholds
-      // (lines/stmts/funcs >=80, branch >=75) — verified by measurement. The P1
-      // split added many composables/utils; the ones whose specs lock invariants
-      // but do NOT yet reach 80% line coverage (the giant async handlers
-      // useSendMessage/useSelectChat/useRefreshMessage, useChatStates/useLogView/
-      // useTutorial, the DeepGenome parser deep-genome-markdown.ts + its
-      // viewer/toc composables, chat/utils format.ts + agent-log.ts, and
-      // useImageZoomPan which still has no spec) are intentionally OUT until
-      // their coverage is expanded — their specs still run in `test:run`.
+      // Aggregate thresholds apply to this curated subset, not every spec target.
+      // Keep entries in sync with scripts/tests/test_vite_config_contract.py.
       include: [
         "src/utils/auth-redirect.ts",
         "src/utils/auth.ts",
@@ -58,9 +47,8 @@ export default defineConfig({
         "src/components/scientific/ScientificRenderBoundary.vue",
         "src/permission.ts",
         "src/views/forgot-password/ForgotPasswordView.vue",
-        "src/utils/citation.ts",
-        "src/utils/markdown-inline.ts",
-        "src/utils/sanitizer-diff.ts",
+        "src/utils/citation-presentation.ts",
+        "src/utils/scientific-markdown/inline-formatting.ts",
         "src/utils/reference-renderer.ts",
         "src/views/chat/utils/message-parse.ts",
         "src/views/chat/composables/useChatHistoryGroups.ts",
@@ -70,7 +58,7 @@ export default defineConfig({
         "src/views/chat/composables/useComposer.ts",
         "src/views/chat/streaming/aguiEvents.ts",
         "src/views/chat/streaming/eventReducer.ts",
-        "src/views/chat/streaming/incrementalMarkdown.ts",
+        "src/views/chat/components/blocks/MarkdownBlock.vue",
         "src/views/chat/streaming/blockRegistry.ts",
         "src/views/chat/streaming/a2uiParse.ts",
         "src/views/chat/streaming/a2uiAction.ts",

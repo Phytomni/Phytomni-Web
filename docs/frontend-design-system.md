@@ -280,10 +280,10 @@ the trust boundary explicit:
   concurrency. A local visual fixture or the synthetic progress bar does not
   establish live storage, throughput, or 10 GiB acceptance.
 
-The resumable upload flag remains off until the Bot receipt, owner-isolation
-evidence, credential-boundary review, and the cross-repository source checker
-all pass. The legacy multipart relay is not an allowed fallback after the
-breaking cutover is accepted.
+There is no Web upload flag. The gateway requires a valid
+`bot.upload_public_origin` and Bot support for `obs-multipart-v2` version 2.
+Before rollout, verify the Bot receipt, owner isolation, credential boundary
+and cross-repository checks. Do not fall back to a multipart relay through Go.
 
 ### Unified attachment contract
 
@@ -529,6 +529,20 @@ production URLs, real user names, email addresses, gene records, or PII.
 
 ### Required matrix
 
+The table is the cross-route baseline. Apply the relevant specialist checks
+in addition to it; a narrower automated run cannot replace the baseline.
+
+- [Chat](../apps/web/tests/visual/chat/README.md#responsive-continuity-capture-matrix)
+  checks 13 widths for the empty home and Cases scroll position. The complete
+  continuity script includes other states at selected widths (232 PNGs).
+  Routing, attachments, lifecycle and progress have separate matrices.
+- [Research](../apps/web/tests/visual/research/README.md#responsive-viewport-matrix)
+  uses nine representative viewports plus 13 boundary widths. The four-image
+  scientific Markdown contract is a smoke check only.
+- [UI remediation](../apps/web/tests/visual/ui-remediation/README.md)
+  checks password controls, Markdown, agent demos, Cases and previews in
+  selected states. Its fixture captures do not exercise authenticated routes.
+
 | Dimension           | Values                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------- |
 | Viewport            | `1440x900`, `1024x768`, `768x1024`, `390x844`                                                             |
@@ -574,9 +588,22 @@ and never staged. It does not assert that Expert is enabled.
    frontend, accessibility, and security/privacy reviewers and recording any
    remaining risk.
 
-Store local evidence below `.codex/evidence/frontend-v2/`; this path is ignored
-and must never be staged. The index schema is documented in
-`.codex/evidence/frontend-v2/README.md`.
+Store local evidence in a new `.codex/evidence/frontend-v2/<matrix>/run-*/`
+directory for every attempt. Never stage it, clear an older run or edit an
+earlier review to describe a rerun. Keep the relative path, surface (fixture
+or authenticated route), viewport in CSS pixels, locale, theme, state, check,
+result and short reason together. Record geometry and manual review separately.
+
+- `PASS` / `FAIL`: that check was performed and met / missed its criteria.
+  A screenshot, file count or geometry pass is not a manual visual pass.
+- `Pending`: captured and awaiting review (legacy `NEEDS REVIEW`).
+- `Not Captured`: required evidence is absent. `Blocked`: a known prerequisite
+  prevented the check; name it.
+- `Needs Verification`: the environment cannot establish the result, for
+  example an unsupported input modality. Record the missing verification.
+
+Only `PASS` closes a required check. A non-applicable measurement, such as
+geometry on a screenshot-only progress run, does not replace a required check.
 
 ## A2UI interaction lifecycle
 
@@ -632,18 +659,22 @@ The G14 scanner and contract tests reject the high-signal regressions below:
 
 ## Verification commands
 
-From the repository root:
+From the repository root, after provisioning the tooling environment with
+`uv sync` and installing the frontend dependencies. The Python tests and the
+Chat fixture type-check are separate from `make full`.
 
 ```bash
-python3 -m unittest discover -s scripts/tests -p 'test_check_brand_colors.py'
+.venv/bin/python -m pytest -q scripts/tests/test_check_brand_colors.py scripts/tests/test_visual_evidence.py \
+  scripts/tests/test_vite_config_contract.py::test_vitest_coverage_contract_is_explicit_and_thresholds_are_stable
 python3 scripts/check_brand_colors.py
 cd apps/web
+./node_modules/.bin/vue-tsc --noEmit -p tests/visual/chat/tsconfig.json
 npm run test:run
 npm run coverage
 npm run type-check
 npm run build
 cd ../..
-./scripts/validate_web_local.sh
+make full
 git diff --check
 ```
 

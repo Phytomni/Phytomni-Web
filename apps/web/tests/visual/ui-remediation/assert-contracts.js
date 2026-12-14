@@ -18,6 +18,21 @@
   if (!root || document.documentElement.scrollWidth > window.innerWidth)
     fail("horizontal overflow");
   if (state === "change-password") {
+    const footer = root.querySelector(".phy-auth-footer");
+    const bounds = footer?.getBoundingClientRect();
+    if (
+      !bounds ||
+      bounds.height <= 0 ||
+      bounds.width <= 0 ||
+      !footer.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      }) ||
+      bounds.top < -1 ||
+      bounds.bottom > window.innerHeight + 1 ||
+      document.documentElement.scrollHeight > window.innerHeight + 1
+    )
+      fail("password footer exceeds its viewport");
     const controls = [
       ...document.querySelectorAll(".change-password-form input"),
     ];
@@ -50,6 +65,20 @@
       document.querySelectorAll(".cited-answer").length < 1
     )
       fail("agent demo");
+    const shell = root.querySelector('[data-scroll-root="agent-demo"]');
+    if (
+      !shell ||
+      shell.getBoundingClientRect().bottom > window.innerHeight + 1 ||
+      document.documentElement.scrollHeight > window.innerHeight + 1 ||
+      root.scrollHeight > root.clientHeight + 1
+    )
+      fail("agent demo exceeds its viewport");
+    if (
+      !["auto", "scroll"].includes(getComputedStyle(shell).overflowY) ||
+      shell.clientHeight <= 0 ||
+      shell.scrollHeight <= shell.clientHeight
+    )
+      fail("agent demo cannot scroll");
     if (
       state === "brief-gene" &&
       !document

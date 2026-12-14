@@ -145,7 +145,18 @@ function runCaptureHarness(oracleMode: CaptureHarnessOracleMode) {
   captureHarnessRoots.push(harnessRoot);
 
   const binDir = resolve(harnessRoot, "bin");
-  const outputDir = resolve(harnessRoot, "output");
+  const visualDir = resolve(harnessRoot, "apps/web/tests/visual");
+  const runner = resolve(visualDir, "research/capture-contract.sh");
+  const matrix = resolve(
+    harnessRoot,
+    ".codex/evidence/frontend-v2/research-contract"
+  );
+  mkdirSync(resolve(visualDir, "research"), { recursive: true });
+  copyFileSync(CAPTURE_RUNNER_PATH, runner);
+  copyFileSync(
+    resolve(WEB_ROOT, "tests/visual/new-evidence-run.sh"),
+    resolve(visualDir, "new-evidence-run.sh")
+  );
   mkdirSync(binDir);
   const harnessPath = resolve(binDir, "agent-browser");
   try {
@@ -167,14 +178,12 @@ function runCaptureHarness(oracleMode: CaptureHarnessOracleMode) {
   );
   const bashExecutable =
     process.platform === "win32" && existsSync(gitBash) ? gitBash : "bash";
-  const result = spawnSync(bashExecutable, [CAPTURE_RUNNER_PATH], {
-    cwd: WEB_ROOT,
+  const result = spawnSync(bashExecutable, [gitBashPath(runner)], {
+    cwd: harnessRoot,
     env: {
-      ...process.env,
       PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
       PHYTOMNI_CAPTURE_HARNESS_ORACLE: oracleMode,
       PHYTOMNI_VISUAL_BASE_URL: "http://fixture.invalid/",
-      PHYTOMNI_VISUAL_OUTPUT_DIR: gitBashPath(outputDir),
     },
     stdio: ["ignore", stdoutFd, stderrFd],
   });
@@ -184,15 +193,20 @@ function runCaptureHarness(oracleMode: CaptureHarnessOracleMode) {
     throw result.error ?? new Error("capture harness process did not exit");
   }
 
+  const runs = readdirSync(matrix);
+  expect(runs).toEqual([expect.stringMatching(/^run-[a-zA-Z0-9]{8}$/)]);
+  const outputDir = resolve(matrix, runs[0]);
+  const [announcement, ...errors] = readFileSync(stderrPath, "utf8").split(
+    "\n"
+  );
+  expect(announcement).toBe(`Evidence directory: ${gitBashPath(outputDir)}`);
   return {
     status: result.status,
     stdout: readFileSync(stdoutPath, "utf8"),
-    stderr: readFileSync(stderrPath, "utf8"),
-    screenshots: existsSync(outputDir)
-      ? readdirSync(outputDir)
-          .filter((name) => name.endsWith(".png"))
-          .sort()
-      : [],
+    stderr: errors.join("\n"),
+    screenshots: readdirSync(outputDir)
+      .filter((name) => name.endsWith(".png"))
+      .sort(),
   };
 }
 
@@ -365,7 +379,7 @@ describe("Deep Genome real-content visual fixture", () => {
     expect(CAPTURE_RUNNER_SOURCE).toContain("390 844");
     expect(CAPTURE_RUNNER_SOURCE).toContain("for theme in light dark");
     expect(CAPTURE_RUNNER_SOURCE).toContain("dataset.fixtureReady === 'true'");
-    expect(CAPTURE_RUNNER_SOURCE).toContain("/tmp/phytomni-research-visual");
+    expect(CAPTURE_RUNNER_SOURCE).toContain("new-evidence-run.sh");
   });
 
   describe("capture runner fail-closed behavior", () => {

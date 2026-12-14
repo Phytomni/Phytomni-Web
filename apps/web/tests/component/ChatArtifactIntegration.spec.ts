@@ -96,7 +96,12 @@ vi.mock("vue-router", async (importOriginal) => {
   return {
     ...actual,
     useRoute: () => ({ meta: {}, query: {}, params: {} }),
-    useRouter: () => ({ push: vi.fn(), back: vi.fn(), go: vi.fn() }),
+    useRouter: () => ({
+      options: { history: actual.createMemoryHistory() },
+      push: vi.fn(),
+      back: vi.fn(),
+      go: vi.fn(),
+    }),
   };
 });
 

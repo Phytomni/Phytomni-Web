@@ -37,8 +37,9 @@ labelled synthetic and does not establish authenticated Database acceptance.
 
 ## Responsive viewport matrix
 
-The capture matrix uses one representative viewport per device category. The
-boundary smoke set additionally checks the edges where a category changes.
+These nine representative viewports and the boundary smoke widths below
+supplement the [shared QA baseline and result labels](../../../../../docs/frontend-design-system.md#visual-qa-runbook).
+They are not the output of the four-image contract script.
 
 | Category                           | CSS viewport | Device scale factor | Expected physical capture |
 | ---------------------------------- | -----------: | ------------------: | ------------------------: |
@@ -53,8 +54,9 @@ boundary smoke set additionally checks the edges where a category changes.
 | Ultra-wide / 4K at 150% OS scaling |    2560×1440 |                 1.5 |                 3840×2160 |
 
 The 4K case uses the CSS-equivalent viewport for a 3840×2160 display at 150%
-scaling. Capture names encode the CSS viewport, locale, and theme; the 4K
-physical image dimensions are validated separately with `file`.
+scaling. Record CSS viewport, locale, theme and scale. Verify the 3840×2160
+physical PNG dimensions separately with `file` before claiming 4K capture;
+a 2560×1440 CSS viewport alone only establishes layout.
 
 Boundary smoke widths (en-US/light) are: 320, 389, 390, 479, 480, 767, 768,
 1024, 1199, 1366, 1367, 1920, and 1921px.
@@ -62,3 +64,30 @@ Boundary smoke widths (en-US/light) are: 320, 389, 390, 479, 480, 767, 768,
 At desktop widths above the reading baseline, the Deep Genome canvas scales
 fluidly from 1120px toward 1600px and its report column from 760px toward
 1040px; ordinary research artifacts keep the shared reading width.
+
+## Scientific Markdown contract smoke
+
+[capture-contract.sh](capture-contract.sh) runs `case=contract` in en-US at
+1440×900 and 390×844, light and dark (four PNGs and four assertion records).
+The check includes table, inline and display math. Each formula must keep
+accessible MathML out of the visible layout and show the typeset version
+with the bundled KaTeX fonts.
+Each attempt gets a private browser session and a fresh
+`.codex/evidence/frontend-v2/research-contract/run-XXXXXXXX/` directory.
+The script prints the path to stderr. Leave both `PHYTOMNI_VISUAL_OUTPUT_DIR`
+and `PHYTOMNI_VISUAL_EVIDENCE_DIR` unset; the script rejects output overrides.
+
+Start Vite from `apps/web/` in one terminal:
+
+```bash
+BROWSER=none ./node_modules/.bin/vite --mode dev --host 127.0.0.1 --port 5176 --strictPort
+```
+
+From `apps/web/` in a second terminal, with no base URL override:
+
+```bash
+./tests/visual/research/capture-contract.sh
+```
+
+Inspect each image separately. This smoke check does not cover the full
+responsive matrix, system theme switching or a logged-in report.

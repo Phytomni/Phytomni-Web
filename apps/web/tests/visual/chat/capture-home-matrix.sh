@@ -2,10 +2,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WEB_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-REPO_ROOT="$(cd "${WEB_ROOT}/../.." && pwd)"
-EVIDENCE_DIR="${REPO_ROOT}/.codex/evidence/frontend-v2/responsive-continuity"
-SESSION="phy-chat-home-matrix"
+EVIDENCE_DIR="$(bash "${SCRIPT_DIR}/../new-evidence-run.sh" responsive-continuity)"
+SESSION="phy-${EVIDENCE_DIR##*/}"
 BASE_URL="http://127.0.0.1:5174/tests/visual/chat/"
 
 cleanup() {
@@ -14,12 +12,6 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-
-mkdir -p "${EVIDENCE_DIR}"
-test -d "${EVIDENCE_DIR}"
-# A failed rerun must never leave stale screenshots or geometry records that
-# can be mistaken for evidence from the current matrix.
-find "${EVIDENCE_DIR}" -mindepth 1 -maxdepth 1 -type f -delete
 
 viewports=(
     "320 568"
