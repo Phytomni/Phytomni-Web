@@ -19,18 +19,19 @@ source. When the two ever disagree, `CLAUDE.md` wins.
 ## Single-language policy
 
 Comments, string literals, console/log output, tests, docs, and config/CI/script
-text are **English**. Chinese is confined to a small, enforced allow-list:
+text are **English**. Chinese is confined to approved localized content and
+documented exceptions:
 
 - `apps/web/src/locales/langs/zh-CN.ts` and
   `apps/server/common/i18n/locales/zh-CN.toml` **values** (the localized UI copy).
-- The ICP filing identifier in the Vue footer/chat templates, the `中文` label on
-  the language toggle, the agent display names in `constants/agents.ts`, and the
-  other documented fixtures.
+- Chinese legal bodies in `apps/web/src/legal/*.zh-CN.md`.
+- The ICP filing identifier, the `中文` language label, agent display names
+  in `constants/agents.ts` and documented fixtures.
 
-All other Vue `<template>` display copy routes through i18n `t('key')` calls.
-This is enforced by **G13** (`scripts/check_i18n.py`, strict mode) — do not
-reintroduce Chinese outside the allow-list, and do not translate the allow-listed
-surfaces.
+Route Vue display copy through i18n. [G13](scripts/check_i18n.py) checks
+selected CJK and message patterns in frontend Vue/TypeScript and Go
+`gin.H` message literals against allowlists. It does not scan Markdown or
+enforce the entire language policy. Review other copy manually.
 
 ## Naming
 

@@ -1,103 +1,85 @@
 # Contributing to Phytomni-Web
 
-Thanks for your interest in contributing. This guide covers setup, the local
-validation gate, testing conventions, the commit convention, and the dependency
-policy. It intentionally does **not** duplicate the [README](README.md)
-(build/run) or the architecture and invariant detail in the repo-root
-`CLAUDE.md` — it links to them instead.
+This guide covers local checks, testing, commits and dependency policy.
+See the [README](README.md) for setup and the [docs index](docs/README.md)
+for architecture and deployment references.
 
 ## Repository shape
 
 A polyglot monorepo with **two independently-runnable subprojects** and no
-top-level build. Always `cd` into the subproject first.
+top-level application manifest. Run Go and npm commands in their respective
+subprojects and `make` targets at the repository root.
 
 | Path           | Stack                                    | Role                             |
 | -------------- | ---------------------------------------- | -------------------------------- |
 | `apps/web/`    | Vue 3 + Vite + TypeScript + Element Plus | Frontend SPA                     |
 | `apps/server/` | Go 1.23 + Gin + GORM (MySQL) + Viper     | Business API + chat relay to Bot |
 
-## Setup
-
-**`apps/server` (Go gateway):**
-
-```bash
-cd apps/server
-go mod tidy
-cp config/app.yml.example config/app.yml   # fill in real values before first run
-go run main.go                             # serve (default action) — :8080
-```
-
-**`apps/web` (frontend):**
-
-```bash
-cd apps/web
-npm install
-npm run dev                                # Vite dev server (uses .env.dev)
-```
-
-See the [README](README.md) for ports, the dev proxy, and troubleshooting.
-
 ## The local gate
 
-Use the entrypoint that matches the scope of the change. The full gate remains
-the CI-equivalent release check; staged and range-scoped gates are intended for
-fast local feedback:
+Follow the [setup and gate prerequisites](README.md#local-checks), including
+`npm ci` in `apps/web/` and the [report fonts](docs/deployment/configuration.md#report-font-tests).
+Run the following from the repository root:
 
 ```bash
-./scripts/install_git_hooks.sh   # first-time: install the pre-commit hook
-make precommit                    # staged index; used by pre-commit
-make scoped                       # changed range; local iteration
-make prepush                      # changed range; explicit pre-push opt-in
-make full                         # complete repository gate
-make push                         # git push wrapper; hooks still run
+./scripts/install_git_hooks.sh   # once per clone: enable pre-commit and pre-push
+make precommit                    # checks selected by staged paths
+make scoped                       # local iteration over the changed range
+make prepush                      # same scope as make scoped
+make full                         # complete gate: ./scripts/validate_web_local.sh
 ```
 
-The hooks are fail-closed. `pre-commit` scans staged files for secrets and
-then runs `make precommit`. `pre-push` runs `make full` by default; setting
-`PHYTOMNI_SCOPED_GATE=1` explicitly opts into `make prepush`, and any other
-value is rejected. The direct equivalent of `make full` is
-`./scripts/validate_web_local.sh`.
+- **Pre-commit:** the hook scans staged content with
+  `python3 scripts/scan_secrets.py --staged`, then runs `make precommit`.
+  The latter selects staged paths, but tools can read the working tree.
+  Review partially staged files separately.
+- **Range checks:** `make scoped` and `make prepush` compare HEAD with
+  `@{upstream}`, falling back to the merge base with `main` or `origin/main`.
+  They also consider staged, unstaged and non-ignored untracked files.
+  Staged and range checks select added, copied, modified and renamed paths;
+  a deletion-only diff can be skipped. Policy changes can trigger the full gate.
+- **Pre-push:** the installed hook runs `make full` when the override is unset
+  or empty. `PHYTOMNI_SCOPED_GATE=1` selects `make prepush` for local iteration
+  only. Other nonempty values fail. Never use the override for a release.
+  `make push` invokes `git push` with SSH keepalive. It does not install hooks,
+  create a release or deploy the application.
 
-These local checks cover the repository-owned gates. They do not prove
-external GitHub required checks, branch-protection policy, CODEOWNERS review,
-Bot-owner acceptance, staging/live smoke evidence, or operations sign-off.
-This quality-toolchain work does not modify Bot, operations, or deployment
-code.
+The [full gate](scripts/validate_web_local.sh) runs these
+[checks](scripts/gates/) in six groups. G8–G10 are unused.
 
-`validate_web_local.sh` runs these G-checks (no G8–G10; the numbering is
-historical):
+| Check  | What it enforces                                                           |
+| ------ | -------------------------------------------------------------------------- |
+| `G-1`  | Changed and untracked files, full-tree and main-to-HEAD range secret scans |
+| `G0`   | Unstaged and staged `git diff --check`                                     |
+| `G-0`  | Static-analysis registry and ledger reconciliation                         |
+| `G1`   | TypeScript diagnostic reconciliation                                       |
+| `G2.1` | Read-only Prettier check (`npm run format:check`)                          |
+| `G2`   | ESLint diagnostic reconciliation (`npm run lint`)                          |
+| `G3`   | `npm run build`: application type-check and guarded Vite build             |
+| `G4.1` | Go directive and configuration reconciliation                              |
+| `G4`   | `go mod verify` and `go mod tidy`; no unstaged module-file diff            |
+| `G5`   | `gofmt -l .` must print no paths                                           |
+| `G6`   | `go vet ./...`                                                             |
+| `G7`   | Build the Go service and run Staticcheck                                   |
+| `G7.5` | `go test ./...` and `go test -race ./...` in the full gate and CI          |
+| `G11`  | `SET_LOGIN_STATUS` definition and caller restrictions                      |
+| `G12`  | `npm run coverage`: guarded Vitest run and coverage thresholds             |
+| `G13`  | Selected i18n patterns checked against the allowlist                       |
+| `G14`  | Static frontend visual contract, not a browser or human review             |
+| `G15`  | A2UI activation-readiness contract                                         |
+| `G16`  | Offline Bot/Web compatibility contract                                     |
+| `G17`  | Offline activation evidence matrix                                         |
 
-| Check  | What it enforces                                                       |
-| ------ | ---------------------------------------------------------------------- |
-| `G-1`  | staged/unstaged secret scan                                            |
-| `G0`   | `git diff` whitespace check                                            |
-| `G-0`  | exact static-analysis registry and ledger reconciliation               |
-| `G1`   | `apps/web` TypeScript diagnostics through exact reconciliation         |
-| `G2`   | `apps/web` ESLint diagnostics through exact reconciliation (read-only) |
-| `G3`   | `apps/web` vite build                                                  |
-| `G4`   | `apps/server` `go mod tidy`                                            |
-| `G5`   | `apps/server` `gofmt -l` (must be empty)                               |
-| `G6`   | `apps/server` `go vet`                                                 |
-| `G7`   | `apps/server` `go build`                                               |
-| `G7.5` | `apps/server` `go test ./...`                                          |
-| `G11`  | `apps/web` `SET_LOGIN_STATUS` invariant                                |
-| `G12`  | `apps/web` vitest run + coverage threshold                             |
-| `G13`  | i18n hardcoded-copy scanner (strict mode)                              |
-| `G14`  | frontend visual contract and modality evidence                         |
-| `G15`  | A2UI activation-readiness contract                                     |
-| `G16`  | Bot/Web compatibility contract                                         |
-| `G17`  | activation evidence and external-acceptance boundary                   |
-
-> **Frontend lint commands are explicit:** `npm run lint` performs the exact
-> read-only ESLint reconciliation; `npm run lint:raw` emits diagnostic JSON only;
-> `npm run format:write` is the only broad formatter write command.
-
-G15–G17 are local readiness checks. They do not authorize a production flag
-change or replace Bot-owner, CI, staging/live, or operations acceptance.
+The full gate also checks repository files, shell scripts, hooks and workflows.
+G4 can rewrite `go.mod` and `go.sum`. Inspect any diff before retrying.
+Raw frontend scripts are diagnostic only; `npm run format:write` rewrites
+files. A local pass cannot confirm remote checks, branch-protection settings,
+Bot-owner acceptance, staging/live behavior or operations sign-off.
 
 ### CI job names and required-check recommendation
 
-The workflow publishes six status names, each backed by one shared gate group:
+[CI](.github/workflows/ci.yml) runs on pull requests and pushes to `main`
+and `release/**`. Each status name corresponds to one gate group:
 
 | Job status         | Gate group                                                  |
 | ------------------ | ----------------------------------------------------------- |
@@ -143,7 +125,9 @@ blocked while the current approval packet and temporary records are open.
 
 - **`apps/web`** uses **vitest**. `npm run coverage` is the enforcing gate (G12);
   a green `npm run test:run` does **not** enforce thresholds. Name specs
-  `*.spec.ts` / `*.test.ts` next to the covered module.
+  `*.spec.ts` or `*.test.ts` under `apps/web/tests/unit/` or
+  `apps/web/tests/component/`. [Vitest](apps/web/vitest.config.mts) does not
+  collect specs placed alongside modules in `src/`.
 - **`apps/server`** uses `go test ./...` (gated as G7.5). Name tests `*_test.go`.
   DB tests run on **in-memory SQLite**, never MySQL — open `glebarez/sqlite` and
   hand-write a minimal `CREATE TABLE` (do **not** `AutoMigrate` the GORM models;
@@ -173,8 +157,8 @@ grouped.
 ## Pull requests
 
 Describe the changed area, list the verification commands you ran, link issues,
-and attach screenshots for UI changes. A local `validate_web_local.sh` pass is a
-likely-green CI.
+and attach screenshots for UI changes. Report local and remote CI results
+separately.
 
 ## Dependency policy
 
@@ -185,7 +169,5 @@ and its size/performance impact. Do not add large dependencies casually.
 ## Security-sensitive changes
 
 Auth, permissions, user-data read/write, DB schema, audit logging, and external
-integrations are high-risk. The standing security invariants live in the
-repo-root `CLAUDE.md` and are summarized publicly in [SECURITY.md](SECURITY.md);
-keep them green and never weaken a test to pass the gate. Report vulnerabilities
-privately per [SECURITY.md](SECURITY.md), not as a public issue.
+integrations are high-risk. Follow [SECURITY.md](SECURITY.md) and never weaken
+a test to pass the gate. Report vulnerabilities privately, not as a public issue.

@@ -1,44 +1,34 @@
 # Phytomni Web — deployment & operations docs
 
-Start here. Docs are organized by **concern × lifecycle**, not by migration event.
+## Choose the upgrade by the running version
 
-## Which document do I read?
+Verify the deployed version, SHA and schema before choosing a procedure.
+A branch name or an entry under `Unreleased` in the
+[changelog](../../CHANGELOG.md) is not a deployed version.
 
-| I want to…                                                        | Read                                                                                                                                                     |
-| ----------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Upgrade production to the current release**                     | **[`upgrading.md`](upgrading.md)** — the complete `0.1.2`→`0.1.3` procedure; use the `0.1.3`→`0.1.4` addendum when the deployed stack is already `0.1.3` |
-| Look up what an `app.yml` / env key does                          | [`configuration.md`](configuration.md) — full current-state reference                                                                                    |
-| Mint/rotate the Bot key, flip a dark-launch flag, handle Bot-down | [`operations.md`](operations.md) — recurring operational procedures                                                                                      |
-| Roll back a past migration / rebuild from scratch                 | [`history/`](history/) — frozen point-in-time cutovers                                                                                                   |
-| See the full release history                                      | [`../../CHANGELOG.md`](../../CHANGELOG.md)                                                                                                               |
+| Running → target   | Procedure                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------- |
+| `0.1.2` → `0.1.3`  | [Upgrade runbook](upgrading.md), including the projection migration                                       |
+| `0.1.3` → `0.1.4`  | [Upgrade addendum](history/upgrade-0.1.3-to-0.1.4.md), including Bot, storage and proxy preflight         |
+| Already on `0.1.4` | Do not replay earlier migrations. Use the target release's reviewed instructions for any further upgrade. |
 
-## The four categories (and their boundaries)
+Older cutovers and rollback notes are listed below. If a prerequisite is
+missing, stop and review the matching earlier procedure with operations.
+Use the [configuration reference](configuration.md) and [operations runbook](operations.md)
+at the deployed tag for release-specific behavior.
 
-Each doc has one job. If you're adding docs, keep these lines sharp:
+## Build and release checks
 
-- **`upgrading.md`** — the **active** upgrade: only the _delta_ for the current
-  release jump. Config details defer to `configuration.md`. When a new release
-  ships, its delta lands here and the previous jump is archived to `history/`.
-- **`configuration.md`** — **evergreen**: what every `app.yml`/env key does, at
-  the current release. The single source of truth for config; no steps.
-- **`operations.md`** — **evergreen**: recurring operational actions not bound to
-  a version — Bot key rotation, dark-launch activation gates, degraded mode,
-  rollback conventions.
-- **`history/`** — **frozen**: each file is a completed point-in-time cutover,
-  kept as a rollback reference. Never edited except to correct a factual error.
+From a clean checkout of the reviewed SHA, follow the
+[local prerequisites](../../README.md#local-checks). For `0.1.4`, run
+`npm ci` in `apps/web/`, then `make full` at the repository root. The full
+gate includes `npm run build` and tests both subprojects. Its temporary
+Go build is a check, not a release binary.
 
-```
-deployment/
-  README.md          ← you are here
-  upgrading.md       ← complete upgrade 0.1.2 → 0.1.3
-  configuration.md   ← evergreen config reference
-  operations.md      ← evergreen Bot/ops procedures
-  history/
-    repo-reorg-cutover.md      ← archived: → 0.1.1 (has the 0.1.1 rollback SQL)
-    upgrade-0.1.1-to-0.1.2.md  ← archived: 0.1.1 → 0.1.2
-    upgrade-0.1.3-to-0.1.4.md  ← addendum: 0.1.3 → 0.1.4 (apply after upgrading.md)
-    python-to-go-cutover.md    ← archived: Python→Go/Bot baseline
-```
+Use a Go binary and complete frontend `dist/` from the **same reviewed SHA**.
+Publish the frontend atomically as described in the [addendum](history/upgrade-0.1.3-to-0.1.4.md#deploy-and-smoke).
+`make push` only pushes Git refs. Neither a push nor a local pass replaces
+CI, Bot readiness, operator approval or live smoke checks.
 
 ## Release → cutover map
 

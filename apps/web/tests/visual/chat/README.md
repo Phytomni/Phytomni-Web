@@ -493,7 +493,7 @@ When Vite/Go/Bot are unavailable, mark live geometry and authenticated rows
 
 ## Dedicated typecheck
 
-Root `npm run type-check` excludes `tests/**`. Always also run:
+From `apps/web/`, `npm run type-check` checks the application, not the Chat fixtures. Also run the fixture type-check from `apps/web/`:
 
 ```bash
 npx vue-tsc --noEmit -p tests/visual/chat/tsconfig.json
