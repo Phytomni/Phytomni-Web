@@ -377,6 +377,24 @@ agent-browser --session phy-v2-auth wait '[data-testid=chat-root]'
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
 ```
 
+### Authenticated cited Cases
+
+Use the isolated development account and redaction protocol above. On
+`/chat`, open Review or Brief Gene from Cases. After the references load,
+run these checks instead of the `/chat`-only assertions:
+
+```bash
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-cited-case.js
+```
+
+Only `/cases/review-agent` and `/cases/brief-gene-agent` are accepted.
+The check verifies the matching report, reference links, transcript geometry
+and CTA. Exercise the last reference, keyboard and pointer scrolling, refresh
+and Back separately. Back must restore the original draft and case cards.
+Redact again immediately before each screenshot. Use a fresh
+`authenticated-cases` run and the shared QA matrix; do not capture session data.
+
 ### Authenticated closed/open mobile pair
 
 ```bash
