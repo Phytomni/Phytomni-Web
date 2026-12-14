@@ -69,6 +69,9 @@ fluidly from 1120px toward 1600px and its report column from 760px toward
 
 [capture-contract.sh](capture-contract.sh) runs `case=contract` in en-US at
 1440×900 and 390×844, light and dark (four PNGs and four assertion records).
+The check includes table, inline and display math. Each formula must keep
+accessible MathML out of the visible layout and show the typeset version
+with the bundled KaTeX fonts.
 Each attempt gets a private browser session and a fresh
 `.codex/evidence/frontend-v2/research-contract/run-XXXXXXXX/` directory.
 The script prints the path to stderr. Leave both `PHYTOMNI_VISUAL_OUTPUT_DIR`

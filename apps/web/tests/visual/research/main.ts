@@ -105,6 +105,53 @@ function contrastRatio(foreground: string, background: string): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
+function assertMathLayout(markdown: HTMLElement) {
+  const formulas = markdown.querySelectorAll(".katex");
+  requiredElement("td .katex", markdown);
+  requiredElement("p .katex", markdown);
+  requiredElement(".katex-display .katex .mfrac", markdown);
+  if (formulas.length !== 3) {
+    throw new Error(
+      "scientific Markdown visual contract: unexpected formula count"
+    );
+  }
+  for (const formula of formulas) {
+    const semantic = requiredElement(".katex-mathml", formula);
+    const visual = requiredElement('.katex-html[aria-hidden="true"]', formula);
+    requiredElement("math", semantic);
+    const style = getComputedStyle(semantic);
+    const box = semantic.getBoundingClientRect();
+    const glyphs = visual.getBoundingClientRect();
+    if (
+      semantic.closest('[aria-hidden="true"]') ||
+      style.visibility !== "visible" ||
+      box.width === 0 ||
+      box.height === 0 ||
+      glyphs.width <= 1 ||
+      glyphs.height <= 1 ||
+      getComputedStyle(visual).visibility !== "visible"
+    ) {
+      throw new Error(
+        "scientific Markdown visual contract: missing accessible or visible math"
+      );
+    }
+    if (style.clip === "auto" || box.width > 1 || box.height > 1) {
+      throw new Error(
+        "scientific Markdown visual contract: MathML visible alongside typeset math"
+      );
+    }
+  }
+  if (
+    !document.fonts ||
+    ![...document.fonts].some(
+      (font) => font.family === "KaTeX_Main" && font.status === "loaded"
+    )
+  ) {
+    throw new Error("scientific Markdown visual contract: missing KaTeX font");
+  }
+  return formulas.length;
+}
+
 function assertScientificMarkdownVisualContract() {
   const root = requiredElement<HTMLElement>(
     '[data-testid="deep-genome-visual-root"]'
@@ -247,6 +294,7 @@ function assertScientificMarkdownVisualContract() {
 
   return {
     pass: true,
+    formulas: assertMathLayout(markdown),
     theme,
     foreground: paragraphForeground,
     image: imageUrl.pathname,
@@ -324,15 +372,15 @@ async function boot() {
 
   app.mount("#app");
   await nextTick();
-  if (document.fonts) {
-    await document.fonts.ready;
-  }
 
   const root = requiredElement<HTMLElement>(
     "[data-testid=deep-genome-visual-root]"
   );
   root.setAttribute("data-fixture-case", fixtureCase);
   await waitForVisualReadiness(root);
+  if (document.fonts) {
+    await document.fonts.ready;
+  }
   root.setAttribute("data-fixture-ready", "true");
 }
 

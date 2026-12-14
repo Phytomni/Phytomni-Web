@@ -15,6 +15,8 @@ export default defineConfig({
   test: {
     globals: true,
     environment: "happy-dom",
+    // Formula accessibility depends on real styles, not just the rendered markup.
+    css: { include: [/\/katex\/dist\/katex\.min\.css$/] },
     setupFiles: ["./tests/setup.ts"],
     include: [
       "tests/unit/**/*.{test,spec}.ts",

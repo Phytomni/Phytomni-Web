@@ -54,6 +54,34 @@ function assertSafeAndNonblank(root: Element, label = "") {
 }
 
 describe("ScientificMarkdown parity across AG-UI streaming surfaces", () => {
+  it("keeps one visible formula and accessible MathML as a stream completes", async () => {
+    const stream = mountWithApp(MarkdownBlock, {
+      attachTo: document.body,
+      props: { block: markdownBlock("Inline $x"), streaming: true },
+    });
+    try {
+      expect(stream.find(".katex").exists()).toBe(false);
+      for (const streaming of [true, false]) {
+        await stream.setProps({
+          block: markdownBlock("Inline $x^2$"),
+          streaming,
+        });
+        await vi.dynamicImportSettled();
+        expect(stream.findAll(".katex")).toHaveLength(1);
+        const semantic = stream.get(".katex-mathml");
+        expect(semantic.find("math").exists()).toBe(true);
+        expect(stream.get(".katex-html").attributes("aria-hidden")).toBe(
+          "true"
+        );
+        const style = getComputedStyle(semantic.element);
+        expect(style.position).toBe("absolute");
+        expect(style.overflow).toBe("hidden");
+      }
+    } finally {
+      stream.unmount();
+    }
+  });
+
   it("keeps direct, chunked, live-stream, and hydrated sources semantically aligned", async () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
       callback(0);
