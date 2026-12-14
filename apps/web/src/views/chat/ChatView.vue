@@ -1154,17 +1154,16 @@ onMounted(async () => {
 
     // If chatId is absent, default to a new chat
     if (urlChatId) {
-      // First check whether it is an incomplete session
-      if (loadPendingChat(urlChatId)) {
-        return;
-      }
-
-      // Look up whether a corresponding chat exists
-      const chatExists = chatList.value.find(
+      const chatExists = chatList.value.some(
         (chat) => chat.dialogue_id === urlChatId
       );
-      if (chatExists) {
-        // If it exists, select that chat
+      if (
+        chatExists ||
+        (isLocalStorageChat(urlChatId) &&
+          isValidPendingRecord(
+            safeParse(localStorage.getItem(`pending_chat_${urlChatId}`))
+          ))
+      ) {
         selectChat(urlChatId);
       } else if (chatList.value.length > 0) {
         // If it does not exist but there are chat records, update the URL to the first record's ID
@@ -1190,27 +1189,6 @@ onUnmounted(() => {
   chatAgentRunLifecycle.dispose();
   executionEvents.dispose();
 });
-
-// Load a specific incomplete session from localStorage (used by onMounted keyed on the url chatId)
-const loadPendingChat = (dialogueId: string) => {
-  const key = `pending_chat_${dialogueId}`;
-  const pendingChatData = safeParse(localStorage.getItem(key));
-
-  if (!isValidPendingRecord(pendingChatData)) {
-    if (pendingChatData !== null) {
-      localStorage.removeItem(key); // corrupt / contract violation → clean
-    }
-    return false;
-  }
-
-  currentChatId.value = dialogueId;
-  getChatState(dialogueId).renderedChat = {
-    messages: pendingChatData.messages,
-  };
-  getChatState(dialogueId).mode =
-    pendingChatData.mode === "expert" ? "expert" : "instant";
-  return true;
-};
 
 // Parallel chat state (independent UI state per dialogueId) + current chat + 10 computed proxies
 const {

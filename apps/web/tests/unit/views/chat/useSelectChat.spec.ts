@@ -14,6 +14,7 @@ import type {
   ConversationHistoryV2,
 } from "@/api/types";
 import type { UploadRecoveryStore } from "@/views/chat/upload/store";
+import { clearPendingChat, writePendingChat } from "@/utils/pending-chat";
 import { accountScopeForUsername } from "@/views/chat/upload/hash";
 import { buildChat, buildChatState } from "../../../helpers/chatBuilders";
 import {
@@ -400,6 +401,8 @@ describe("useSelectChat", () => {
     expect(stateFor("d1").executionRuns["turn-history"].events).toMatchObject([
       { eventId: "event-history-started", kind: "execution.started" },
     ]);
+    // An automatically routed V2 result is not a manual composer selection.
+    expect(stateFor("d1").selectedAgent).toBe("");
   });
 
   it("restores a successful completed V2 scientific answer as a complete final report", async () => {
@@ -690,6 +693,118 @@ describe("useSelectChat", () => {
       eventId: "event-terminal",
     });
   });
+
+  async function selectLocalChat(id: string) {
+    const { selectChat } = makeComposable({ orderedHistory: true });
+    await mockGetAnswerCheck.withImplementation(
+      async () => historyResponse([]),
+      () => selectChat(id)
+    );
+    expect(mockGetConversationHistoryV2).not.toHaveBeenCalled();
+    expect(mockGetAnswerCheck).not.toHaveBeenCalled();
+  }
+
+  it("reopens a local sidebar draft without querying either history API", async () => {
+    const id = "new_1735819200000";
+    const messages = [{ role: "user", content: "Local question" }];
+    chatList.value = [buildChat({ id: 0, dialogue_id: id, isPending: true })];
+    writePendingChat(id, messages, { mode: "expert" });
+    try {
+      await selectLocalChat(id);
+      expect(stateFor(id)).toMatchObject({
+        mode: "expert",
+        historyHydration: "ready",
+        historyErrorKind: null,
+        historyQuestion: messages,
+        renderedChat: { dialogue_id: id, messages },
+      });
+      expect(updateUrlWithChatId).toHaveBeenCalledWith(id);
+    } finally {
+      clearPendingChat(id);
+    }
+  });
+
+  it("keeps a missing local draft empty without a server lookup", async () => {
+    const id = "new_missing";
+    await selectLocalChat(id);
+    expect(stateFor(id).historyHydration).toBe("history-empty");
+    expect(renderedFor(id, "missing local draft").messages).toEqual([]);
+  });
+
+  it("does not display a draft stored under a different dialogue ID", async () => {
+    const id = "new_mismatch";
+    localStorage.setItem(
+      `pending_chat_${id}`,
+      JSON.stringify({
+        id: "new_other",
+        isPending: true,
+        messages: [{ role: "user", content: "Other dialogue" }],
+      })
+    );
+    try {
+      await selectLocalChat(id);
+      expect(renderedFor(id, "mismatched local draft").messages).toEqual([]);
+    } finally {
+      clearPendingChat(id);
+    }
+  });
+
+  it("preserves a live local turn and foreground focus on background reload", async () => {
+    const id = "new_running";
+    currentChatId.value = "d1";
+    const state = getChatState(id);
+    const live = {
+      dialogue_id: id,
+      messages: [
+        { role: "assistant", content: "Live answer", streaming: true },
+      ],
+    };
+    state.renderedChat = live;
+    writePendingChat(id, [{ role: "user", content: "Old snapshot" }]);
+    try {
+      const { reloadChat } = makeComposable({ orderedHistory: true });
+      await expect(reloadChat(id)).resolves.toBe("applied");
+      expect(state.renderedChat).toBe(live);
+      expect(currentChatId.value).toBe("d1");
+      expect(updateUrlWithChatId).not.toHaveBeenCalled();
+      expect(mockGetConversationHistoryV2).not.toHaveBeenCalled();
+      expect(mockGetAnswerCheck).not.toHaveBeenCalled();
+    } finally {
+      clearPendingChat(id);
+    }
+  });
+
+  it.each([
+    ["expert", "", "KnowledgeAgent"],
+    ["expert", "DataAgent", "DataAgent"],
+    ["instant", "KnowledgeAgent", ""],
+  ] as const)(
+    "hydrates %s history with an existing selection of '%s'",
+    async (mode, selected, expected) => {
+      getChatState("d1").selectedAgent = selected;
+      mockGetAnswerCheck.mockResolvedValueOnce(
+        historyResponse([
+          buildChatHistoryRecord({
+            id: "180",
+            query: "First question",
+            answer: "First answer",
+            tool_name: "ChatAgent",
+            mode,
+          }),
+          buildChatHistoryRecord({
+            id: "181",
+            query: "Follow-up question",
+            answer: JSON.stringify({ content: "Follow-up answer" }),
+            tool_name: mode === "expert" ? "KnowledgeAgent" : "ChatAgent",
+            mode,
+          }),
+        ])
+      );
+      await makeComposable({ orderedHistory: true }).selectChat("d1");
+      expect(stateFor("d1").mode).toBe(mode);
+      expect(stateFor("d1").selectedAgent).toBe(expected);
+    }
+  );
 
   it.each(["instant", "expert"] as const)(
     "restores persisted %s mode instead of retaining the new-chat default",

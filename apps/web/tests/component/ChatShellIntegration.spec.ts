@@ -458,11 +458,28 @@ describe("Chat adaptive shell integration", () => {
     expect(chatStatesSource).toContain(
       "getChatState(currentChatId.value).renderedChat"
     );
-    expect(CHAT_SOURCE).toContain("getChatState(dialogueId).renderedChat");
+    const selectChatSource = readFileSync(
+      resolve(__dirname, "../../src/views/chat/composables/useSelectChat.ts"),
+      "utf8"
+    );
+    expect(CHAT_SOURCE).toContain("selectChat(urlChatId)");
+    expect(CHAT_SOURCE).toMatch(
+      /function selectSidebarChat\([\s\S]*?void selectChat\(dialogueId\)/
+    );
+    expect(selectChatSource).toContain(
+      "const chatState = getChatState(capturedDialogueId)"
+    );
+    expect(selectChatSource).toContain(
+      "restoreLocalDraft(chatState, capturedDialogueId, chat)"
+    );
+    expect(selectChatSource).toMatch(
+      /function restoreLocalDraft\([\s\S]*?state\.renderedChat = \{/
+    );
 
     const selectStart = CHAT_SOURCE.indexOf("useSelectChat({");
     const selectEnd = CHAT_SOURCE.indexOf("});", selectStart);
     const selectBlock = CHAT_SOURCE.slice(selectStart, selectEnd + 2);
+    expect(selectBlock).toContain("getChatState");
     expect(selectBlock).toContain("currentChatId");
     expect(selectBlock).not.toMatch(/\bcurrentChat,/);
   });

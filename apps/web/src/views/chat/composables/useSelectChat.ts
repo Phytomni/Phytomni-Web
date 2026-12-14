@@ -23,6 +23,11 @@ import {
 import { readServerFile } from "../utils/agent-log";
 import { getAnswerCheck, getConversationHistoryV2 } from "@/api/chat";
 import { normalizePositiveTaskRowId } from "@/api/task";
+import {
+  isLocalStorageChat,
+  isValidPendingRecord,
+  safeParse,
+} from "@/utils/pending-chat";
 import i18n from "@/locales";
 import { lockUnverifiedHistoryA2ui } from "../streaming/a2uiReducer";
 import { decodeA2uiOpenSurface } from "../streaming/a2uiParse";
@@ -48,9 +53,72 @@ import {
   decodeExecutionProjection,
   hydrateExecutionProjection,
 } from "../streaming/executionEvents";
-import { canonicalAgentToolFromIdentity } from "@/constants/agents";
+import {
+  canonicalAgentToolFromIdentity,
+  isCanonicalAgentTool,
+} from "@/constants/agents";
 
 export type ChatReloadResult = "applied" | "failed" | "superseded";
+
+function restoreLocalDraft(
+  state: ChatUIState,
+  dialogueId: string,
+  chat: Chat | undefined
+): void {
+  const record = safeParse(localStorage.getItem(`pending_chat_${dialogueId}`));
+  const pending =
+    isValidPendingRecord(record) &&
+    (record.id === undefined || record.id === dialogueId) &&
+    record.messages.every(
+      (item) =>
+        (item?.role === "user" || item?.role === "assistant") &&
+        typeof item.content === "string"
+    )
+      ? record
+      : null;
+  const messages = pending?.messages ?? [];
+  if (pending?.mode === "expert" || pending?.mode === "instant") {
+    state.mode = pending.mode;
+    if (pending.mode === "instant") state.selectedAgent = "";
+  }
+  const title =
+    chat?.title ||
+    (typeof pending?.title === "string" ? pending.title.trim() : "");
+  state.historyQuestion = messages.map(({ role, content }) => ({
+    role,
+    content,
+  }));
+  state.renderedChat = {
+    ...chat,
+    dialogue_id: dialogueId,
+    ...(title ? { title } : {}),
+    messages: lockUnverifiedHistoryA2ui(messages),
+  };
+  state.historyErrorKind = null;
+  state.historyHydration = messages.length ? "ready" : "history-empty";
+}
+
+function restoreHistoryRouting(
+  state: ChatUIState,
+  mode: ChatUIState["mode"],
+  messages: readonly ChatMessage[]
+): void {
+  state.mode = mode;
+  if (mode === "instant") {
+    state.selectedAgent = "";
+    return;
+  }
+  if (state.selectedAgent.trim()) return;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role !== "assistant") continue;
+    const tool = message.tool_name?.trim();
+    if (isCanonicalAgentTool(tool)) {
+      state.selectedAgent = tool;
+      return;
+    }
+  }
+}
 
 export function historyAssistantMetadata(
   item: Pick<
@@ -337,10 +405,17 @@ export function useSelectChat(opts: {
       (c: Chat) => c.dialogue_id === capturedDialogueId
     );
 
+    // A new_* id has no server history. Never replace a live turn with its
+    // pending snapshot, even when a background reload requests a refresh.
+    const local = isLocalStorageChat(capturedDialogueId);
+    if (local && !chatState.renderedChat) {
+      restoreLocalDraft(chatState, capturedDialogueId, chat);
+    }
+
     // A live rendered owner already contains message-scoped stream/runtime
     // state. Re-selecting it must not rehydrate stale history over that tree or
     // supersede a material background hydration that is already in flight.
-    if (!mode.force && chatState.renderedChat) {
+    if ((local || !mode.force) && chatState.renderedChat) {
       const ownsLiveRenderedState = () =>
         ownsChatState(capturedDialogueId, chatState);
       if (
@@ -1012,7 +1087,6 @@ export function useSelectChat(opts: {
         ElMessage.warning(i18n.global.t("chat.contextDegraded"));
       }
 
-      chatState.mode = nextMode;
       chatState.reactions = nextReactions;
       chatState.historyQuestion = historyMessages;
       const historyMessagesWithLockedA2ui = lockUnverifiedHistoryA2ui(messages);
@@ -1042,6 +1116,7 @@ export function useSelectChat(opts: {
         }
       }
       chatState.handledArtifactIdentities = [...handledIdentities];
+      restoreHistoryRouting(chatState, nextMode, mergedMessages);
       // Populate only this dialogue's rendered owner — never the live current ref
       chatState.renderedChat = {
         ...chat,
