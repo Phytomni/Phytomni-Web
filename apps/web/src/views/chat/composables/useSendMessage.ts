@@ -80,6 +80,10 @@ const ACCEPTED_EMPTY_BACKGROUND_TOOLS = new Set([
 const SAFE_WEB_REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const MAX_SURFACEABLE_CLIENT_MESSAGE = 512;
 
+// A local retry must never replace a persisted turn with the same text.
+const retryTurn = Symbol("retryTurn");
+type LocalMessage = ChatMessage & { [retryTurn]?: string };
+
 type ChatUserStore = {
   FedLogOut: () => Promise<unknown>;
 };
@@ -535,20 +539,18 @@ export function useSendMessage(opts: {
 
     // Keep the user-visible/persisted query exactly as authored. Attachment
     // metadata is carried separately as bounded asset references.
-    const userMessage = {
+    const draft = {
       role: "user",
       content: currentMessage,
       attachments:
         capturedAttachments.length > 0 ? [...capturedAttachments] : undefined,
     };
+    const userMessage: LocalMessage = { ...draft };
 
-    const sendingMessages = chatState.renderedChat.messages;
-    const turnStart = sendingMessages.length;
+    const sendingMessages: LocalMessage[] = chatState.renderedChat.messages;
     // A rejected turn can still be visible without a persisted conversation.
     const localDraft =
       isLocalStorageChat(sendingDialogueId) && preRequestHistoryIds.size === 0;
-    sendingMessages.push(userMessage);
-
     const sendingTitle = currentMessage;
     let blockingDialogueId: string | undefined;
     let acceptedTurn = false;
@@ -556,6 +558,7 @@ export function useSendMessage(opts: {
 
     if (parentRowId === null) {
       // Hard no-send: missing/ambiguous existing parent mapping.
+      sendingMessages.push(userMessage);
       sendingMessages.push({
         role: "assistant",
         content: t("chat.sendFailed"),
@@ -600,6 +603,15 @@ export function useSendMessage(opts: {
       chatState.pendingTurnId
         ? chatState.pendingTurnId
         : createClientTurnId();
+    if (chatState.pendingTurnId === clientTurnId) {
+      for (let i = sendingMessages.length - 1; i >= 0; i--) {
+        if (sendingMessages[i][retryTurn] === clientTurnId) {
+          sendingMessages.splice(i, 1);
+        }
+      }
+    }
+    const turnStart = sendingMessages.length;
+    sendingMessages.push(userMessage);
     chatState.pendingTurnId = clientTurnId;
     chatState.pendingTurnFingerprint = draftFingerprint;
 
@@ -627,7 +639,7 @@ export function useSendMessage(opts: {
     };
 
     if (localDraft) {
-      writePendingChat(sendingDialogueId, [userMessage], {
+      writePendingChat(sendingDialogueId, [draft], {
         title: sendingTitle,
         mode: capturedMode,
         onError: () => {
@@ -758,6 +770,7 @@ export function useSendMessage(opts: {
       }
 
       const response = await getQueryAbortable(queryData, requestKey);
+      if (chatState.activeRequestId !== requestKey) return;
 
       // On response: first fast-animate the progress bar to 100% (CSS 300ms), then swap in the answer.
       if (!chatState.generationStopped) {
@@ -1184,7 +1197,17 @@ export function useSendMessage(opts: {
         return;
       }
 
-      if (isDefinitePreDispatch4xx(error)) {
+      userMessage[retryTurn] = clientTurnId;
+      const status = typeof response?.status === "number" ? response.status : 0;
+      const networkError = isNetworkError(error);
+      if (
+        !networkError &&
+        status !== 401 &&
+        status !== 403 &&
+        detail?.code !== 401 &&
+        detail?.code !== 403 &&
+        isDefinitePreDispatch4xx(error)
+      ) {
         discardRejectedLocalDraft();
       }
 
@@ -1226,7 +1249,7 @@ export function useSendMessage(opts: {
       }
 
       // check for a network/timeout error; if so, first verify whether the message was sent successfully
-      if (isNetworkError(error) && !chatState.generationStopped) {
+      if (networkError && !chatState.generationStopped) {
         try {
           // wait a short while to give the server time to process the request
           await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -1281,8 +1304,6 @@ export function useSendMessage(opts: {
         chatState.activeRequestId === requestKey &&
         !chatState.generationStopped
       ) {
-        const status =
-          typeof response?.status === "number" ? response.status : 0;
         const isTimeout = status === 504;
         const surfaced =
           status >= 400 && status < 500 && status !== 401 && status !== 403
@@ -1293,6 +1314,7 @@ export function useSendMessage(opts: {
           : (surfaced ?? t("chat.sendFailed"));
         const requestID = safeWebRequestID(responseData?.request_id);
         sendingMessages.push({
+          [retryTurn]: clientTurnId,
           role: "assistant",
           content: requestID
             ? `${baseMessage}\n\n${t("chat.requestId")}: ${requestID}`
@@ -1309,12 +1331,7 @@ export function useSendMessage(opts: {
         });
       }
     } finally {
-      // Capture ownership before the first await. Only the request that still
-      // owns this dialogue may reconcile a temporary id, update its title, or
-      // release lifecycle fields. A stale request must be entirely read-only.
-      const ownsLifecycle = chatState.activeRequestId === requestKey;
-      if (ownsLifecycle) {
-        const wasStopped = chatState.generationStopped;
+      if (chatState.activeRequestId === requestKey) {
         const identityResult = identityReconciliation;
         const identityAlreadyReconciled =
           identityResult?.status === "reconciled" &&
@@ -1341,10 +1358,18 @@ export function useSendMessage(opts: {
         const reconciliation =
           identityResult ??
           (await getHistoryQuestionData(sendingDialogueId, historyOpts));
-        if (reconciliation?.status === "reconciled") {
+        if (
+          chatState.activeRequestId === requestKey &&
+          reconciliation?.status === "reconciled"
+        ) {
           chatState.historyHydration = "ready";
         }
+      }
 
+      // The history refresh may have handed this dialogue to a new send.
+      const ownsLifecycle = chatState.activeRequestId === requestKey;
+      if (ownsLifecycle) {
+        const wasStopped = chatState.generationStopped;
         if (!isNewChat) {
           // for an existing chat, update the sending conversation's title (if it changed)
           if (sendingMessages.length > 0) {

@@ -83,25 +83,22 @@ func TestAgentTaskCancelLocalRowKeepsDraftWithoutBotCall(t *testing.T) {
 	}
 }
 
-func TestAgentTaskCancelPendingRunIDKeepsDraftWithoutBotCall(t *testing.T) {
+func TestAgentTaskCancelPendingRunIDRejectsUnconfirmedCancellation(t *testing.T) {
 	gdb := setupAgentTaskLifecycleDB(t)
 	seedAgentTaskLifecycleRow(t, gdb, lifecycleSeed{
 		id:             21,
 		username:       "alice",
 		runID:          "web-pending-aaaaaaaa-bbbb-4ccc-dddd-eeeeeeeeeeee",
 		status:         "RUNNING",
-		answer:         "",
+		answer:         "draft",
 		reportRevision: -1,
 	})
 	fake := &cancelFakeRunCanceller{
 		err: &rxBot.APIError{Status: 404, Path: "/v1/runs/web-pending/cancel"},
 	}
 	got, err := (&Service{runCanceller: fake}).AgentTaskCancel(context.Background(), 21, "alice")
-	if err != nil {
-		t.Fatalf("pending cancel: %v", err)
-	}
-	if got.Phase != "CANCELLED" || !got.Terminal {
-		t.Fatalf("lifecycle=%+v", got)
+	if !errors.Is(err, ErrAgentTaskCancelConflict) || got.Terminal || got.Phase == "CANCELLED" {
+		t.Fatalf("unconfirmed cancel: lifecycle=%+v err=%v", got, err)
 	}
 	if len(fake.calls) != 0 {
 		t.Fatalf("pending placeholder called Bot: %q", fake.calls)
@@ -110,8 +107,8 @@ func TestAgentTaskCancelPendingRunIDKeepsDraftWithoutBotCall(t *testing.T) {
 	if err := gdb.Where("id = ?", 21).Take(&row).Error; err != nil {
 		t.Fatal(err)
 	}
-	if row.Status != "CANCELLED" {
-		t.Fatalf("row status=%q, want CANCELLED", row.Status)
+	if row.Status != "RUNNING" || row.Answer != "draft" || !isDurablePendingRunID(row.BotRunId) {
+		t.Fatalf("pending row changed: status=%q answer=%q run=%q", row.Status, row.Answer, row.BotRunId)
 	}
 }
 
