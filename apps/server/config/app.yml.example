@@ -136,6 +136,11 @@ cron:
 # POST /api/v1/users remains available. Restart the Go service after changes.
 auth:
   registration_enabled: false
+  # Exact allowed roles: guest, user, vip_user. Missing means guest (previously user).
+  # Explicit blank/null/non-string or other roles reject public signup with 503.
+  # Only future public accounts change; existing users/admin provisioning do not.
+  # Guests use guest_default_chat_limit, including zero; other roles are unchanged.
+  registration_default_role: guest
 
 # ---------------------------------------------------------------------
 # Gene example obsfs mount root. When set to a readable directory, the
@@ -146,11 +151,11 @@ auth:
 gene_obsfs_path: ""
 
 # ---------------------------------------------------------------------
-# Initial chat_limit for a guest account that an administrator creates
-# without filling in the chat limit field.
-# It is an on/off value, not a message count: when chatlimit.enforce is
-# on, 0 blocks chat and any positive value allows it; nothing
-# decrements it. admin, super_admin and vip_user bypass the check.
+# Initial chat_limit for new guest accounts: public registrations with
+# the `guest` role, and guests an administrator creates without filling in
+# the chat limit field. It is an on/off value, not a message count: when
+# chatlimit.enforce is on, 0 blocks chat and any positive value allows it;
+# nothing decrements it. admin, super_admin and vip_user bypass the check.
 # ---------------------------------------------------------------------
 guest_default_chat_limit: 5
 

@@ -1,17 +1,31 @@
 package utils
 
 import (
-	"github.com/spf13/viper"
+	"errors"
 	"log"
 	"os"
+
+	"github.com/spf13/viper"
 )
 
 const RegistrationEnabledKey = "auth.registration_enabled"
 
-func RegistrationEnabled() bool {
-	// Only a boolean opt-in may open public signup, not a truthy string or number.
-	enabled, _ := viper.Get(RegistrationEnabledKey).(bool)
-	return enabled
+const RegistrationDefaultRoleKey = "auth.registration_default_role"
+
+var ErrInvalidRegistrationRole = errors.New("invalid public registration role")
+
+func RegistrationDefaultRole() (string, error) {
+	if !viper.IsSet(RegistrationDefaultRoleKey) {
+		return "guest", nil
+	}
+	role, ok := viper.Get(RegistrationDefaultRoleKey).(string)
+	if ok {
+		switch role {
+		case "guest", "user", "vip_user":
+			return role, nil
+		}
+	}
+	return "", ErrInvalidRegistrationRole
 }
 
 func normalizeRegistrationConfig(source *viper.Viper) {
@@ -22,6 +36,20 @@ func normalizeRegistrationConfig(source *viper.Viper) {
 			source.Set(RegistrationEnabledKey, false)
 		}
 	}
+	value, present := auth["registration_default_role"]
+	if present {
+		if _, ok := value.(string); !ok {
+			// Preserve explicit nulls through AllSettings and prevent map/scalar
+			// merge rules from retaining an earlier role or blocking a correction.
+			source.Set(RegistrationDefaultRoleKey, "")
+		}
+	}
+}
+
+func RegistrationEnabled() bool {
+	// Only a boolean opt-in may open public signup, not a truthy string or number.
+	enabled, _ := viper.Get(RegistrationEnabledKey).(bool)
+	return enabled
 }
 
 func LoadConfigInFile(filename string) error {

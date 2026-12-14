@@ -1,10 +1,9 @@
 # Configuration reference (`app.yml` + environment)
 
-**Evergreen — describes the config surface as of the current release (`0.1.4`).**
-This is the single source of truth for _what every key does_. The per-release
-[`upgrading.md`](upgrading.md) and the archived cutover manuals under
-[`history/`](history/) reference this file instead of re-documenting keys — when a
-release adds or changes a key, update it **here**.
+This reference describes **the current checkout**, including changes marked
+**Unreleased** in the [changelog](../../CHANGELOG.md#unreleased). For a deployed
+release, consult the configuration example and reference at its Git tag.
+Choose [upgrade instructions](README.md) by the version already running.
 
 The `0.1.4` Research input extension adds `bot.max_query_chars` and requires an
 operator-managed storage/proxy preflight. Preserve the existing dark-launch
@@ -138,11 +137,19 @@ applicable EULA and use that directory with the test command above or
 does not configure production exports or replace the production font-source
 and license responsibilities described above.
 
-### `auth` — public self-registration gate (default OFF)
+### Public registration
+
+`0.1.4` defaults to open registration. It assigns the fixed
+role `user` and uses the initial-password-change default for new accounts.
+
+**Unreleased:** Public signup is closed by default. This checkout adds `auth.registration_default_role`
+and skips the initial password change for new self-registered accounts.
+The example and role policy below apply to this checkout, not to `0.1.4`.
 
 ```yaml
 auth:
   registration_enabled: false
+  registration_default_role: guest
 ```
 
 Only the boolean `auth.registration_enabled: true` opens public
@@ -154,16 +161,50 @@ message. `GET /api/v1/auth/capabilities` remains public and reports the
 `registration_enabled` boolean for client presentation. The login link and
 signup form stay hidden until the server confirms registration is open.
 
-`POST /api/v1/users` still requires an administrator token and remains usable
-when public registration is closed. Changing this value requires a Go service
-restart; to close registration, set the key to `false` and restart the Go service.
+`auth.registration_default_role` accepts only these exact strings:
 
-New self-registered users choose their own password and do not need to change
-it on first login. Signup returns to login and queues the chat tutorial in the
-same tab when session storage is available. Administrator-provisioned passwords
-still require rotation. Existing accounts and the database default are unchanged.
-No migration is required. Do not rerun the historical password-status backfill:
-it infers initial passwords from timestamps and would reset self-registered users.
+| Value      | Stored description | Initial chat allowance                     |
+| ---------- | ------------------ | ------------------------------------------ |
+| `guest`    | `Guest`            | `guest_default_chat_limit`, including zero |
+| `user`     | `Regular User`     | Existing non-guest initialization (zero)   |
+| `vip_user` | `VIP User`         | Existing non-guest initialization (zero)   |
+
+An absent role defaults to `guest`. This intentionally changes the previous
+fixed `user` assignment: operators who want regular-user signup must explicitly
+set `user`; `vip_user` is also available. Explicit empty/whitespace strings,
+null, non-string values, aliases such as `vip`, case variants, padded values,
+administrator roles, and agent-specific roles are invalid. They reject otherwise
+valid public registrations with HTTP 503 and the existing localized
+service-unavailable message, before password hashing or account creation.
+Invalid role settings do not prevent startup or affect login. An explicit
+`registration_enabled: false` still wins and returns 403 even with an invalid
+role. The capability response continues to report only the switch, not the role.
+
+Guests receive the configured allowance without changing `guest_default_chat_limit`
+or `chatlimit.enforce` defaults. Other roles retain their existing quota and
+permission semantics. Clients cannot select their role or initial allowance.
+
+Both settings require a Go service restart and affect only future public
+registrations. Existing users, roles, quotas, sessions, and first-login behavior
+are unchanged; no schema migration or backfill is involved. `POST /api/v1/users`
+still requires an administrator token and is independent of both settings,
+including when public registration is closed or its role is invalid. To stop new
+signups, set `registration_enabled: false` and restart; to restore regular-user
+signup, set the role to `user` and restart while keeping registration enabled.
+Neither action changes accounts already created.
+
+New public accounts use the password chosen during registration and do not
+require an initial password change, regardless of the configured role. Signup
+still returns to login rather than signing in automatically. In the same browser
+tab, successful signup queues the existing chat tutorial for the next login;
+unavailable browser storage does not block registration or login.
+Administrator-provisioned accounts still require changing their initial password
+before accessing protected APIs. The database default and existing accounts'
+password-change states are not modified; no automatic historical backfill runs.
+Do not run the historical `migrate up` password-status backfill for this change:
+it infers initial passwords from timestamps and would incorrectly require newly
+self-registered users to change their passwords again. This change needs no
+database migration.
 
 ### `redis` — user/product layer (critical; fail-open)
 
@@ -253,22 +294,25 @@ Benign optimization. Cache boundary = security boundary (ownership checked
 before the cache; only raw keys cached, never signed URLs; only `SUCCEEDED` +
 non-empty results). Set `false` to bypass without affecting revocation/ratelimit.
 
-### `chatlimit` — invitation access gate (dark-launched OFF)
+### `chatlimit` — chat access gate (dark-launched OFF)
 
 ```yaml
 chatlimit:
-  enforce: false # ON ⇒ self-registered users (chat_limit=0) blocked from /query
+  enforce: false # applies the quota check below to chat requests
 ```
 
-`false` = everyone can chat. Flip `true` only when the invitation model is
-active. With `true`, `admin`/`super_admin`/`vip_user` bypass the check and
-every other user needs `chat_limit > 0`; fail-open on DB error. `chat_limit` is
-an on/off value, not a message count: nothing decrements it.
+`false` = everyone can chat. With `true`, `admin`/`super_admin`/`vip_user`
+bypass the check and every other user needs `chat_limit > 0`; fail-open on DB
+error. `chat_limit` is an on/off value, not a message count: nothing decrements
+it.
 
-Public self-registration creates a `user` account with `chat_limit` 0, so it
-stays inactive until an administrator grants access.
-An administrator creating a guest can set its `chat_limit` in the form;
-`guest_default_chat_limit` (default 5) applies when that field is left empty.
+**Unreleased:** `guest_default_chat_limit` (example value 5) sets the initial `chat_limit` for
+public registrations with the `guest` role. With the example value,
+self-registered guests can chat even when `enforce` is on. To keep them
+inactive until an administrator grants access, set
+`guest_default_chat_limit: 0`. An explicit zero stays zero. An administrator
+creating a guest can set its `chat_limit` in the form; the default applies
+only when that field is left empty.
 
 ### `bot` — Bot relay (critical)
 

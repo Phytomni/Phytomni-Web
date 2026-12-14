@@ -123,7 +123,7 @@ func TestPublicRegistrationUsesSelfSelectedPasswordOnFirstLogin(t *testing.T) {
 	if err := gdb.Where("email = ?", "signup@example.test").First(&created).Error; err != nil {
 		t.Fatal(err)
 	}
-	if created.Code != "user" || created.FirstLoginStatus != "1" || created.PasswordChangeAt == nil {
+	if created.Code != "guest" || created.FirstLoginStatus != "1" || created.PasswordChangeAt == nil {
 		t.Fatalf("self-registration role=%q first_login_status=%q", created.Code, created.FirstLoginStatus)
 	}
 }

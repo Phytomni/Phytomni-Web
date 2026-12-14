@@ -11,19 +11,30 @@
 
 ## 1. Authentication Module (Auth)
 
-No Token required to access.
+The endpoints below do not require a token.
+
+### Registration availability
+
+- **URL**: `/api/v1/auth/capabilities`
+- **Method**: `GET`
+- **Response**: `data.registration_enabled` indicates whether public signup is
+  open. The server does not expose the default role here.
 
 ### 1.1 User Registration
 
 - **URL**: `/api/v1/auth/registrations`
 - **Method**: `POST`
-- **Description**: Self-register as a regular user
-- **Policy**: Public signup is closed by default (HTTP 403). Only
-  `auth.registration_enabled: true` opens it. The public
-  `GET /api/v1/auth/capabilities` response reports `data.registration_enabled`.
+- **Description**: Create an account with a server-assigned role. Sign in
+  separately after registration. The client cannot select the role or quota.
 - **Parameters**:
   - `email` (string, required): Email address
   - `password` (string, required): Password
+- **Policy**: Public signup is closed by default (HTTP 403). Only
+  `auth.registration_enabled: true` opens it.
+- **Unreleased**: Unlike `0.1.4` (fixed `user`), new self-registered accounts
+  default to `guest` and use their chosen password without an initial reset.
+  An invalid configured role rejects an otherwise valid public registration
+  with HTTP 503. See the [registration policy](../../docs/deployment/configuration.md#public-registration).
 
 ### 1.2 User Login
 
