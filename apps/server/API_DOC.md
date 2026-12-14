@@ -253,7 +253,7 @@ The endpoints below do not require a token.
 - **Errors**:
   - HTTP 400: invalid path ID.
   - HTTP 404: missing task and cross-owner task requests intentionally use the same response body.
-  - HTTP 409: the task is already succeeded, failed, timed out, or finalizing.
+  - HTTP 409: the task is already succeeded, failed, timed out, or finalizing, or dispatch is awaiting its Bot run ID. A conflict is not confirmation of cancellation. Keep tracking the task and retry only while it remains active.
 
 #### Get Analyst Log
 

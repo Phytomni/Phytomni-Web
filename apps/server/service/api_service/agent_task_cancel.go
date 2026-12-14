@@ -20,11 +20,13 @@ func (ps *Service) AgentTaskCancel(ctx context.Context, rowID int64, username st
 	if ownerTaskAlreadyCancelled(row) {
 		return lifecycleFromStored(row, lifecycleReconciliationCached, nil), nil
 	}
-	if ownerTaskCancelBlocked(row) {
+	// A placeholder can outlive dispatch. Until the Bot returns a real run
+	// identity we cannot confirm cancellation or treat this as a local row.
+	if ownerTaskCancelBlocked(row) || isDurablePendingRunID(row.BotRunId) {
 		return AgentTaskLifecycleDTO{}, ErrAgentTaskCancelConflict
 	}
 
-	if strings.TrimSpace(row.BotRunId) == "" || isDurablePendingRunID(row.BotRunId) {
+	if strings.TrimSpace(row.BotRunId) == "" {
 		if err := persistOwnerTaskCancelled(ctx, row); err != nil {
 			return AgentTaskLifecycleDTO{}, err
 		}
