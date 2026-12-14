@@ -392,6 +392,9 @@ Only `/cases/review-agent` and `/cases/brief-gene-agent` are accepted.
 The check verifies the matching report, reference links, transcript geometry
 and CTA. Exercise the last reference, keyboard and pointer scrolling, refresh
 and Back separately. Back must restore the original draft and case cards.
+After Ask, check that Back twice restores the first draft and Forward twice
+restores the second one. Selecting a conversation from a case must leave the
+case without resetting that conversation's draft.
 Redact again immediately before each screenshot. Use a fresh
 `authenticated-cases` run and the shared QA matrix; do not capture session data.
 
