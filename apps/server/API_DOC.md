@@ -2,7 +2,9 @@
 
 ## Base Information
 
-> **API Prefix Change Notice**: The Go business API has been fully migrated to the RESTful `/api/v1` prefix scheme. All protected business endpoint paths begin with `/api/v1`; verb semantics are carried by the HTTP Method. CORS preflight (OPTIONS) is handled automatically by the CORS middleware and is not listed as an explicit route.
+This reference describes the current checkout. Browser requests to the Go
+gateway use `/api/v1`. The Bot write-back alias is for server-to-server use.
+For released behavior, use the documentation at the deployed tag.
 
 - **Base URL**: `http://localhost:8080`
 - **Content-Type**: `application/x-www-form-urlencoded` (unless otherwise specified)
@@ -11,16 +13,29 @@
 
 ## 1. Authentication Module (Auth)
 
-No Token required to access.
+The endpoints below do not require a token.
+
+### Registration availability
+
+- **URL**: `/api/v1/auth/capabilities`
+- **Method**: `GET`
+- **Response**: `data.registration_enabled` indicates whether public signup is
+  open. The server does not expose the default role here.
 
 ### 1.1 User Registration
 
 - **URL**: `/api/v1/auth/registrations`
 - **Method**: `POST`
-- **Description**: Self-register as a regular user
+- **Description**: Create an account with a server-assigned role. Sign in
+  separately after registration. The client cannot select the role or quota.
 - **Parameters**:
   - `email` (string, required): Email address
   - `password` (string, required): Password
+- **Policy**: Closed registration returns HTTP 403.
+- **Unreleased**: Unlike `0.1.4` (fixed `user`), new self-registered accounts
+  default to `guest` and use their chosen password without an initial reset.
+  An invalid configured role rejects an otherwise valid public registration
+  with HTTP 503. See the [registration policy](../../docs/deployment/configuration.md#public-registration).
 
 ### 1.2 User Login
 
@@ -35,22 +50,19 @@ No Token required to access.
   {
     "code": 200,
     "data": {
-      "token": "eyJhbGciOiJIUzI1Ni...",
-      "user_name": "admin@admin.com",
+      "token": "<session-token>",
+      "user_name": "user@example.com",
       "login_status": "1"
     },
-    "msg": "success"
+    "message": "success"
   }
   ```
 
-### 1.3 Download OBS File
+### 1.3 Retired email download link
 
 - **URL**: `/api/v1/downloads/obs-file`
 - **Method**: `GET`
-- **Description**: Generate and redirect to a download link
-- **Parameters**:
-  - `obs_path` (string, required): OBS path
-  - `username` (string, required): Username
+- **Response**: HTTP 410 Gone. This endpoint no longer creates download links.
 
 ---
 
@@ -73,6 +85,20 @@ No Token required to access.
 - **Description**: Retrieve all child messages by conversation ID
 - **Parameters**:
   - `id` (int, path, required): Conversation ID (formerly the `dialogue_id` query parameter, now migrated to URL path segment)
+
+#### Send a message
+
+- **URL**: `/api/v1/conversations/{id}/messages` (use `0` for a new conversation)
+- **Method**: `POST`
+- **Browser request**: Send `query`, `mode`, `tool` and `client_turn_id` as
+  `multipart/form-data` fields. Use the same turn ID in `X-Phyto-Client-Turn-Id`.
+  The optional `history` and the `attachments` list are JSON-encoded. Send
+  [completed upload references](../../docs/deployment/configuration.md), not file
+  bodies. See the [request builder](../web/src/views/chat/composables/useSendMessage.ts)
+  and [request headers](../web/src/api/chat.ts).
+- **Routing**: In `instant`, leave `tool` empty for ChatAgent. In `expert`,
+  leave it empty for automatic selection or specify a permitted agent.
+  Use `Accept: text/event-stream` only for an eligible streaming request.
 
 #### Delete Conversation
 
@@ -121,12 +147,15 @@ No Token required to access.
 
 - **URL**: `/api/v1/users`
 - **Method**: `POST`
-- **Description**: Admin-only; used to register other admins or VIP users
+- **Description**: An authenticated admin can provision an account even when
+  public registration is closed. The new user must change the initial password.
 - **Parameters**:
   - `email` (string, required): Email address
   - `password` (string, required): Password
-  - `code` (string, required): Role (admin/vip_user/user)
-  - `id` (int, optional): Operator ID
+  - `code` (string, required): `guest`, `user`, or `vip_user`. This endpoint cannot create an admin.
+  - `phone`, `organization`, `position` (strings, optional): Profile fields.
+  - `chat_limit` (non-negative integer, optional, **Unreleased**): Guest only.
+    Omit to use `guest_default_chat_limit`; an explicit zero is valid.
 
 #### Change Password
 
@@ -275,17 +304,17 @@ No Token required to access.
 - **Parameters**:
   - `id` (string, path, required): Gene file name (formerly query parameter `file_name`, now migrated to URL path segment)
 
-#### Store Gene Data
+#### Read a registered gene report resource
 
-- **URL**: `/api/v1/gene-examples`
-- **Method**: `POST`
-- **Content-Type**: `multipart/form-data`
+- **URL**: `/api/v1/genes/{id}/resources/{resource_id}`
+- **Method**: `GET`
 - **Parameters**:
-  - `species_code` (string, required): Species code
-  - `gene_id` (string, required): Gene ID
-  - `doc_list` (file, required): JSON file
-  - `files` (file[], required): File list
-  - `images` (file[], required): Image list
+  - `id` (string, path, required): URL-encoded report file name, as in Gene Details.
+  - `resource_id` (string, path, required): Use `data.resources[].id` from
+    the current report. Do not supply a storage path.
+- **Response**: Raw resource bytes with the corresponding media type.
+  An unknown or stale resource ID returns HTTP 404. Refresh Gene Details
+  to obtain the current report's resource IDs.
 
 #### Download Analyst File
 

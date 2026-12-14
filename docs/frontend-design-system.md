@@ -279,10 +279,10 @@ the trust boundary explicit:
   concurrency. A local visual fixture or the synthetic progress bar does not
   establish live storage, throughput, or 10 GiB acceptance.
 
-The resumable upload flag remains off until the Bot receipt, owner-isolation
-evidence, credential-boundary review, and the cross-repository source checker
-all pass. The legacy multipart relay is not an allowed fallback after the
-breaking cutover is accepted.
+There is no Web upload flag. The gateway requires a valid
+`bot.upload_public_origin` and Bot support for `obs-multipart-v2` version 2.
+Before rollout, verify the Bot receipt, owner isolation, credential boundary
+and cross-repository checks. Do not fall back to a multipart relay through Go.
 
 ### Unified attachment contract
 
