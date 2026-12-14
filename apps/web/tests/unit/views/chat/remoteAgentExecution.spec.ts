@@ -225,6 +225,35 @@ describe("dedicated product execution V2", () => {
     }
   });
 
+  it("sends one cancellation per pending execution and allows a retry after conflict", async () => {
+    const { run, lifecycle } = workspace({});
+    const pending = deferred<unknown>();
+    transport.stream.mockReturnValueOnce(deferred<Response>().promise);
+    transport.request.mockReturnValueOnce(pending.promise);
+    try {
+      await run.submit(query);
+      expect(run.cancel()).toBe(true);
+      expect(run.cancel()).toBe(false);
+      expect(transport.request).toHaveBeenCalledOnce();
+
+      pending.reject({ response: { status: 409 } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ElMessage.error).toHaveBeenCalledOnce();
+      expect(run.state.value.phase).toBe("running");
+
+      transport.request.mockImplementationOnce(async ({ data }) => ({
+        ...cancellationReceipt(transport.stream.mock.calls[0][0].executionId),
+        request_id: data.request_id,
+      }));
+      expect(run.cancel()).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(transport.request).toHaveBeenCalledTimes(2);
+      expect(run.state.value.phase).toBe("cancelled");
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
   it.each(["conflict", "best_effort"])(
     "requests cancellation at the tracked revision and keeps tracking after %s",
     async (outcome) => {

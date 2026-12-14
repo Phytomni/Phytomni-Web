@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises } from "@vue/test-utils";
 import { AxiosHeaders } from "axios";
 import { nextTick } from "vue";
+import { ElMessage } from "element-plus";
+import * as executionApi from "@/api/execution-events";
+import { deferred } from "../../../helpers/mockFactories";
 
 const testState = vi.hoisted(() => ({
   chatStates: null as ReturnType<
@@ -322,7 +325,7 @@ describe("ChatView lifecycle cleanup", () => {
     expect(remaining).toEqual([retained]);
   });
 
-  it("renders streamed execution activity before Expert routing resolves the tool name", async () => {
+  async function mountActiveExecution() {
     const context = createTestAppContext({ locale: "en-US" });
     const wrapper = context.mount(ChatView, {
       global: {
@@ -423,7 +426,16 @@ describe("ChatView lifecycle cleanup", () => {
     state.currentChatId.value = dialogueId;
     await nextTick();
     await nextTick();
+    return {
+      wrapper,
+      state,
+      chat: state.getChatState(dialogueId),
+      executionId,
+    };
+  }
 
+  it("renders streamed execution activity before Expert routing resolves the tool name", async () => {
+    const { wrapper } = await mountActiveExecution();
     const row = wrapper.get('[data-message-id="101"]');
     expect(row.findComponent({ name: "ExecutionActivityPanel" }).exists()).toBe(
       true
@@ -431,6 +443,95 @@ describe("ChatView lifecycle cleanup", () => {
 
     wrapper.unmount();
   });
+
+  it("ignores repeated rail cancellation until the request settles and lets the user retry", async () => {
+    const { wrapper, executionId } = await mountActiveExecution();
+    const error = vi.spyOn(ElMessage, "error").mockImplementation(vi.fn());
+    const pending = deferred<Record<string, unknown>>();
+    const cancel = vi
+      .spyOn(executionApi, "cancelExecution")
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValue({
+        status: "running",
+        cancellation_outcome: "best_effort",
+      });
+    try {
+      const button = wrapper.get(".execution-rail__cancel");
+      await button.trigger("click");
+      await button.trigger("click");
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ executionId })
+      );
+      pending.reject({ response: { status: 409 } });
+      await flushPromises();
+      expect(error).toHaveBeenCalledOnce();
+      await button.trigger("click");
+      expect(cancel).toHaveBeenCalledTimes(2);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("closes the cancellation control when the V2 terminal event arrives", async () => {
+    const { wrapper, chat, executionId } = await mountActiveExecution();
+    vi.spyOn(executionApi, "cancelExecution").mockResolvedValue({
+      status: "cancelled",
+      cancellation_outcome: "confirmed",
+    });
+    try {
+      await wrapper.get(".execution-rail__cancel").trigger("click");
+      await flushPromises();
+      const run = chat.executionRuns[executionId];
+      expect(run.terminal).toBeNull();
+      chat.executionRuns[executionId] = applyExecutionEvent(run, {
+        ...run.events[0],
+        eventId: "evt-cancelled",
+        seq: 2,
+        kind: "execution.cancelled",
+        status: "cancelled",
+      });
+      await nextTick();
+      expect(chat.executionRuns[executionId].terminal?.status).toBe(
+        "cancelled"
+      );
+      expect(wrapper.find(".execution-rail__cancel").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it.each(["switch", "complete", "unmount"])(
+    "does not report a late cancellation failure after %s",
+    async (transition) => {
+      const { wrapper, state, chat, executionId } =
+        await mountActiveExecution();
+      const error = vi.spyOn(ElMessage, "error").mockImplementation(vi.fn());
+      const pending = deferred<Record<string, unknown>>();
+      const cancel = vi
+        .spyOn(executionApi, "cancelExecution")
+        .mockReturnValueOnce(pending.promise);
+      try {
+        await wrapper.get(".execution-rail__cancel").trigger("click");
+        expect(cancel).toHaveBeenCalledOnce();
+        if (transition === "switch") {
+          state.currentChatId.value = "another-dialogue";
+        } else if (transition === "complete") {
+          chat.executionRuns[executionId] = {
+            ...chat.executionRuns[executionId],
+            status: "succeeded",
+            terminal: { status: "succeeded", eventId: "event-terminal" },
+          };
+        } else {
+          wrapper.unmount();
+        }
+        pending.reject({ response: { status: 409 } });
+        await flushPromises();
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        if (transition !== "unmount") wrapper.unmount();
+      }
+    }
+  );
 
   it("keeps canonical reference copy identical across assistant message shapes", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);

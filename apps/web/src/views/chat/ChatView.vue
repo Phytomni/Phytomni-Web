@@ -1186,6 +1186,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener("resize", updateMobileViewport);
+  pendingExecutionCancels.clear();
   chatAgentRunLifecycle.dispose();
   executionEvents.dispose();
 });
@@ -2885,18 +2886,33 @@ async function submitV2ExecutionAction(
   }
 }
 
+const pendingExecutionCancels = new Set<string>();
+
 async function cancelCurrentExecution(): Promise<void> {
+  const dialogueId = currentChatId.value;
   const run = currentExecutionRun.value;
   if (!run || run.terminal || run.schemaVersion !== 2) return;
+  const { executionId } = run;
+  if (pendingExecutionCancels.has(executionId)) return;
+  pendingExecutionCancels.add(executionId);
   try {
     await cancelExecution({
-      executionId: run.executionId,
+      executionId,
       requestId: executionOperationId("cancel"),
       expectedRevision: run.operationRevision,
       reason: "user_requested",
     });
   } catch {
-    ElMessage.error(t("chat.execution.cancelFailed"));
+    if (
+      pendingExecutionCancels.has(executionId) &&
+      currentChatId.value === dialogueId &&
+      currentExecutionRun.value?.executionId === executionId &&
+      !currentExecutionRun.value.terminal
+    ) {
+      ElMessage.error(t("chat.execution.cancelFailed"));
+    }
+  } finally {
+    pendingExecutionCancels.delete(executionId);
   }
 }
 

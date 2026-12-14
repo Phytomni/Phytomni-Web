@@ -508,7 +508,8 @@ function capabilityLoader(
 
 function cancelTrackedExecution(
   run: RemoteAgentLifecycleRun,
-  owned: RemoteAgentChatState
+  owned: RemoteAgentChatState,
+  pending: Set<string>
 ): boolean {
   const { executionId, dialogueId, messageId } = run.state.value;
   const currentExecution = () => {
@@ -523,7 +524,8 @@ function cancelTrackedExecution(
       : null;
   };
   const execution = currentExecution();
-  if (!execution) return false;
+  if (!execution || pending.has(execution.executionId)) return false;
+  pending.add(execution.executionId);
   void cancelExecution({
     executionId: execution.executionId,
     requestId: `cancel-${createClientTurnId()}`,
@@ -548,6 +550,9 @@ function cancelTrackedExecution(
       if (currentExecution()) {
         ElMessage.error(i18n.global.t("chat.execution.cancelFailed"));
       }
+    })
+    .finally(() => {
+      pending.delete(execution.executionId);
     });
   return true;
 }
@@ -570,6 +575,7 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     (useBotCapabilities(dialogueId) as RemoteAgentCapabilitySource);
   const owned = getChatState(dialogueId);
   const state = ref<BotRemoteAgentRunState>(initialState(owned));
+  const pendingCancels = new Set<string>();
   let activeToken: RemoteRequestToken | null = null;
   let capabilityLoadPromise: Promise<void> | null = null;
   let pendingTurn: { id: string; fingerprint: string } | null = null;
@@ -914,7 +920,9 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
   };
 
   const cancel = (): boolean => {
-    if (state.value.executionId) return cancelTrackedExecution(run, owned);
+    if (state.value.executionId) {
+      return cancelTrackedExecution(run, owned, pendingCancels);
+    }
     const token = activeToken;
     if (!token || token.cancelled || owned.activeRequestId !== token.id) {
       return false;
