@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-OUTPUT_DIR="${PHYTOMNI_VISUAL_OUTPUT_DIR:-/tmp/phytomni-research-visual}"
-SESSION="phy-research-contract"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+OUTPUT_DIR="$(bash "${SCRIPT_DIR}/../new-evidence-run.sh" research-contract)"
+SESSION="phy-${OUTPUT_DIR##*/}"
 BASE_URL="${PHYTOMNI_VISUAL_BASE_URL:-http://127.0.0.1:5176/tests/visual/research/}"
 
 cleanup() {
@@ -11,8 +12,6 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-
-mkdir -p "${OUTPUT_DIR}"
 
 capture() {
     local width="$1"

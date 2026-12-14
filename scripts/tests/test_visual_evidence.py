@@ -16,6 +16,12 @@ MATRICES = {
     "agent-lifecycle": "agent-lifecycle",
     "wait-cot": "wait-progress-cot/harness",
     "upload": "unified-attachments",
+    "ui-remediation": "ui-remediation",
+    "research": "research-contract",
+}
+SPECIAL_RUNNERS = {
+    "ui-remediation": "ui-remediation/capture-matrix.sh",
+    "research": "research/capture-contract.sh",
 }
 
 
@@ -35,10 +41,11 @@ def repo(tmp_path, monkeypatch):
         '#!/bin/sh\n[ "$3" = close ] && exit 0\necho "$2" >> sessions\nexit 42\n'
     )
     browser.chmod(0o700)
-    (tmp_path / VISUAL / "chat").mkdir(parents=True)
-    for pattern in ("chat/*.sh", "chat/*.js", "*.sh"):
+    for pattern in ("*/*.sh", "chat/*.js", "ui-remediation/assert-contracts.js", "*.sh"):
         for source in (ROOT / VISUAL).glob(pattern):
-            shutil.copy2(source, tmp_path / source.relative_to(ROOT))
+            target = tmp_path / source.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
     for name in (
         "tests/unit/views/chat/chat-visual-fixtures.spec.ts",
         "src/views/chat/components/ChatComposer.vue",
@@ -59,8 +66,9 @@ def repo(tmp_path, monkeypatch):
 
 
 def capture(repo, name):
+    runner = SPECIAL_RUNNERS.get(name, f"chat/capture-{name}-matrix.sh")
     return subprocess.run(
-        ["bash", VISUAL / "chat" / f"capture-{name}-matrix.sh"],
+        ["bash", VISUAL / runner],
         cwd=repo, text=True, capture_output=True, timeout=30,
     )
 
@@ -87,16 +95,47 @@ def test_failed_reruns_keep_existing_evidence_and_separate_sessions(repo, name):
     assert len(set((repo / "sessions").read_text().splitlines())) == 2
 
 
-def test_successful_lifecycle_recapture_preserves_manual_review(repo):
+@pytest.fixture
+def successful_browser(repo):
     # Only simulate browser I/O: the real matrix must count and pair its own files.
     (repo / "agent-browser").write_text(
         """#!/bin/sh
 case "$3" in
     eval) echo '{"pass":true}' ;;
     screenshot) echo synthetic > "$4" ;;
+    close) echo "$2" >> closed ;;
 esac
 """
     )
+
+
+@pytest.mark.parametrize("name,count", [("ui-remediation", 16), ("research", 4)])
+def test_successful_recapture_preserves_previous_files(repo, successful_browser, name, count):
+    matrix = repo / EVIDENCE / MATRICES[name]
+    previous = set()
+    for _ in range(2):
+        result = capture(repo, name)
+        assert result.returncode == 0, result.stderr
+        (fresh,) = set(matrix.glob("run-*")) - previous
+        assert f"Evidence directory: {fresh}" in result.stderr
+        assert fresh.stat().st_mode & 0o077 == 0
+        images = list(fresh.glob("*.png"))
+        assert len(images) == count
+        for image in images:
+            assert image.stat().st_size > 0
+            assert image.with_suffix(".contract.json").stat().st_size > 0
+            if name == "ui-remediation":
+                assert image.with_suffix(".errors.txt").is_file()
+                assert image.with_suffix(".console.txt").is_file()
+        if not previous:
+            reviewed = images[0]
+            reviewed.write_bytes(b"reviewed")
+        previous.add(fresh)
+    assert reviewed.read_bytes() == b"reviewed"
+    assert len(set((repo / "closed").read_text().splitlines())) == 2
+
+
+def test_successful_lifecycle_recapture_preserves_manual_review(repo, successful_browser):
     matrix = repo / EVIDENCE / MATRICES["agent-lifecycle"]
     ledger = "visual-review-ledger.md"
     first = capture(repo, "agent-lifecycle")
@@ -119,16 +158,18 @@ def test_rejects_non_matrix_paths(repo, name):
     assert not (repo / EVIDENCE).exists()
 
 
-@pytest.mark.parametrize("name", ["agent-lifecycle", "wait-cot"])
-def test_rejects_output_override_before_opening_browser(repo, monkeypatch, name):
+@pytest.mark.parametrize("name", MATRICES)
+@pytest.mark.parametrize("variable", ["PHYTOMNI_VISUAL_EVIDENCE_DIR", "PHYTOMNI_VISUAL_OUTPUT_DIR"])
+def test_rejects_output_override_before_opening_browser(repo, monkeypatch, name, variable):
     other = repo / "other"
     other.mkdir()
     marker = other / "keep"
     marker.touch()
-    monkeypatch.setenv("PHYTOMNI_VISUAL_EVIDENCE_DIR", str(other))
+    monkeypatch.setenv(variable, str(other))
     result = capture(repo, name)
     assert marker.exists()
-    assert result.returncode != 0 and "PHYTOMNI_VISUAL_EVIDENCE_DIR" in result.stderr
+    assert result.returncode != 0 and variable in result.stderr
+    assert not (repo / EVIDENCE).exists()
     assert not (repo / "sessions").exists()
 
 

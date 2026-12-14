@@ -2,10 +2,12 @@
 set -euo pipefail
 
 # Allocate an empty, private run. Never reset a previous capture or its review.
-if [[ -v PHYTOMNI_VISUAL_EVIDENCE_DIR ]]; then
-    echo 'Unset PHYTOMNI_VISUAL_EVIDENCE_DIR: capture destinations are repository-owned.' >&2
-    exit 1
-fi
+for variable in PHYTOMNI_VISUAL_EVIDENCE_DIR PHYTOMNI_VISUAL_OUTPUT_DIR; do
+    if [[ -v "$variable" ]]; then
+        echo "Unset $variable: capture destinations are repository-owned." >&2
+        exit 1
+    fi
+done
 if [[ $# != 1 || ! $1 =~ ^[a-z0-9-]+(/[a-z0-9-]+)*$ ]]; then
     echo 'Expected a relative capture name (lowercase letters, digits, hyphens).' >&2
     exit 1
