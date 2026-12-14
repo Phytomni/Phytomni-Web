@@ -15,7 +15,9 @@ Newest first.
 
 ### Public registration
 
-- Public signup still follows `auth.registration_enabled`. New accounts now
+- Public signup is closed by default. Set `auth.registration_enabled: true`
+  to allow it. Existing explicit opt-ins remain active after upgrade.
+- New self-registered accounts now
   default to `guest` instead of `user`. Set `auth.registration_default_role`
   to `user` to retain the previous role, or select `vip_user` explicitly.
 - Users who choose their own password at signup no longer need to change it

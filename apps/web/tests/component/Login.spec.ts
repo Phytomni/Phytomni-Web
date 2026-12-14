@@ -255,6 +255,15 @@ describe("Login auth surface", () => {
     expect(wrapper.find(".register-container").exists()).toBe(false);
   });
 
+  it("keeps login available without offering signup before or after a failed check", async () => {
+    mocks.getAuthCapabilities.mockRejectedValueOnce(new Error("offline"));
+    const wrapper = mountView();
+    expect(wrapper.find(".register-container").exists()).toBe(false);
+    await flushPromises();
+    expect(wrapper.find(".register-container").exists()).toBe(false);
+    expect(wrapper.get(".login-button").exists()).toBe(true);
+  });
+
   it("runs the authenticated reverse guard on mount", () => {
     const wrapper = mountView({ redirect: "/history" });
     expect(mocks.redirectIfAuthed).toHaveBeenCalledTimes(1);
@@ -450,6 +459,7 @@ describe("Login auth surface", () => {
 
   it("keeps the dormant registration branch unreachable and auth-safe", async () => {
     const wrapper = mountView();
+    await flushPromises();
     expect(wrapper.find(".register-container").exists()).toBe(true);
     expect(wrapper.findAll(".login-button")).toHaveLength(1);
     expect(SOURCE.match(/<PhyAuthBrand/g)).toHaveLength(1);

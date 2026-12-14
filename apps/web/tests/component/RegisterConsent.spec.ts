@@ -1,3 +1,4 @@
+import { flushPromises } from "@vue/test-utils";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { createTestAppContext } from "../helpers/test-app-context";
 
@@ -10,15 +11,25 @@ vi.mock("vue-router", () => ({
   useRoute: () => ({ query: {} }),
 }));
 vi.mock("@/utils/auth-redirect", () => ({ redirectIfAuthed }));
-vi.mock("@/api/auth", () => ({ register: vi.fn() }));
+vi.mock("@/api/auth", () => ({
+  register: vi.fn(),
+  getAuthCapabilities: async () => ({
+    code: 200,
+    data: { registration_enabled: true },
+  }),
+}));
 
 import Register from "@/views/register/RegisterView.vue";
 import { register } from "@/api/auth";
 
 let context: ReturnType<typeof createTestAppContext>;
 
-function mountView() {
-  return context.mount(Register, { global: { stubs: { LangSwitch: true } } });
+async function mountView() {
+  const wrapper = context.mount(Register, {
+    global: { stubs: { LangSwitch: true } },
+  });
+  await flushPromises();
+  return wrapper;
 }
 
 describe("Register consent", () => {
@@ -27,8 +38,8 @@ describe("Register consent", () => {
     vi.clearAllMocks();
   });
 
-  it("points agreement links at /terms and /privacy", () => {
-    const wrapper = mountView();
+  it("points agreement links at /terms and /privacy", async () => {
+    const wrapper = await mountView();
     const hrefs = wrapper
       .findAll(".register-agreement a")
       .map((a) => a.attributes("href"));
@@ -38,7 +49,7 @@ describe("Register consent", () => {
   });
 
   it("disables submit until the consent checkbox is checked", async () => {
-    const wrapper = mountView();
+    const wrapper = await mountView();
     const button = wrapper.find(".register-button");
     expect(button.attributes("disabled")).toBeDefined();
     await wrapper.find('input[type="checkbox"]').setValue(true);
@@ -46,7 +57,7 @@ describe("Register consent", () => {
   });
 
   it("does not call register() when checkbox is unchecked", async () => {
-    const wrapper = mountView();
+    const wrapper = await mountView();
     await wrapper.find(".register-button").trigger("click");
     expect(register).not.toHaveBeenCalled();
   });

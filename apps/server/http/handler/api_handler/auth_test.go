@@ -185,6 +185,8 @@ func TestApiUserRegister_EnabledKeepsExistingValidation(t *testing.T) {
 // (the frontend interceptor reads only res.data.message), not the legacy "error"
 // key — otherwise the localized string is swallowed by the generic fallback.
 func TestApiUserRegister_EmptyCredentialsUsesMessageEnvelope(t *testing.T) {
+	viper.Set(utils.RegistrationEnabledKey, true)
+	t.Cleanup(func() { viper.Set(utils.RegistrationEnabledKey, nil) })
 	ph := NewHandler()
 	c, w := newRegisterPostContext(t, url.Values{})
 

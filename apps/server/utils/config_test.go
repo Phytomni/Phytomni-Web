@@ -39,8 +39,8 @@ func resetRegistrationConfig(t *testing.T) {
 func TestRegistrationDefaultRole_MissingDefaultsToGuest(t *testing.T) {
 	resetRegistrationConfig(t)
 	checkRegistrationRole(t, registrationRoleCase{set: false, want: "guest"})
-	if !RegistrationEnabled() {
-		t.Fatal("missing registration settings must leave registration open")
+	if RegistrationEnabled() {
+		t.Fatal("the default guest role must not enable public registration")
 	}
 }
 
@@ -268,22 +268,73 @@ func TestLoadConfigInFile_JWTSecret_EmptyEnvKeepsFileValue(t *testing.T) {
 	}
 }
 
-func TestRegistrationEnabled_MissingKeyDefaultsToTrue(t *testing.T) {
+func TestRegistrationEnabled_LayeredConfig(t *testing.T) {
+	for _, tc := range []struct {
+		base     string
+		override string
+		want     bool
+	}{
+		{"false", "true", true},
+		{"true", "false", false},
+		{"true", "null", false},
+		{"true", "{}", false},
+		{"true", `"true"`, false},
+		{"{}", "true", true},
+	} {
+		t.Run(tc.base+"/"+tc.override, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			t.Setenv("ENV", "test")
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, "config"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range map[string]string{"app.yml": tc.base, "custom.yml": tc.override} {
+				content := "auth:\n  registration_enabled: " + value + "\n"
+				if err := os.WriteFile(filepath.Join(dir, "config", name), []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cwd, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chdir(dir); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.Chdir(cwd); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if err := LoadConfigInFile(""); err != nil {
+				t.Fatal(err)
+			}
+			if got := RegistrationEnabled(); got != tc.want {
+				t.Fatalf("registration_enabled = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRegistrationEnabled_MissingKeyDefaultsToFalse(t *testing.T) {
 	viper.Reset()
 	t.Cleanup(viper.Reset)
-	if !RegistrationEnabled() {
-		t.Fatal("missing auth.registration_enabled must preserve public registration")
+	if RegistrationEnabled() {
+		t.Fatal("missing auth.registration_enabled must disable public registration")
 	}
 }
 
 func TestRegistrationEnabled_UsesExplicitValue(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		value bool
+		value any
 		want  bool
 	}{
 		{name: "on", value: true, want: true},
 		{name: "off", value: false, want: false},
+		{name: "string", value: "true", want: false},
+		{name: "number", value: 1, want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			viper.Reset()
