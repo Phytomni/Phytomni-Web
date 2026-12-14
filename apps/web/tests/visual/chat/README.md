@@ -37,8 +37,8 @@ absolute path to stderr. Counts, paired files and review records apply to
 **that run only**. Failed runs remain incomplete. Never merge their files with
 another run, clear a previous directory or overwrite a human review.
 
-The helper rejects symlinked path components and the obsolete
-`PHYTOMNI_VISUAL_EVIDENCE_DIR` override. Fix the path or unset the variable;
+The helper rejects symlinked path components and both obsolete overrides,
+`PHYTOMNI_VISUAL_EVIDENCE_DIR` and `PHYTOMNI_VISUAL_OUTPUT_DIR`. Unset them;
 do not redirect captures to another directory. Keep evidence out of Git.
 Use the [shared QA rules](../../../../../docs/frontend-design-system.md#visual-qa-runbook)
 for the baseline matrix and result labels.
