@@ -69,7 +69,14 @@ fluidly from 1120px toward 1600px and its report column from 760px toward
 
 [capture-contract.sh](capture-contract.sh) runs `case=contract` in en-US at
 1440×900 and 390×844, light and dark (four PNGs and four assertion records).
-Use a fresh directory instead of reusing the default temporary filenames.
+The check includes table, inline and display math. Each formula must keep
+accessible MathML out of the visible layout and show the typeset version
+with the bundled KaTeX fonts.
+Each attempt gets a private browser session and a fresh
+`.codex/evidence/frontend-v2/research-contract/run-XXXXXXXX/` directory.
+The script prints the path to stderr. Leave both `PHYTOMNI_VISUAL_OUTPUT_DIR`
+and `PHYTOMNI_VISUAL_EVIDENCE_DIR` unset; the script rejects output overrides.
+
 Start Vite from `apps/web/` in one terminal:
 
 ```bash
@@ -79,9 +86,7 @@ BROWSER=none ./node_modules/.bin/vite --mode dev --host 127.0.0.1 --port 5176 --
 From `apps/web/` in a second terminal, with no base URL override:
 
 ```bash
-set -e
-run_dir="$(bash tests/visual/new-evidence-run.sh research-contract)"
-PHYTOMNI_VISUAL_OUTPUT_DIR="$run_dir" bash tests/visual/research/capture-contract.sh
+./tests/visual/research/capture-contract.sh
 ```
 
 Inspect each image separately. This smoke check does not cover the full

@@ -46,7 +46,7 @@ export function releaseDialogueUploads(
             :collapsed="leftSidebarCollapsed"
             :effective-collapsed="effectiveSidebarCollapsed"
             :drawer-open="leftSidebarDrawerOpen"
-            @selectChat="selectChat"
+            @selectChat="selectSidebarChat"
             @startNewChat="startNewChat"
             @handleSidebarCollapse="handleSidebarCollapse"
             @drawerOpenChange="leftSidebarDrawerOpen = $event"
@@ -1160,6 +1160,24 @@ watch(
     if (!key) {
       demoEmpty.value = null;
       demoError.value = null;
+      if (route.name === "chat" && isDemoDialogueId(currentChatId.value)) {
+        // Back and Forward can reach distinct drafts with the same /chat URL.
+        const id = router.options.history.state.chatDialogueId;
+        if (
+          typeof id === "string" &&
+          Object.hasOwn(chatStates.value, id) &&
+          !isDemoDialogueId(id)
+        ) {
+          currentChatId.value = id;
+        } else if (
+          typeof id === "string" &&
+          chatList.value.some((chat) => chat.dialogue_id === id)
+        ) {
+          void selectChat(id);
+        } else {
+          createEmptyDialogue();
+        }
+      }
       return;
     }
     applyDemoTape(key);
@@ -1807,14 +1825,10 @@ const {
   digitalDesignImagesLoading,
 } = useAgentImages(currentChat);
 
-// Start a new chat
-const startNewChat = () => {
-  if (demoKey.value) {
-    void router.push({ name: "chat" });
-  }
-  releaseDialogueUploads(currentChatId.value, uploadQueue.cancelDialogue);
-  // Create the state for a new chat
-  const newDialogueId = "new_" + Date.now();
+function createEmptyDialogue() {
+  let timestamp = Date.now();
+  while (chatStates.value["new_" + timestamp]) timestamp++;
+  const newDialogueId = "new_" + timestamp;
   const newChatState = getChatState(newDialogueId);
   newChatState.historyHydration = "new";
   newChatState.historyErrorKind = null;
@@ -1822,11 +1836,22 @@ const startNewChat = () => {
   // Set the current chat ID to the newly created ID
   currentChatId.value = newDialogueId;
   currentChat.value = { messages: [] };
-
-  // Remove the id parameter from the URL
-  const url = new URL(window.location.href);
+  const history = router.options.history;
+  const url = new URL(history.location, window.location.origin);
   url.searchParams.delete("dialogue_id");
-  window.history.pushState({}, "", url.toString());
+  history.replace(url.pathname + url.search + url.hash, {
+    chatDialogueId: newDialogueId,
+  });
+}
+
+// Start a new chat
+const startNewChat = () => {
+  if (demoKey.value) {
+    void router.push({ name: "chat" });
+    return;
+  }
+  releaseDialogueUploads(currentChatId.value, uploadQueue.cancelDialogue);
+  createEmptyDialogue();
 
   // Ensure scrolling to the bottom
   nextTick(() => {
@@ -2273,10 +2298,28 @@ const handleChatFavorited = (updatedChat: Chat) => {
 
 // Update the chat ID in the URL
 const updateUrlWithChatId = (dialogueId: string) => {
-  const url = new URL(window.location.href);
+  const history = router.options.history;
+  const url = new URL(history.location, window.location.origin);
   url.searchParams.set("dialogue_id", dialogueId);
-  window.history.pushState({}, "", url.toString());
+  const target = url.pathname + url.search + url.hash;
+  if (target === history.location) {
+    history.replace(target, { ...history.state, chatDialogueId: dialogueId });
+  } else {
+    history.push(target, { chatDialogueId: dialogueId });
+  }
 };
+
+function selectSidebarChat(dialogueId: string) {
+  if (demoKey.value) {
+    void router.push({
+      name: "chat",
+      query: { dialogue_id: dialogueId },
+      state: { chatDialogueId: dialogueId },
+    });
+    return;
+  }
+  void selectChat(dialogueId);
+}
 
 // Select a chat — history-loading logic extracted into the useSelectChat composable
 const { selectChat, reloadChat } = useSelectChat({
@@ -2302,7 +2345,6 @@ function onAskThisAgent(): void {
   void askThisAgentFromDemo({
     demoKey: key,
     router,
-    startNewChat,
     chatMode,
     messageInput,
     selectedAgent,

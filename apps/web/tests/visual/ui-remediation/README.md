@@ -4,6 +4,24 @@ This isolated harness serves `/tests/visual/ui-remediation/?state=<key>&locale=<
 
 The harness imports production components but has a sanitized, synthetic fixture boundary: it starts a fresh Pinia, uses `researcher@example.test`, has no production guards or runtime plugins, and is not imported by production source.
 
-Run the fixture server with `npm run dev -- --host 127.0.0.1 --port 5175 --strictPort`, then run `./tests/visual/ui-remediation/capture-matrix.sh`. The closed matrix contains the 16 literal rows in that script. Each row saves a PNG, contract JSON, browser errors, and browser console output below the ignored `.codex/evidence/frontend-v2/ui-remediation/` directory.
+From `apps/web/`, start the fixture server with
+`BROWSER=none ./node_modules/.bin/vite --mode dev --host 127.0.0.1 --port 5175 --strictPort`.
+Run `./tests/visual/ui-remediation/capture-matrix.sh` from the same directory
+in another terminal. Leave `PHYTOMNI_VISUAL_OUTPUT_DIR` and
+`PHYTOMNI_VISUAL_EVIDENCE_DIR` unset. Each attempt has a separate browser
+session and writes to the fresh directory printed on stderr:
+`.codex/evidence/frontend-v2/ui-remediation/run-XXXXXXXX/`.
+
+The script defines 16 rows. Each saves a PNG, contract JSON, browser errors
+and console output. Keep the review ledger in the same run directory.
+Follow the [shared QA rules](../../../../../docs/frontend-design-system.md#visual-qa-runbook)
+for result labels and the baseline matrix.
+
+Change Password, Review and Brief Gene reserve a row for the fixture label.
+Check the entire password Footer fits at both capture sizes. For the long
+reports, only the demo shell scrolls; verify the final reference and Footer
+remain reachable. These
+standalone views do not represent the authenticated
+[Cases routes](../chat/README.md#authenticated-cited-cases).
 
 Inspect every PNG personally and record `filename | result (PASS/FAIL/Needs Verification) | notes` in the ignored review ledger. Only images marked `PASS` in that ledger may be offered for human review. Capturing evidence does not itself record PASS. The BriefGene fixture is the admitted `Os01g0177400` result; visual acceptance still requires the browser capture and self-review steps.

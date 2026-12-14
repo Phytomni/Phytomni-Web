@@ -82,6 +82,19 @@ onMounted(() => {
 .ui-remediation-visual-root {
   min-height: 100vh;
 }
+.ui-remediation-visual-root:is(
+  [data-fixture-state="change-password"],
+  [data-fixture-state="review"],
+  [data-fixture-state="brief-gene"]
+) {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  height: 100dvh;
+  min-height: 0;
+}
+.ui-remediation-visual-root > :is(.agent-demo-shell, .phy-auth-layout) {
+  height: 100%;
+}
 .ui-remediation-fixture-label {
   margin: 0;
   padding: 8px 16px;

@@ -538,6 +538,9 @@ in addition to it; a narrower automated run cannot replace the baseline.
 - [Research](../apps/web/tests/visual/research/README.md#responsive-viewport-matrix)
   uses nine representative viewports plus 13 boundary widths. The four-image
   scientific Markdown contract is a smoke check only.
+- [UI remediation](../apps/web/tests/visual/ui-remediation/README.md)
+  checks password controls, Markdown, agent demos, Cases and previews in
+  selected states. Its fixture captures do not exercise authenticated routes.
 
 | Dimension           | Values                                                                                                    |
 | ------------------- | --------------------------------------------------------------------------------------------------------- |

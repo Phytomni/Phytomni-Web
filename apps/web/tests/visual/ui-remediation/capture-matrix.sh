@@ -1,16 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WEB_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-REPO_ROOT="$(cd "${WEB_ROOT}/../.." && pwd)"
-EVIDENCE_DIR="${REPO_ROOT}/.codex/evidence/frontend-v2/ui-remediation"
-SESSION="phy-ui-remediation"
+EVIDENCE_DIR="$(bash "${SCRIPT_DIR}/../new-evidence-run.sh" ui-remediation)"
+SESSION="phy-${EVIDENCE_DIR##*/}"
 BASE_URL="http://127.0.0.1:5175/tests/visual/ui-remediation/"
+
+cleanup() {
+    if ! agent-browser --session "${SESSION}" close >/dev/null 2>&1; then
+        printf 'UI remediation cleanup: browser close failed\n' >&2
+    fi
+}
+trap cleanup EXIT
+
 captures=(
     "change-password|1190|903|en-US" "change-password|1190|903|zh-CN" "change-password|390|844|en-US" "change-password|390|844|zh-CN" "markdown|1190|903|zh-CN" "review|1190|903|en-US" "review|390|844|en-US" "brief-gene|1190|903|en-US" "brief-gene|390|844|en-US" "cases|1440|900|en-US" "cases|768|1024|en-US" "cases|390|844|en-US" "review-preview|1440|900|en-US" "review-preview|390|844|en-US" "brief-gene-preview|1440|900|en-US" "brief-gene-preview|390|844|en-US"
 )
-mkdir -p "${EVIDENCE_DIR}"
-test -d "${EVIDENCE_DIR}"
 for row in "${captures[@]}"; do
     IFS='|' read -r state width height locale <<<"${row}"
     stem="ui__${state}__${width}x${height}__${locale}"

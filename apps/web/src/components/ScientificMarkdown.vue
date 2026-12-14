@@ -127,6 +127,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onErrorCaptured, ref, watch } from "vue";
 import { XMarkdown } from "vue-element-plus-x";
+// XMarkdown bundles KaTeX JS, but needs its stylesheet for layout and screen-reader-only MathML.
+import "katex/dist/katex.min.css";
 import type { SanitizeOptions } from "vue-element-plus-x/types/XMarkdownCore/core";
 import type { PluggableList } from "unified";
 import ScientificCifViewer from "@/components/scientific/ScientificCifViewer.vue";
