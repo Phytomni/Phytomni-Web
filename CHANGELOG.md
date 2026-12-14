@@ -13,6 +13,11 @@ Newest first.
 
 ## [Unreleased]
 
+### Public registration
+
+- Public signup is closed by default. Set `auth.registration_enabled: true`
+  to allow it. Existing explicit opt-ins remain active after upgrade.
+
 ### 🐛 Admin-created guests keep the chat limit set in the form
 
 - Creating a guest now stores the chat limit entered by the administrator,

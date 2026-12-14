@@ -18,6 +18,9 @@ No Token required to access.
 - **URL**: `/api/v1/auth/registrations`
 - **Method**: `POST`
 - **Description**: Self-register as a regular user
+- **Policy**: Public signup is closed by default (HTTP 403). Only
+  `auth.registration_enabled: true` opens it. The public
+  `GET /api/v1/auth/capabilities` response reports `data.registration_enabled`.
 - **Parameters**:
   - `email` (string, required): Email address
   - `password` (string, required): Password

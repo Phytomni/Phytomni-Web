@@ -7,14 +7,14 @@
       <PhyAuthBrand :title="$t('chat.appTitle')" />
     </template>
 
-    <template #title>
+    <template v-if="!checkingRegistration" #title>
       <h1 class="register-title">
         {{
           $t(registrationEnabled ? "register.title" : "register.closedTitle")
         }}
       </h1>
     </template>
-    <template #description>
+    <template v-if="!checkingRegistration" #description>
       <p class="register-subtitle">
         {{
           $t(
@@ -25,8 +25,9 @@
         }}
       </p>
     </template>
+    <p v-if="checkingRegistration" role="status">{{ $t("common.loading") }}</p>
     <el-form
-      v-if="registrationEnabled"
+      v-else-if="registrationEnabled"
       ref="formRef"
       class="register-form"
       :model="formData"
@@ -142,7 +143,8 @@ onMounted(() => {
 });
 const loading = ref(false);
 const formRef = ref<InstanceType<typeof ElForm>>();
-const { registrationEnabled } = useRegistrationAvailability();
+const { registrationEnabled, loading: checkingRegistration } =
+  useRegistrationAvailability();
 
 const formData = reactive({
   email: "",

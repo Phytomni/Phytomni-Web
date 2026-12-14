@@ -9,10 +9,19 @@ import (
 const RegistrationEnabledKey = "auth.registration_enabled"
 
 func RegistrationEnabled() bool {
-	if !viper.IsSet(RegistrationEnabledKey) {
-		return true
+	// Only a boolean opt-in may open public signup, not a truthy string or number.
+	enabled, _ := viper.Get(RegistrationEnabledKey).(bool)
+	return enabled
+}
+
+func normalizeRegistrationConfig(source *viper.Viper) {
+	auth := source.GetStringMap("auth")
+	// AllSettings drops nulls and empty maps, which would preserve an earlier opt-in.
+	if value, present := auth["registration_enabled"]; present {
+		if _, ok := value.(bool); !ok {
+			source.Set(RegistrationEnabledKey, false)
+		}
 	}
-	return viper.GetBool(RegistrationEnabledKey)
 }
 
 func LoadConfigInFile(filename string) error {
@@ -35,6 +44,7 @@ func LoadConfigInFile(filename string) error {
 				return err
 			}
 
+			normalizeRegistrationConfig(v)
 			err := viper.MergeConfigMap(v.AllSettings())
 			if err != nil {
 				return err
@@ -50,6 +60,7 @@ func LoadConfigInFile(filename string) error {
 				return err
 			}
 
+			normalizeRegistrationConfig(v)
 			err := viper.MergeConfigMap(v.AllSettings())
 			if err != nil {
 				return err
@@ -65,6 +76,7 @@ func LoadConfigInFile(filename string) error {
 				return err
 			}
 
+			normalizeRegistrationConfig(v)
 			err := viper.MergeConfigMap(v.AllSettings())
 			if err != nil {
 				return err
@@ -76,6 +88,7 @@ func LoadConfigInFile(filename string) error {
 		if err := viper.ReadInConfig(); err != nil {
 			return err
 		}
+		normalizeRegistrationConfig(viper.GetViper())
 	}
 
 	// Override jwt.secret_key from PHYTOMNI_JWT_SECRET only when the env var is

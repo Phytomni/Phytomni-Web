@@ -234,8 +234,9 @@ describe("Registration auth surface", () => {
     });
   });
 
-  it("uses the auth shell title, description, and production logo", () => {
+  it("uses the auth shell title, description, and production logo", async () => {
     const wrapper = mountView();
+    await flushPromises();
 
     expect(wrapper.find(".phy-auth-layout").exists()).toBe(true);
     expect(wrapper.find('.phy-auth-brand img[src="/logo.png"]').exists()).toBe(
@@ -281,18 +282,27 @@ describe("Registration auth surface", () => {
     expect(mocks.register).not.toHaveBeenCalled();
   });
 
-  it("keeps the existing register form when capability loading fails", async () => {
+  it("does not offer registration while the check is pending or after failure", async () => {
     mocks.getAuthCapabilities.mockRejectedValue(
       new Error("network unavailable")
     );
     const wrapper = mountView();
+    expect(wrapper.find(".register-form").exists()).toBe(false);
+    expect(wrapper.find("[data-testid=registration-closed]").exists()).toBe(
+      false
+    );
     await flushPromises();
 
-    expect(wrapper.find(".register-form").exists()).toBe(true);
+    expect(wrapper.find(".register-form").exists()).toBe(false);
+    expect(wrapper.get("[data-testid=registration-closed]").exists()).toBe(
+      true
+    );
+    expect(mocks.register).not.toHaveBeenCalled();
   });
 
   it("keeps consent unchecked, gates submit, and isolates legal links", async () => {
     const wrapper = mountView();
+    await flushPromises();
     const checkbox = wrapper.get('input[type="checkbox"]');
     const button = wrapper.get(".register-button");
 
@@ -322,6 +332,7 @@ describe("Registration auth surface", () => {
 
   it("renders one explicit consent copy and one link set in both locales", async () => {
     const wrapper = mountView();
+    await flushPromises();
     const assertConsent = (consent: string, terms: string, privacy: string) => {
       const agreement = wrapper.get(".register-agreement").text();
       expect(
@@ -350,6 +361,7 @@ describe("Registration auth surface", () => {
 
   it("uses the active locale for registration presentation copy", async () => {
     const wrapper = mountView();
+    await flushPromises();
     context.i18n.global.locale.value = "zh-CN";
     await nextTick();
 
@@ -367,6 +379,7 @@ describe("Registration auth surface", () => {
 
   it("rejects every password rule and confirmation mismatch before a request", async () => {
     const wrapper = mountView();
+    await flushPromises();
     await wrapper.get('input[type="checkbox"]').setValue(true);
     const inputs = wrapper.findAll("input");
     await inputs[0].setValue("researcher@example.test");
@@ -395,6 +408,7 @@ describe("Registration auth surface", () => {
   it("keeps a rejected form validation from becoming an unhandled promise", async () => {
     mocks.formValidateReject = true;
     const wrapper = mountView();
+    await flushPromises();
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await fillRegistration(wrapper);
 
@@ -410,6 +424,7 @@ describe("Registration auth surface", () => {
   it("keeps password revalidation best-effort when its promise rejects", async () => {
     mocks.validateFieldReject = true;
     const wrapper = mountView();
+    await flushPromises();
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await fillRegistration(wrapper);
 
@@ -421,6 +436,7 @@ describe("Registration auth surface", () => {
 
   it("preserves the exact FormData, success destination, and loading reset", async () => {
     const wrapper = mountView();
+    await flushPromises();
     await fillRegistration(wrapper);
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await wrapper.get(".register-button").trigger("click");
@@ -439,6 +455,7 @@ describe("Registration auth surface", () => {
   it("surfaces a rejected post-registration redirect through the registration error path", async () => {
     mocks.replace.mockRejectedValueOnce(new Error("redirect unavailable"));
     const wrapper = mountView();
+    await flushPromises();
     await fillRegistration(wrapper);
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await wrapper.get(".register-button").trigger("click");
@@ -456,6 +473,7 @@ describe("Registration auth surface", () => {
       message: "Registration failed",
     });
     const wrapper = mountView();
+    await flushPromises();
     await fillRegistration(wrapper);
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await wrapper.get(".register-button").trigger("click");
@@ -470,6 +488,7 @@ describe("Registration auth surface", () => {
   it("resets loading and surfaces transport failures without logging", async () => {
     mocks.register.mockRejectedValueOnce(new Error("Network unavailable"));
     const wrapper = mountView();
+    await flushPromises();
     await fillRegistration(wrapper);
     await wrapper.get('input[type="checkbox"]').setValue(true);
     await wrapper.get(".register-button").trigger("click");

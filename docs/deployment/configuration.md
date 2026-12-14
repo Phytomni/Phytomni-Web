@@ -138,18 +138,21 @@ applicable EULA and use that directory with the test command above or
 does not configure production exports or replace the production font-source
 and license responsibilities described above.
 
-### `auth` — public self-registration gate (default ON)
+### `auth` — public self-registration gate (default OFF)
 
 ```yaml
 auth:
-  registration_enabled: true
+  registration_enabled: false
 ```
 
-When `auth.registration_enabled` is missing or `true`, public
-`POST /api/v1/auth/registrations` remains available. Set it to `false` to close
+Only the boolean `auth.registration_enabled: true` opens public
+`POST /api/v1/auth/registrations`. Check existing configuration on upgrade:
+an explicit `true` still opens registration. A quoted string, number, or null
+does not enable signup. Omit the key from all files or set it to `false` to close
 that public route: it returns HTTP 403 with the localized closed-registration
 message. `GET /api/v1/auth/capabilities` remains public and reports the
-`registration_enabled` boolean for client presentation.
+`registration_enabled` boolean for client presentation. The login link and
+signup form stay hidden until the server confirms registration is open.
 
 `POST /api/v1/users` still requires an administrator token and remains usable
 when public registration is closed. Changing this value requires a Go service
