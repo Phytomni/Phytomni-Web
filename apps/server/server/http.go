@@ -17,7 +17,10 @@ import (
 
 func NewHttp(options ...HttpOption) *Http {
 
-	viper.SetDefault("app.trusted_proxies", []string{"192.0.0.0/8", "172.16.0.0/12"})
+	// Trust only a same-host reverse proxy by default. Any wider range lets a
+	// peer inside it pick its own X-Forwarded-For address, which rate limits,
+	// the registration floor and the operation log all key on.
+	viper.SetDefault("app.trusted_proxies", []string{"127.0.0.1", "::1"})
 
 	gin.SetMode(gin.ReleaseMode)
 	g := gin.New()

@@ -105,7 +105,7 @@ func (ps *Service) resupplyQuestionStreamFromBot(
 	}
 	ps.hub().Begin(row.Id)
 	close(state.ready)
-	runCtx, cancel := context.WithTimeout(context.WithoutCancel(requestCtx), streamResupplyTimeout)
+	runCtx, cancel := context.WithTimeout(model.DetachContext(requestCtx), streamResupplyTimeout)
 	go func() {
 		defer cancel()
 		defer ps.clearStreamResupply(row.Id, state)

@@ -92,9 +92,13 @@
           >
             <template #default="scope">
               {{
-                scope.row.code === "guest"
-                  ? (scope.row.chat_limit ?? "-")
-                  : $t("user.unlimited")
+                scope.row.code !== "guest"
+                  ? $t("user.unlimited")
+                  : scope.row.chat_limit == null
+                    ? "-"
+                    : scope.row.chat_limit > 0
+                      ? $t("user.chatAllowed")
+                      : $t("user.chatBlocked")
               }}
             </template>
           </el-table-column>

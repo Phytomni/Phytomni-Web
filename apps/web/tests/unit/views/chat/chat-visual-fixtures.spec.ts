@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { flushPromises } from "@vue/test-utils";
-import { nextTick } from "vue";
+import { nextTick, type Component } from "vue";
 import {
   CHAT_VISUAL_FIXTURE_KEYS,
   CHAT_VISUAL_LOCALES,
@@ -1617,7 +1617,7 @@ const mountFixtureApp = (
         '<div data-testid="scientific-markdown" :data-ns="citationNamespace === undefined ? \'__absent__\' : String(citationNamespace)">{{ source }}</div>',
     },
     teleport: true,
-  } as Record<string, unknown>;
+  } as Record<string, boolean | Component>;
   if (options.renderA2ui) delete stubs.StreamMessage;
   if (options.renderRoutingControls) delete stubs.ChatAgentPicker;
 
@@ -1714,7 +1714,7 @@ describe("Chat visual fixture rendering (no network)", () => {
           .get('[data-testid="attachment-chip-detail-progress"]')
           .attributes("aria-valuenow")
       ).toMatch(/^\d+$/);
-      expect(strip.get(`[data-testid="${actionTestId}"]`).exists()).toBe(true);
+      expect(strip.find(`[data-testid="${actionTestId}"]`).exists()).toBe(true);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(xhrOpenSpy?.mock.calls ?? []).toHaveLength(0);
       wrapper.unmount();

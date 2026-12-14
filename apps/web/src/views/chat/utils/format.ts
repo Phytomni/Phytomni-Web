@@ -33,16 +33,70 @@ export function optionalStringValue(
   return typeof candidate === "string" ? candidate : undefined;
 }
 
-/** Preserve source-array positions, including rejected presentation slots. */
+const CITATION_SCALAR_FIELDS = [
+  "title",
+  "au",
+  "ti",
+  "so",
+  "vl",
+  "bp",
+  "ep",
+  "ar",
+  "py",
+  "di",
+  "dl",
+  "pm",
+] as const;
+
+function citationScalar(value: unknown): string | number | null | undefined {
+  if (value === null) return null;
+  if (
+    typeof value === "string" &&
+    [...value].length <= 512 &&
+    !value.includes("\u0000")
+  ) {
+    return value;
+  }
+  if (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    (!Number.isInteger(value) || Number.isSafeInteger(value))
+  ) {
+    return value;
+  }
+  return undefined;
+}
+
+function decodeCitationDocument(value: unknown): CitationDocument {
+  if (!isRecord(value)) return { citation: null };
+  const row: CitationDocument = { citation: null };
+  for (const key of CITATION_SCALAR_FIELDS) {
+    const field = citationScalar(value[key]);
+    if (field !== undefined) row[key] = field;
+  }
+  if (
+    typeof value.formatted_citation === "string" &&
+    [...value.formatted_citation].length <= 4096 &&
+    !value.formatted_citation.includes("\u0000")
+  ) {
+    row.formatted_citation = value.formatted_citation;
+  }
+  if (typeof value.doi_missing === "boolean") {
+    row.doi_missing = value.doi_missing;
+  }
+
+  // Presentation is server-derived. Metadata and formatted text are never
+  // reinterpreted as bibliography markup on the client.
+  row.citation = decodeCitationPresentation(value.citation);
+  return row;
+}
+
+/** Preserve source-array positions and expose only citation allowlist fields. */
 export function decodeCitationDocuments(
   value: unknown
 ): CitationDocument[] | undefined {
   if (!Array.isArray(value)) return undefined;
-  return Array.from(value, (item) =>
-    isRecord(item)
-      ? { ...item, citation: decodeCitationPresentation(item.citation) }
-      : { citation: null }
-  );
+  return Array.from(value, decodeCitationDocument);
 }
 
 // Convert data into Element Plus Table format

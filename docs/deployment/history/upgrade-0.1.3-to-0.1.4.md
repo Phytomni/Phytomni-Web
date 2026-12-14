@@ -71,9 +71,18 @@ bot:
 The default query limit is 131,072 Unicode code points and the hard maximum is
 1,048,576. Extended Research input does not add a new input flag or cohort:
 every user already authorized for Research receives the same negotiated
-contract. Preserve the deployed values of existing product flags; any unrelated
-flag change still requires its own reviewed acceptance row and operator
-authorization.
+contract.
+
+`0.1.4` removes these `0.1.3` Web switches: `bot.expert_enabled`,
+`bot.stream_enabled`, `bot.a2ui_actions_enabled`, `bot.interop_enabled`,
+`bot.research_enabled`, `bot.design_enabled`, and `bot.network_enabled`.
+Leftover keys are ignored. **Surfaces that were dark in `0.1.3` become
+available on upgrade**: Expert routing, AG-UI streaming, A2UI actions, interop
+discovery, and the Research, Design, and Network products. They are then gated
+only by Bot advertisements, role grants, ownership checks, and the frontend
+`live` registry. Confirm that the deployed Bot and role grants are ready for
+that before upgrading; there is no Web switch to keep them off.
+`bot.history_dual_read` remains a Web switch; preserve its deployed value.
 
 ## Deploy and smoke
 
@@ -111,8 +120,8 @@ If readiness, smoke, or data correctness fails:
 4. Rollback keeps `query` and `answer` widened as `MEDIUMTEXT`; never narrow
    columns that may contain already accepted rows. The larger safe proxy
    allowance may remain because application limits still bound requests.
-5. Preserve existing product-flag values, restart, and repeat `/readyz` plus
-   the core smoke checks. Do not delete uploads, Research runs, or user history.
+5. The restored `0.1.3` configuration brings back its product-flag values.
+   Restart and repeat `/readyz` plus the core smoke checks. Do not delete uploads, Research runs, or user history.
 6. Preserve sanitized logs and results without secrets, credentials, cookies,
    or real user/biological data.
 

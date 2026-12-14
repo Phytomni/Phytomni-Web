@@ -163,12 +163,24 @@ func (ph *Handler) Register(ctx *gin.Context) {
 		return
 	}
 
+	// chat_limit applies to guests only, like the edit path. Absent means the
+	// configured guest default; anything else must be a non-negative integer.
+	var chatLimit *int
+	if raw, ok := ctx.GetPostForm("chat_limit"); ok && code == "guest" {
+		value, convErr := strconv.Atoi(raw)
+		if convErr != nil || value < 0 {
+			ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "user_admin.chat_limit_invalid")})
+			return
+		}
+		chatLimit = &value
+	}
+
 	if exists := ph.service.CheckEmailExists(ctx, email); exists {
 		ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusInternalServerError, "message": i18n.T(ctx, "register.username_exists"), "token": ""})
 		return
 	}
 
-	_, err := ph.service.RegisterAddUser(ctx, email, password, code, id, phone, organization, position)
+	_, err := ph.service.RegisterAddUser(ctx, email, password, code, id, phone, organization, position, chatLimit)
 	if err != nil {
 		ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusInternalServerError, "message": i18n.TMaybe(ctx, err.Error()), "token": ""})
 		return

@@ -317,9 +317,12 @@ but not sufficient.
 
 ### 8.1 A2UI, Expert, streaming, interop, and remote products
 
-These surfaces are locally always enabled. Admission still requires the Bot
-contract, the caller's role grant, and ownership checks. There is no Web-side
-flag to flip. Dedicated product pages remain behind the frontend `live`
+In the `0.1.3` build this runbook deploys, these surfaces stay behind the
+flags listed in §1 and §6.2. `0.1.4` removes those flags and makes the surfaces
+always available; see the
+[0.1.3 → 0.1.4 addendum](history/upgrade-0.1.3-to-0.1.4.md#configuration-and-flags).
+From then on, admission requires the Bot contract, the caller's role grant, and
+ownership checks, and dedicated product pages remain behind the frontend `live`
 registry.
 
 ### 8.4 History dual-read (`bot.history_dual_read`)

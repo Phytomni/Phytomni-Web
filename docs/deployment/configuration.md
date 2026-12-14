@@ -175,6 +175,32 @@ Backs token revocation, rate limiting, and the OBS listing cache. **Every Redis
 feature fail-opens** — a Redis outage degrades those features but never blocks
 boot or auth. `/readyz` reports Redis status + the fail-open count.
 
+### `app.trusted_proxies` — client IP resolution (check before upgrading)
+
+```yaml
+app:
+  trusted_proxies: ["127.0.0.1", "::1"] # code default: nginx on the same host
+```
+
+The server reads the client IP from `X-Forwarded-For` only when the request
+comes from one of these addresses; otherwise it uses the peer address. Per-IP
+rate limits, the registration floor and the operation log's `client_ip` all
+use that value.
+
+- nginx on the same host (`proxy_pass http://127.0.0.1:8080`): keep the
+  default. nginx must append the peer with
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`.
+- nginx in a container or on another host: list the exact address it connects
+  from, such as the Docker bridge gateway `172.17.0.1`. Do not list a subnet:
+  any peer inside it can then set its own client IP.
+
+If the list does not include the real proxy, every request shows the proxy's
+address. The registration floor then counts all sign-ups together and blocks
+registration site-wide after `register.durable_floor.limit` per window.
+Earlier releases defaulted to `192.0.0.0/8` and `172.16.0.0/12`. After
+upgrading, check that recent `user_operation_logs.client_ip` values are real
+client addresses.
+
 ### `ratelimit` — anti-abuse (dark-launched OFF)
 
 ```yaml
@@ -217,16 +243,22 @@ Benign optimization. Cache boundary = security boundary (ownership checked
 before the cache; only raw keys cached, never signed URLs; only `SUCCEEDED` +
 non-empty results). Set `false` to bypass without affecting revocation/ratelimit.
 
-### `chatlimit` — invitation quota gate (dark-launched OFF)
+### `chatlimit` — invitation access gate (dark-launched OFF)
 
 ```yaml
 chatlimit:
   enforce: false # ON ⇒ self-registered users (chat_limit=0) blocked from /query
 ```
 
-`false` = everyone can chat. Flip `true` only when the invitation-quota model is
-active. Bypass for `admin`/`super_admin`/`vip_user`; fail-open on DB error.
-`guest_default_chat_limit` (default 5) sets the quota for new self-registrations.
+`false` = everyone can chat. Flip `true` only when the invitation model is
+active. With `true`, `admin`/`super_admin`/`vip_user` bypass the check and
+every other user needs `chat_limit > 0`; fail-open on DB error. `chat_limit` is
+an on/off value, not a message count: nothing decrements it.
+
+Public self-registration creates a `user` account with `chat_limit` 0, so it
+stays inactive until an administrator grants access.
+An administrator creating a guest can set its `chat_limit` in the form;
+`guest_default_chat_limit` (default 5) applies when that field is left empty.
 
 ### `bot` — Bot relay (critical)
 
@@ -340,7 +372,7 @@ list/detail/images from obsfs (`0.1.3`); empty falls back to the Bot relay.
 
 - `bcrypt_cost: 10` — allowed range `[10,31]`; the server refuses to boot outside
   it. Do not raise without measuring login p99 on production hardware.
-- `app.trusted_proxies`, `http.{gzip,maintenance,switch}`, `cron.switch`,
+- `http.{gzip,maintenance,switch}`, `cron.switch`,
   `log.outputs`, `debug` — operational tuning; defaults are safe.
 
 ### Orphan blocks — `email:` and `huawei:` (no consumer; safe to delete)

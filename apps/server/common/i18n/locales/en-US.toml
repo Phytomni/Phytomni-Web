@@ -100,6 +100,7 @@ change_password_failed = "failed to change password"
 
 [user_admin]
 not_admin_create = "you are not an administrator and cannot create users"
+chat_limit_invalid = "chat limit must be a non-negative whole number"
 
 [agent_task]
 invalid_reaction_type = "invalid reaction_type value"

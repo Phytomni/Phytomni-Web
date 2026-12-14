@@ -136,7 +136,7 @@ func BuildAgentArguments(slug string, input AgentArgumentInput) (map[string]inte
 			args["species_code"] = input.SpeciesCode
 		}
 	default:
-		if input.InteropMode != "" || len(input.InteropTargets) > 0 {
+		if interopMode != "off" || len(input.InteropTargets) > 0 {
 			return nil, fmt.Errorf("interop controls are not supported for %s", slug)
 		}
 	}

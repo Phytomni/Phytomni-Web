@@ -2,8 +2,11 @@ package log
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"phytomni-server/utils"
 
@@ -28,17 +31,15 @@ type Config struct {
 }
 
 var (
-	logger *zap.Logger
-
-	config Config
+	logger        *zap.Logger
+	loggerMu      sync.Mutex
+	loggerClosers []io.Closer
 
 	stdout = filepath.Base(os.Stdout.Name())
 
 	stderr = filepath.Base(os.Stderr.Name())
 
 	defaultMaxSize = 1 << 9
-
-	enableLevel zapcore.Level
 )
 
 func init() {
@@ -46,7 +47,10 @@ func init() {
 }
 
 func InitFromViper() error {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 
+	var config Config
 	if err := viper.UnmarshalKey("log", &config); err != nil {
 		return err
 	}
@@ -56,6 +60,7 @@ func InitFromViper() error {
 		maxSize = defaultMaxSize
 	}
 
+	var enableLevel zapcore.Level
 	switch config.Level {
 
 	case "debug":
@@ -79,6 +84,7 @@ func InitFromViper() error {
 	encoderConfig.EncodeTime = zapcore.TimeEncoderOfLayout("2006-01-02 15:04:05")
 
 	cores := make([]zapcore.Core, 0)
+	closers := make([]io.Closer, 0)
 	for _, outPath := range config.Outputs {
 		switch outPath {
 
@@ -103,37 +109,60 @@ func InitFromViper() error {
 
 			fileEncoder := zapcore.NewJSONEncoder(encoderConfig)
 			cores = append(cores, zapcore.NewCore(fileEncoder, zapcore.AddSync(lumberjackWriter), levelEnabler))
+			closers = append(closers, lumberjackWriter)
 		}
 	}
 
 	options := make([]zap.Option, 0)
 	options = append(options, zap.AddCaller())
 
+	previousLogger := logger
+	previousClosers := loggerClosers
 	logger = zap.New(zapcore.NewTee(cores...), options...)
-	return nil
+	loggerClosers = closers
+	if previousLogger != nil {
+		_ = previousLogger.Sync()
+	}
+	var closeErr error
+	for _, closer := range previousClosers {
+		closeErr = errors.Join(closeErr, closer.Close())
+	}
+	return closeErr
 }
 
 func Logger() *zap.Logger {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 	return logger
 }
 
 // ReplaceLoggerForTest swaps the process logger for a test observer.
 // The caller must restore via the returned function.
 func ReplaceLoggerForTest(next *zap.Logger) func() {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 	previous := logger
 	logger = next
-	return func() { logger = previous }
+	return func() {
+		loggerMu.Lock()
+		defer loggerMu.Unlock()
+		if logger == next {
+			logger = previous
+		}
+	}
 }
 
 func Flush() {
+	loggerMu.Lock()
+	defer loggerMu.Unlock()
 	_ = logger.Sync()
 }
 
 func Sugar() *zap.SugaredLogger {
-	return logger.Sugar()
+	return Logger().Sugar()
 }
 
 func SugarContext(ctx context.Context) *zap.SugaredLogger {
 	requestID, _ := utils.RequestID(ctx)
-	return logger.Sugar().With("request_id", requestID)
+	return Sugar().With("request_id", requestID)
 }

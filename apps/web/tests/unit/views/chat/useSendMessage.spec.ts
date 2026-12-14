@@ -1360,6 +1360,43 @@ describe("useSendMessage", () => {
     expect(state.pendingTurnFingerprint).toBeNull();
   });
 
+  it("restores a corrected local draft without persisting the rejected turn", async () => {
+    const id = "new_corrected";
+    currentChatId.value = id;
+    currentChat.value = { messages: [] };
+    const state = makeState({ messageInput: "rejected" });
+    states.set(id, state);
+    const { sendMessage } = makeComposable();
+    mockGetQueryAbortable.mockRejectedValueOnce({
+      response: { status: 422, data: { pre_dispatch: true } },
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(vi.fn());
+    try {
+      await sendMessage();
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(mockClearPendingChat).toHaveBeenCalledWith(id);
+    mockWritePendingChat.mockClear();
+    state.messageInput = "corrected";
+    mockGetQueryAbortable.mockResolvedValueOnce(
+      invalidInput<ApiEnvelope<DecodedQueryData>>({
+        data: { tool_name: "ChatAgent", answer: "accepted", id: "m1" },
+      })
+    );
+    await sendMessage();
+    expect(chatList.value[0].dialogue_id).toBe(id);
+    expect(
+      mockWritePendingChat.mock.calls.map((call) => call[1])
+    ).toMatchObject([
+      [{ role: "user", content: "corrected" }],
+      [
+        { role: "user", content: "corrected" },
+        { role: "assistant", content: "accepted" },
+      ],
+    ]);
+  });
+
   it("clears the pending local draft when stream reports pre-dispatch 4xx", async () => {
     currentChatId.value = "new_limit";
     states.set(

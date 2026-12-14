@@ -119,8 +119,7 @@ func readResponse(resp *http.Response) ([]byte, error) {
             "apps/server/config/app.yml.example",
             """
 bot:
-  stream_enabled: false
-  a2ui_actions_enabled: false
+  proxy_enabled: false
 """,
         )
         self.write(
@@ -328,19 +327,17 @@ bot:
         )
         self.assert_fails(root, "1 MiB LimitReader")
 
-    def test_stream_and_action_flags_must_default_off(self) -> None:
+    def test_removed_stream_and_action_switches_must_stay_removed(self) -> None:
         for key in ("stream_enabled", "a2ui_actions_enabled"):
             with self.subTest(key=key):
                 temporary, root = self.make_tree()
                 self.addCleanup(temporary.cleanup)
                 config = root / "apps/server/config/app.yml.example"
                 config.write_text(
-                    config.read_text(encoding="utf-8").replace(
-                        f"{key}: false", f"{key}: true"
-                    ),
+                    config.read_text(encoding="utf-8") + f"  {key}: false\n",
                     encoding="utf-8",
                 )
-                self.assert_fails(root, f"{key} default must be false")
+                self.assert_fails(root, f"{key} Web switch must be removed")
 
     def test_config_governance_rejects_stale_launch_promises(self) -> None:
         stale_markers = (
