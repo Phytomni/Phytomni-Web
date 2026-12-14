@@ -156,8 +156,14 @@ signup form stay hidden until the server confirms registration is open.
 
 `POST /api/v1/users` still requires an administrator token and remains usable
 when public registration is closed. Changing this value requires a Go service
-restart; no schema migration is involved. To roll back, set the key back to
-`true` and restart the Go service.
+restart; to close registration, set the key to `false` and restart the Go service.
+
+New self-registered users choose their own password and do not need to change
+it on first login. Signup returns to login and queues the chat tutorial in the
+same tab when session storage is available. Administrator-provisioned passwords
+still require rotation. Existing accounts and the database default are unchanged.
+No migration is required. Do not rerun the historical password-status backfill:
+it infers initial passwords from timestamps and would reset self-registered users.
 
 ### `redis` — user/product layer (critical; fail-open)
 

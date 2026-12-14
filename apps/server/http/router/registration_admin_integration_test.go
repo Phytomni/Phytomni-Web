@@ -92,6 +92,42 @@ func buildUserProvisioningApiEnv(t *testing.T) (*gin.Engine, *gorm.DB) {
 	return engine, gdb
 }
 
+func TestPublicRegistrationUsesSelfSelectedPasswordOnFirstLogin(t *testing.T) {
+	engine, gdb := buildUserProvisioningApiEnv(t)
+	viper.Set(utils.RegistrationEnabledKey, true)
+	t.Cleanup(func() { viper.Set(utils.RegistrationEnabledKey, nil) })
+	const form = "email=signup%40example.test&password=StrongPass1%21"
+	for _, path := range []string{"/api/v1/auth/registrations", "/api/v1/auth/sessions"} {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form))
+		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		waitForOperationLogCount(t, gdb, path, 1)
+		var result struct {
+			Code int             `json:"code"`
+			Data json.RawMessage `json:"data"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Code != 200 {
+			t.Fatalf("%s failed: HTTP=%d code=%d", path, response.Code, result.Code)
+		}
+		if path == "/api/v1/auth/sessions" {
+			var session struct {
+				LoginStatus string `json:"login_status"`
+			}
+			if err := json.Unmarshal(result.Data, &session); err != nil || session.LoginStatus != "1" {
+				t.Errorf("login_status=%q, want 1 (error=%v)", session.LoginStatus, err)
+			}
+		}
+	}
+	var created model.User
+	if err := gdb.Where("email = ?", "signup@example.test").First(&created).Error; err != nil {
+		t.Fatal(err)
+	}
+	if created.Code != "user" || created.FirstLoginStatus != "1" || created.PasswordChangeAt == nil {
+		t.Fatalf("self-registration role=%q first_login_status=%q", created.Code, created.FirstLoginStatus)
+	}
+}
+
 func TestAdminTokenCanCreateUserWhenPublicRegistrationIsClosed(t *testing.T) {
 	engine, gdb := buildUserProvisioningApiEnv(t)
 	viper.Set(utils.RegistrationEnabledKey, false)
@@ -120,6 +156,9 @@ func TestAdminTokenCanCreateUserWhenPublicRegistrationIsClosed(t *testing.T) {
 	}
 	if created.Password == "" || created.Password == "StrongPass1!" {
 		t.Fatal("admin-created password must be stored as a hash")
+	}
+	if created.FirstLoginStatus != "0" {
+		t.Fatal("administrator-provisioned passwords must still require rotation")
 	}
 }
 

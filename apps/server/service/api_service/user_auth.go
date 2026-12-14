@@ -243,6 +243,8 @@ func (ps *Service) UserRegister(ctx context.Context, email, password string) err
 		Code:             "user",
 		Description:      "Regular User",
 		PasswordChangeAt: &now,
+		// The user chose this password; only provisioned passwords need rotation.
+		FirstLoginStatus: "1",
 	}).Error
 	if err != nil {
 		if stdErrors.Is(err, gorm.ErrDuplicatedKey) {
