@@ -11,10 +11,12 @@ import {
 } from "vue";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { deferred } from "../helpers/mockFactories";
 import { createTestAppContext } from "../helpers/test-app-context";
 
 const mocks = vi.hoisted(() => ({
   getTaskList: vi.fn(),
+  cancelTask: vi.fn(),
   getChatdownloadURL: vi.fn(),
   error: vi.fn(),
   lifecycleOptions: undefined as
@@ -31,7 +33,10 @@ const mocks = vi.hoisted(() => ({
   disposeLifecycle: vi.fn(),
 }));
 
-vi.mock("@/api/task", () => ({ getTaskList: mocks.getTaskList }));
+vi.mock("@/api/task", () => ({
+  getTaskList: mocks.getTaskList,
+  cancelTask: mocks.cancelTask,
+}));
 vi.mock("@/api/chat", () => ({ getChatdownloadURL: mocks.getChatdownloadURL }));
 vi.mock("@/views/chat/composables/useAgentRunLifecycle", async () => {
   const { ref } = await vi.importActual<typeof import("vue")>("vue");
@@ -228,6 +233,7 @@ const mountView = () => {
 describe("Task Manager workspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.cancelTask.mockReset();
     mocks.lifecycleOptions = undefined;
     mocks.lifecycleSnapshots.value = {};
     mocks.getTaskList.mockResolvedValue(successResponse);
@@ -236,6 +242,66 @@ describe("Task Manager workspace", () => {
       data: "https://signed.example/results.zip",
     });
   });
+
+  it("blocks repeat cancellation only for the row awaiting a response", async () => {
+    const pending = deferred<void>();
+    mocks.cancelTask.mockReturnValue(pending.promise);
+    mocks.getTaskList.mockResolvedValueOnce({
+      code: 200,
+      data: { gene_list: [rows[2], { ...rows[2], id: 14 }], total: 2 },
+    });
+    const { wrapper } = mountView();
+    await flushPromises();
+    const [first, second] = wrapper.findAll("button.task-cancel-action");
+    await first.trigger("click");
+    await first.trigger("click");
+    await second.trigger("click");
+    expect(mocks.cancelTask.mock.calls).toEqual([[13], [14]]);
+    expect(mocks.getTaskList).toHaveBeenCalledOnce();
+
+    pending.resolve();
+    await flushPromises();
+    expect(mocks.error).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("refreshes after a cancellation conflict and trusts a completed row over stale polling", async () => {
+    mocks.getTaskList.mockResolvedValueOnce(successResponse).mockResolvedValue({
+      code: 200,
+      data: { gene_list: [{ ...rows[2], status: "SUCCEEDED" }], total: 1 },
+    });
+    mocks.lifecycleSnapshots.value = { "13": { phase: "RUNNING" } };
+    mocks.cancelTask.mockRejectedValueOnce({ response: { status: 409 } });
+    const { wrapper } = mountView();
+    await flushPromises();
+    await wrapper.get("button.task-cancel-action").trigger("click");
+    await flushPromises();
+
+    expect(mocks.error).toHaveBeenCalledOnce();
+    expect(mocks.getTaskList).toHaveBeenCalledTimes(2);
+    expect(wrapper.get(".task-status-badge").text()).toBe("Finished");
+    expect(wrapper.find(".task-cancel-action").exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it.each(["success", "conflict"])(
+    "ignores a late cancellation %s after leaving the task manager",
+    async (outcome) => {
+      const pending = deferred<void>();
+      mocks.cancelTask.mockReturnValueOnce(pending.promise);
+      const { wrapper } = mountView();
+      await flushPromises();
+      await wrapper.get("button.task-cancel-action").trigger("click");
+      expect(mocks.cancelTask).toHaveBeenCalledExactlyOnceWith(13);
+      wrapper.unmount();
+
+      if (outcome === "success") pending.resolve();
+      else pending.reject({ response: { status: 409 } });
+      await flushPromises();
+      expect(mocks.error).not.toHaveBeenCalled();
+      expect(mocks.getTaskList).toHaveBeenCalledOnce();
+    }
+  );
 
   it("watches only positive current-page background rows with three-way concurrency", async () => {
     mocks.getTaskList.mockResolvedValueOnce({

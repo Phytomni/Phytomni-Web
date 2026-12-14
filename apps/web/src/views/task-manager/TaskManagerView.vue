@@ -88,6 +88,7 @@
                   <el-button
                     v-if="isCancellable(row)"
                     class="task-cancel-action"
+                    :loading="cancelling.has(row.id)"
                     @click="handleCancel(row)"
                   >
                     {{ $t("taskManager.cancel") }}
@@ -150,6 +151,7 @@ const currentPage = ref(1);
 const pageSize = ref(10);
 const total = ref(0);
 const tableData = ref<AsyncTaskRecord[]>([]);
+const cancelling = ref(new Set<number>());
 const watchedRowIds = new Set<string>();
 const backgroundTools = new Set([
   "AnalystAgent",
@@ -302,7 +304,9 @@ const displayStatus = (status?: string) => {
 
 const effectiveStatus = (data: AsyncTaskRecord) =>
   displayStatus(
-    data.id && data.id > 0
+    data.id &&
+      data.id > 0 &&
+      !terminalStatuses.has(normalizeRawStatus(data.status))
       ? lifecycle.snapshots.value[String(data.id)]?.phase || data.status
       : data.status
   );
@@ -359,12 +363,17 @@ const isCancellable = (row: AsyncTaskRecord): boolean =>
   !terminalStatuses.has(effectiveStatus(row));
 
 const handleCancel = async (row: AsyncTaskRecord) => {
-  if (!isCancellable(row) || row.id === undefined) return;
+  const id = row.id;
+  if (id === undefined || !isCancellable(row) || cancelling.value.has(id))
+    return;
+  cancelling.value.add(id);
   try {
-    await cancelTask(row.id);
-    await fetchData();
+    await cancelTask(id);
   } catch {
-    ElMessage.error(t("taskManager.cancelFailed"));
+    if (!isDisposed) ElMessage.error(t("taskManager.cancelFailed"));
+  } finally {
+    if (!isDisposed) await fetchData();
+    cancelling.value.delete(id);
   }
 };
 
