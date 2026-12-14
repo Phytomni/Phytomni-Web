@@ -19,9 +19,17 @@
     fail("horizontal overflow");
   if (state === "change-password") {
     const footer = root.querySelector(".phy-auth-footer");
+    const bounds = footer?.getBoundingClientRect();
     if (
-      !footer ||
-      footer.getBoundingClientRect().bottom > window.innerHeight + 1 ||
+      !bounds ||
+      bounds.height <= 0 ||
+      bounds.width <= 0 ||
+      !footer.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      }) ||
+      bounds.top < -1 ||
+      bounds.bottom > window.innerHeight + 1 ||
       document.documentElement.scrollHeight > window.innerHeight + 1
     )
       fail("password footer exceeds its viewport");
