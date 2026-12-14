@@ -1,10 +1,9 @@
 # Configuration reference (`app.yml` + environment)
 
-**Evergreen — describes the config surface as of the current release (`0.1.4`).**
-This is the single source of truth for _what every key does_. The per-release
-[`upgrading.md`](upgrading.md) and the archived cutover manuals under
-[`history/`](history/) reference this file instead of re-documenting keys — when a
-release adds or changes a key, update it **here**.
+This reference describes **the current checkout**, including changes marked
+**Unreleased** in the [changelog](../../CHANGELOG.md#unreleased). For a deployed
+release, consult the configuration example and reference at its Git tag.
+Choose [upgrade instructions](README.md) by the version already running.
 
 The `0.1.4` Research input extension adds `bot.max_query_chars` and requires an
 operator-managed storage/proxy preflight. Preserve the existing dark-launch
@@ -68,8 +67,8 @@ document_export:
   font_dir: "/opt/phytomni/report-fonts"
 ```
 
-This server-side-only directory supplies the four genuine Times New Roman
-faces required by cited PDF exports:
+This server-side-only directory supplies the preferred Times New Roman faces
+for cited PDF exports:
 
 - `times.ttf` — regular
 - `timesbd.ttf` — bold
@@ -78,17 +77,14 @@ faces required by cited PDF exports:
 
 Operations is responsible for obtaining these files from an authorized source,
 retaining the applicable provenance and license records, and keeping the font
-binaries outside the repository. The service does not download fonts or
-silently substitute Times-Roman, DejaVu, the embedded CJK face, or another
-serif font. The existing embedded CJK face remains available only for script
-coverage when Times New Roman lacks a glyph.
+binaries outside the repository. The service does not download fonts.
 
-The directory is read and validated on the first cited PDF request, then its
-success or failure is cached until process restart. A missing, malformed,
-misidentified, duplicate-role, or non-embeddable face causes that cited PDF
-export to fail with a controlled error; it does not block service startup or
-ordinary Chat exports. Resource changes therefore require a service restart.
-The browser cannot supply or override the directory or font bytes.
+At runtime, the cited PDF exporter loads each valid face independently.
+Missing or invalid faces are skipped. Unavailable glyphs can use fallback
+fonts or a Unicode escape rather than failing the whole download. Restart
+the service after replacing font resources: the loaded set, including a
+partial set, is cached by directory. The browser cannot supply or override
+the directory or font bytes.
 
 For each face, the loader checks embedding rights on the bytes it read, writes
 those exact bytes to an owner-only (`0600`) temporary validation snapshot, and
@@ -102,13 +98,14 @@ DOCX output specifies Times New Roman by family name and does not embed these
 files. Any environment used for Word-compatible visual acceptance must install
 the same authorized family separately.
 
-For local Go tests that exercise genuine font loading, point the process-only
-test resource variable at an authorized directory:
+#### Report font tests
+
+From the repository root, export the test resource variable in the shell
+that will run the gate. Replace the example path with an authorized directory:
 
 ```bash
-PHYTOMNI_REPORT_FONT_DIR=/path/to/authorized/fonts \
-  GOCACHE=/tmp/phytomni-review-export-go \
-  go test ./common/document_format/mdoc -run 'TestFont' -count=1
+export PHYTOMNI_REPORT_FONT_DIR=/path/to/authorized/fonts
+(cd apps/server && go test ./common/document_format/mdoc -run '^TestFontLoaderGenuine(TimesNewRomanRoles|GlyphCoverage)$' -count=1)
 ```
 
 `PHYTOMNI_REPORT_FONT_DIR` is only a test input; it does not override the
@@ -137,11 +134,19 @@ applicable EULA and use that directory with the test command above or
 does not configure production exports or replace the production font-source
 and license responsibilities described above.
 
-### `auth` — public self-registration gate (default ON)
+### Public registration
+
+`0.1.4` already supports `auth.registration_enabled`. It assigns the fixed
+role `user` and uses the initial-password-change default for new accounts.
+
+**Unreleased:** The current checkout adds `auth.registration_default_role`
+and skips the initial password change for new self-registered accounts.
+The example and role policy below apply to this checkout, not to `0.1.4`.
 
 ```yaml
 auth:
   registration_enabled: true
+  registration_default_role: guest
 ```
 
 When `auth.registration_enabled` is missing or `true`, public
@@ -150,10 +155,50 @@ that public route: it returns HTTP 403 with the localized closed-registration
 message. `GET /api/v1/auth/capabilities` remains public and reports the
 `registration_enabled` boolean for client presentation.
 
-`POST /api/v1/users` still requires an administrator token and remains usable
-when public registration is closed. Changing this value requires a Go service
-restart; no schema migration is involved. To roll back, set the key back to
-`true` and restart the Go service.
+`auth.registration_default_role` accepts only these exact strings:
+
+| Value      | Stored description | Initial chat allowance                     |
+| ---------- | ------------------ | ------------------------------------------ |
+| `guest`    | `Guest`            | `guest_default_chat_limit`, including zero |
+| `user`     | `Regular User`     | Existing non-guest initialization (zero)   |
+| `vip_user` | `VIP User`         | Existing non-guest initialization (zero)   |
+
+An absent role defaults to `guest`. This intentionally changes the previous
+fixed `user` assignment: operators who want regular-user signup must explicitly
+set `user`; `vip_user` is also available. Explicit empty/whitespace strings,
+null, non-string values, aliases such as `vip`, case variants, padded values,
+administrator roles, and agent-specific roles are invalid. They reject otherwise
+valid public registrations with HTTP 503 and the existing localized
+service-unavailable message, before password hashing or account creation.
+Invalid role settings do not prevent startup or affect login. An explicit
+`registration_enabled: false` still wins and returns 403 even with an invalid
+role. The capability response continues to report only the switch, not the role.
+
+Guests receive the configured allowance without changing `guest_default_chat_limit`
+or `chatlimit.enforce` defaults. Other roles retain their existing quota and
+permission semantics. Clients cannot select their role or initial allowance.
+
+Both settings require a Go service restart and affect only future public
+registrations. Existing users, roles, quotas, sessions, and first-login behavior
+are unchanged; no schema migration or backfill is involved. `POST /api/v1/users`
+still requires an administrator token and is independent of both settings,
+including when public registration is closed or its role is invalid. To stop new
+signups, set `registration_enabled: false` and restart; to restore regular-user
+signup, set the role to `user` and restart while keeping registration enabled.
+Neither action changes accounts already created.
+
+New public accounts use the password chosen during registration and do not
+require an initial password change, regardless of the configured role. Signup
+still returns to login rather than signing in automatically. In the same browser
+tab, successful signup queues the existing chat tutorial for the next login;
+unavailable browser storage does not block registration or login.
+Administrator-provisioned accounts still require changing their initial password
+before accessing protected APIs. The database default and existing accounts'
+password-change states are not modified; no automatic historical backfill runs.
+Do not run the historical `migrate up` password-status backfill for this change:
+it infers initial passwords from timestamps and would incorrectly require newly
+self-registered users to change their passwords again. This change needs no
+database migration.
 
 ### `redis` — user/product layer (critical; fail-open)
 
@@ -206,9 +251,9 @@ client addresses.
 ```yaml
 ratelimit:
   enabled: false # master switch; default OFF (dark launch)
-  login: { limit: 60, window: 60s } # per-IP on /auth/sessions
-  register: { limit: 10, window: 1h } # per-IP on /auth/registrations
-  query: { limit: 30, window: 60s } # per-user on /query
+  login: { limit: 60, window: 60s } # per-IP on /api/v1/auth/sessions
+  register: { limit: 10, window: 1h } # per-IP on /api/v1/auth/registrations
+  query: { limit: 30, window: 60s } # per-user, including chat sends
 ```
 
 Leave `false` for zero behavior change. Redis down ⇒ always allow (auth never
@@ -243,22 +288,25 @@ Benign optimization. Cache boundary = security boundary (ownership checked
 before the cache; only raw keys cached, never signed URLs; only `SUCCEEDED` +
 non-empty results). Set `false` to bypass without affecting revocation/ratelimit.
 
-### `chatlimit` — invitation access gate (dark-launched OFF)
+### `chatlimit` — chat access gate (dark-launched OFF)
 
 ```yaml
 chatlimit:
-  enforce: false # ON ⇒ self-registered users (chat_limit=0) blocked from /query
+  enforce: false # applies the quota check below to chat requests
 ```
 
-`false` = everyone can chat. Flip `true` only when the invitation model is
-active. With `true`, `admin`/`super_admin`/`vip_user` bypass the check and
-every other user needs `chat_limit > 0`; fail-open on DB error. `chat_limit` is
-an on/off value, not a message count: nothing decrements it.
+`false` = everyone can chat. With `true`, `admin`/`super_admin`/`vip_user`
+bypass the check and every other user needs `chat_limit > 0`; fail-open on DB
+error. `chat_limit` is an on/off value, not a message count: nothing decrements
+it.
 
-Public self-registration creates a `user` account with `chat_limit` 0, so it
-stays inactive until an administrator grants access.
-An administrator creating a guest can set its `chat_limit` in the form;
-`guest_default_chat_limit` (default 5) applies when that field is left empty.
+**Unreleased:** `guest_default_chat_limit` (example value 5) sets the initial `chat_limit` for
+public registrations with the `guest` role. With the example value,
+self-registered guests can chat even when `enforce` is on. To keep them
+inactive until an administrator grants access, set
+`guest_default_chat_limit: 0`. An explicit zero stays zero. An administrator
+creating a guest can set its `chat_limit` in the form; the default applies
+only when that field is left empty.
 
 ### `bot` — Bot relay (critical)
 
@@ -280,9 +328,6 @@ bot:
   key_audit_redact: true
   history_dual_read: false # observation path; legacy/projection fallback remains primary
   upload_public_origin: "http://localhost:8000" # exact browser-reachable Bot origin; never derive from base_url
-  max_upload_file_bytes: 26214400 # 25 MiB per file (matches Bot /v1/files 413)
-  max_upload_file_count: 10
-  max_upload_total_bytes: 52428800 # 50 MiB per request
 ```
 
 `bot.max_query_chars` counts decoded Unicode code points in the current user
@@ -325,23 +370,18 @@ headers required by `obs-multipart-v2`; it must expose only documented
 requests. CORS is a Bot deployment setting, not a reason to place cloud
 credentials in Web configuration.
 
-When enabled after the coordinated acceptance, the browser uses `/api/v1/files`
-only for bounded JSON create/renew control calls and sends parts directly to
-Bot. Huawei AK/SK, account credentials, OBS upload IDs, object keys, and full
-file bodies remain outside both the browser and Web Go. The Bot contract owns
+When uploads are enabled, the browser uses `POST /api/v1/files` to create
+an upload and `POST /api/v1/files/{asset_id}/capability` to renew access.
+These are bounded JSON requests. The browser reads the selected file in
+parts and sends them directly to Bot. Web Go never relays file bodies.
+Huawei AK/SK, cloud account credentials, OBS upload IDs and object keys
+stay out of both the browser and Web Go. The Bot contract owns
 the 10 GiB inclusive file limit, part sizing, concurrency, persistence, cleanup,
 and Agent resolution; there is no separate small-file API.
 
-The `max_upload_file_bytes`, `max_upload_file_count`, and
-`max_upload_total_bytes` keys are legacy synchronous `/query` body limits while
-the old relay is still present in this checkout. They do not enable resumable
-biological uploads and must not be raised as a substitute for the breaking
-protocol cutover. Once the cutover is accepted, the legacy body relay and these
-keys are removed together.
-
-The current legacy relay key `ptm_<web>` must carry the `agents` and `relay:obs`
+The Web service key must carry the `agents` and `relay:obs`
 scopes; the Bot must run with `RELAY_ENABLED=true` or relay downloads 404. For
-the breaking upload cutover, the Web service principal additionally needs the
+resumable uploads, the Web service principal additionally needs the
 Bot-owned `files:delegate` scope for JSON create/renew calls; the browser's
 short-lived upload capability is a separate data-plane credential. See
 [`operations.md`](operations.md).

@@ -4,21 +4,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WEB_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
 REPO_ROOT="$(cd "${WEB_ROOT}/../.." && pwd)"
-EVIDENCE_DIR="${REPO_ROOT}/.codex/evidence/frontend-v2/unified-attachments"
-SESSION="phy-chat-unified-attachments"
-TRACKED_CAPTURE_FILES=(
-    "apps/web/src/views/chat/components/AttachmentChipStrip.vue"
-    "apps/web/tests/component/AttachmentChipStrip.spec.ts"
-    "apps/web/tests/unit/views/chat/chat-visual-fixtures.spec.ts"
-    "apps/web/tests/visual/chat/README.md"
-    "apps/web/tests/visual/chat/assert-upload-styles.js"
-    "apps/web/tests/visual/chat/capture-upload-matrix.sh"
-    "apps/web/tests/visual/chat/measure-geometry.js"
-)
-if ! git -C "${REPO_ROOT}" diff --exit-code -- "${TRACKED_CAPTURE_FILES[@]}" >/dev/null 2>&1 ||
-    ! git -C "${REPO_ROOT}" diff --cached --exit-code -- "${TRACKED_CAPTURE_FILES[@]}" >/dev/null 2>&1; then
-    printf '%s\n' \
-        'attachment capture requires clean tracked attachment sources; ignored evidence is allowed' >&2
+TRACKED_CAPTURE_FILES=("apps/web")
+untracked="$(git -C "${REPO_ROOT}" ls-files --others --exclude-standard -- "${TRACKED_CAPTURE_FILES[@]}")"
+if [[ -n "$untracked" ]] ||
+    ! git -C "${REPO_ROOT}" diff --exit-code -- "${TRACKED_CAPTURE_FILES[@]}" >/dev/null ||
+    ! git -C "${REPO_ROOT}" diff --cached --exit-code -- "${TRACKED_CAPTURE_FILES[@]}" >/dev/null; then
+    echo 'Attachment capture requires a clean apps/web tree, including non-ignored untracked files.' >&2
     exit 1
 fi
 BASE_URL="http://127.0.0.1:5174/tests/visual/chat/"
@@ -28,6 +19,8 @@ STYLE_SCRIPT_SHA256="$(sha256sum "${SCRIPT_DIR}/assert-upload-styles.js" | awk '
 CONTRACT_SHA256="$(sha256sum "${WEB_ROOT}/tests/unit/views/chat/chat-visual-fixtures.spec.ts" | awk '{print $1}')"
 
 # This capture only creates evidence; it does not claim a visual pass.
+EVIDENCE_DIR="$(bash "${SCRIPT_DIR}/../new-evidence-run.sh" unified-attachments)"
+SESSION="phy-${EVIDENCE_DIR##*/}"
 
 cleanup() {
     if ! agent-browser --session "${SESSION}" close >/dev/null 2>&1; then
@@ -35,10 +28,6 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
-
-mkdir -p "${EVIDENCE_DIR}"
-test -d "${EVIDENCE_DIR}"
-find "${EVIDENCE_DIR}" -mindepth 1 -maxdepth 1 -type f -delete
 
 viewports=(
     "320 568"

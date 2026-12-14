@@ -2,12 +2,16 @@
 
 ## Run
 
+From `apps/web/`, after `npm ci`:
+
 ```bash
-npm run test       # watch mode
-npm run test:run   # one-shot, for CI/gate
-npm run test:ui    # vitest --ui, view in browser
-npm run coverage   # run + threshold check + HTML report
+npm test           # interactive watch mode
+npm run test:run   # guarded one-shot run, no coverage threshold
+npm run coverage   # G12: guarded run, coverage thresholds and reports
 ```
+
+The optional `npm run test:ui` script needs `@vitest/ui`, which is not
+a project dependency. The gate does not use the UI or the raw scripts.
 
 ## Layout
 
@@ -20,24 +24,24 @@ tests/
 └── component/                # Vue component mount tests (@vue/test-utils)
 ```
 
-## Coverage policy
+## Test discovery and coverage
 
-The current `vitest.config.mts` `coverage.include` lists 3 fully-tested files: `src/utils/auth-redirect.ts` / `src/utils/auth.ts` / `src/components/LangSwitch.vue`. Thresholds: lines/functions/statements 80%, branches 75%.
+[Vitest configuration](../vitest.config.mts) controls two separate lists:
 
-`src/api/chat.ts` has a spec file and runs (covering `getReactionType`), but is **not in coverage.include** — the file contains ~35 thin axios wrappers, and full coverage would force writing 30+ repetitive assertion templates. Once the reaction/collect test family grows (after TW-D10 / TW-D8 land), promote chat.ts into include.
+- `test.include` collects `*.spec.ts` and `*.test.ts` under `tests/unit/`
+  and `tests/component/`. Tests under `src/` are not collected.
+- `coverage.include` selects source files for the aggregate thresholds:
+  80% for lines, functions and statements, 75% for branches. These are
+  neither per-file minimums nor a measurement of the entire application.
 
-**Ramp plan:**
-
-- When adding new tests: if the new tests fully cover a new source file, expand `coverage.include` (list the newly covered files in the PR description)
-- Trigger condition for promoting chat.ts into include: reaction / collect / chat lifecycle test family reaches ≥ 5 cases
-- After 5-8 batches, try switching to `src/utils/**` full glob, keep thresholds at 80%
-- After 10+ batches, expand to `src/api/**` + `src/components/**`
-- Final goal: `src/**/*.{ts,vue}` all at 80%
+For example, [chat API tests](unit/api/chat.spec.ts) exercise routing,
+cancellation, reactions and retries even though `src/api/chat.ts` is not
+in the coverage list.
 
 ## Adding a test
 
-1. Decide the test type: pure func / DOM / Vue component / API mock
-2. Place it under `tests/unit/<category>/` or `tests/component/`
-3. File name `<source-basename>.spec.ts` (mirroring the src/ path)
-4. If the new test covers a new source file, expand `vitest.config.mts` `coverage.include`
-5. Run `npm run coverage` locally to confirm it passes and thresholds are met
+1. Put unit/API tests in `tests/unit/<category>/` and mounted component
+   tests in `tests/component/`. Use the naming patterns above.
+2. Run `npm run test:run` and confirm the new spec is collected.
+3. Run `npm run coverage`. If changing the measured source set, review the
+   coverage report and explain the change in the PR.

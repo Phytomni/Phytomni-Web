@@ -223,6 +223,7 @@ const fillRegistration = async (
 describe("Registration auth surface", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear();
     context = createTestAppContext({ locale: "en-US" });
     mocks.route.query = {};
     mocks.formValidateReject = false;
@@ -431,6 +432,7 @@ describe("Registration auth surface", () => {
       ["password", "Secure1!"],
     ]);
     expect(mocks.replace).toHaveBeenCalledWith("/login");
+    expect(sessionStorage.getItem("tutorial_pending")).toBe("1");
     expect(wrapper.get(".register-button").attributes("aria-busy")).toBe(
       "false"
     );
@@ -450,6 +452,27 @@ describe("Registration auth surface", () => {
     );
   });
 
+  it("still returns to login when tutorial storage is unavailable", async () => {
+    const wrapper = mountView();
+    await fillRegistration(wrapper);
+    await wrapper.get('input[type="checkbox"]').setValue(true);
+    const setItem = vi
+      .spyOn(sessionStorage, "setItem")
+      .mockImplementation(() => {
+        throw new Error("storage unavailable");
+      });
+    try {
+      await wrapper.get(".register-button").trigger("click");
+      await flushPromises();
+
+      expect(setItem).toHaveBeenCalledWith("tutorial_pending", "1");
+      expect(mocks.replace).toHaveBeenCalledWith("/login");
+      expect(mocks.error).not.toHaveBeenCalled();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
   it("resets loading and surfaces backend failures without logging", async () => {
     mocks.register.mockResolvedValueOnce({
       code: 400,
@@ -462,6 +485,7 @@ describe("Registration auth surface", () => {
     await flushPromises();
 
     expect(mocks.error).toHaveBeenCalledWith("Registration failed");
+    expect(sessionStorage.getItem("tutorial_pending")).toBeNull();
     expect(wrapper.get(".register-button").attributes("aria-busy")).toBe(
       "false"
     );
@@ -476,10 +500,54 @@ describe("Registration auth surface", () => {
     await flushPromises();
 
     expect(mocks.error).toHaveBeenCalledWith("Network unavailable");
+    expect(sessionStorage.getItem("tutorial_pending")).toBeNull();
     expect(wrapper.get(".register-button").attributes("aria-busy")).toBe(
       "false"
     );
   });
+
+  it.each([403, 503])(
+    "keeps registration retryable after HTTP %s with stale availability",
+    async (status) => {
+      const message =
+        status === 403
+          ? "Registration is currently unavailable"
+          : "Service temporarily unavailable, please try again later";
+      mocks.getAuthCapabilities.mockResolvedValueOnce({
+        code: 200,
+        data: { registration_enabled: true },
+      });
+      mocks.register.mockRejectedValueOnce({
+        response: { status, data: { message } },
+      });
+      const wrapper = mountView();
+      await flushPromises();
+
+      expect(mocks.getAuthCapabilities).toHaveBeenCalledTimes(1);
+      expect(wrapper.find(".register-form").exists()).toBe(true);
+      await fillRegistration(wrapper);
+      await wrapper.get('input[type="checkbox"]').setValue(true);
+      await wrapper.get(".register-button").trigger("click");
+      await flushPromises();
+
+      expect(mocks.register).toHaveBeenCalledTimes(1);
+      expect(mocks.error).toHaveBeenCalledWith(message);
+      expect(mocks.success).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem("tutorial_pending")).toBeNull();
+      expect(mocks.replace).not.toHaveBeenCalled();
+      expect(mocks.push).not.toHaveBeenCalled();
+      expect(wrapper.get(".register-button").attributes("aria-busy")).toBe(
+        "false"
+      );
+      expect(
+        wrapper.get(".register-button").attributes("disabled")
+      ).toBeUndefined();
+      expect([...mocks.register.mock.calls[0][0].entries()]).toEqual([
+        ["email", "researcher@example.test"],
+        ["password", "Secure1!"],
+      ]);
+    }
+  );
 
   it("does not log registration requests, responses, errors, or payloads", () => {
     expect(SOURCE.match(/<PhyAuthBrand/g)).toHaveLength(1);

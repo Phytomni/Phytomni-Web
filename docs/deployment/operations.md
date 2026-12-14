@@ -1,22 +1,14 @@
 # Bot & operations runbook
 
-**Evergreen — the recurring Web ↔ Phytomni-Bot operational procedures** that stay
-valid across releases: Bot key mint/rotation, the dark-launch activation gates
-(Expert, streaming, A2UI, remote product surfaces, interop, and history
-dual-read), degraded-mode behavior, and rollback. All examples are
-scrubbed — never paste real keys, tokens, or DSNs into this file or into commits.
+Use sections 1–5, 9, 11 and 12 for ongoing operations. The original Python-to-Go
+cutover, ETL trigger and cleanup in sections 6–8 and 10 are **historical only**;
+see the [cutover record](history/python-to-go-cutover.md). Never paste real
+keys, tokens or DSNs into these instructions or commits.
 
-> **What's evergreen vs one-time here.** §1–§5 (service token, key mint, 90-day
-> rotation, topology, real-user isolation), §9 (degraded mode), and §11
-> (dark-launch activation gates) are **ongoing** — you will run them repeatedly.
-> §6–§8 and §10 (the original `/query` cutover, ETL trigger, post-cutover Huawei
-> cleanup) describe the **one-time Python→Go cutover that is already done**; they
-> are kept as reference alongside [`history/python-to-go-cutover.md`](history/python-to-go-cutover.md).
-
-Architecture reference: the internal Web↔Bot target-architecture document (maintained separately, not in this repo).
-The gateway is dormant until `bot.proxy_enabled=true`.
-
-> **⚠️ API path reorganization (RESTful `/api/v1`):** async result write-back has moved to `PATCH /api/v1/async-tasks/analyst-log`; the Bot currently still calls the old `POST /query/analyst/update_log`, which stays served as an alias on the Go side and will be removed by ops once the Bot is backported to the new path. Where the text below references old `/query/...` paths, the new contract takes [`API_DOC.md`](../../apps/server/API_DOC.md)'s `/api/v1` as authoritative.
+The Bot gateway requires `bot.proxy_enabled=true`. Follow the
+[Go API reference](../../apps/server/API_DOC.md) for current routes.
+The gateway accepts `PATCH /api/v1/async-tasks/analyst-log` and the
+server-to-server alias `POST /query/analyst/update_log` for async write-back.
 
 ## 1. Bot service token (ops-only)
 
@@ -63,10 +55,11 @@ Logs must redact the key to its prefix only (`bot.key_audit_redact=true`).
 
 ## 4. Topology constraint
 
-Bot is internal-only; Web Go is the sole internet-facing service. chat-ai
-never reaches Bot directly. `/query` and `/query/analyst/update_log` are
-served by Web Go at the root path (not under `/v1`) with the standard JWT
-auth chain.
+The browser sends chat to Go at `POST /api/v1/conversations/:id/messages`.
+Keep the Bot service URL private. Only the resumable upload data plane needs
+a browser-reachable Bot origin (see §11.7). Go handles upload creation and
+capability renewal under `/api/v1/files`. The authenticated write-back alias
+`POST /query/analyst/update_log` is for server-to-server traffic only.
 
 ## 5. Real-user isolation (must stay covered)
 
@@ -163,9 +156,11 @@ Two windows, matching the staged §6:
 - Startup: with `proxy_enabled=true`, Web Go fails fast if Bot `/v1/agents`
   is unreachable or missing a required slug. With `proxy_enabled=false`,
   Web Go boots without contacting Bot.
-- Runtime: `/query` returns a 5xx with an operator-actionable log when Bot
-  is down; `/v1/answer/check` degrades to MySQL legacy fields rather than
-  failing. Web Go itself never crashes on Bot trouble.
+- Runtime: check `POST /api/v1/conversations/:id/messages` for send errors.
+  For streaming requests inspect the terminal event as well as the HTTP
+  status. Check persisted history separately with
+  `GET /api/v1/conversations/:id/messages`. A successful read does not
+  establish that a new Bot request can complete.
 
 ## 10. Post-deploy: remove dead Huawei config (operator)
 
@@ -177,19 +172,14 @@ Two windows, matching the staged §6:
   `UPDATE question_agent_logs SET status='FAILED' WHERE status='RUNNING' AND (bot_run_id IS NULL OR bot_run_id='') AND created_at < '<cutover-date>';`
   Run only after confirming such rows exist and are genuinely stale.
 
-## 11. `0.1.3` / `0.1.4` dark-launched features — Bot-coordination activation gates
+## 11. Web and Bot deployment checks
 
-The `0.1.4` compatibility follow-up preserves the `0.1.3` dark-launch contract
-for the capabilities listed below. The extended Research input rollout is a
-separate, no-new-flag deployment contract with storage and proxy preconditions
-in §12. The `0.1.3` release ships several Web↔Bot capabilities **dark** on the Web side
-(default-OFF flags, byte-identical to the blocking behavior until flipped). Each
-flip requires a matching Bot-side capability, security review where applicable,
-and owner/CI/staging/live evidence **first**, or the feature breaks on
-activation. Keep these coordination points here so Bot owners and ops flip in
-lockstep. Local G15–G17 checks are readiness evidence only; every row in the
-activation matrix remains **External Pending** until an authorized packet is
-reviewed.
+The [0.1.3 runbook](upgrading.md) describes its default-off switches.
+The [0.1.4 addendum](history/upgrade-0.1.3-to-0.1.4.md#configuration-and-flags)
+lists the switches removed in that upgrade. Do not rely on obsolete keys to
+hold features back. Verify Bot capabilities and grants before deployment.
+History observation retains its separate switch. Extended Research input
+requires the storage and proxy checks in section 12.
 
 ### 11.1 Expert routing, streaming, A2UI, interop, and remote products
 
@@ -224,9 +214,9 @@ reviewed.
   client and five-state UI follow the Bot catalog: per-agent attachment
   channels come from the Bot descriptor, and `upload.enabled` is true only
   when Bot advertises `obs-multipart-v2` v2 and `upload_public_origin` is a
-  valid browser-reachable origin. The current checkout still contains legacy
-  multipart relay code; the source-boundary checker therefore remains a
-  deliberate pre-cutover diagnostic and must not be treated as a pass.
+  valid browser-reachable origin. Run `python3 scripts/check_resumable_upload_boundary.py`
+  from the repository root to check that Web does not relay file bodies.
+  This source check does not establish live upload acceptance.
 - **Bot preconditions:** the Bot owner must return a clean SHA and receipt for
   `obs-multipart-v2` v2, durable upload state, Huawei OBS ownership, bounded
   part streaming, cleanup, owner-scoped AssetResolver/Agent wiring, capability
@@ -255,12 +245,14 @@ reviewed.
 
 ### 11.8 Shared evidence and deployment boundary
 
-The 0.1.3 projection migration is a deployment prerequisite, not an activation
-gate. Run `go run main.go migrate add-bot-projection` before new binary traffic
-as documented in [`upgrading.md`](upgrading.md). The local
-`validate_web_local.sh` G13–G17 result cannot substitute for Bot-owner,
-operations, staging, or live acceptance. Keep all flags false on the initial
-deploy unless a separately authorized acceptance packet says otherwise.
+The [0.1.2 to 0.1.3 upgrade](upgrading.md#42-mandatory-additive-projection-migration)
+requires the projection migration. On a later upgrade, verify the schema
+against the target release's preflight. Do not rerun migrations as a routine
+activation step.
+
+Run `make full` at the repository root for local evidence. Passing G13–G17
+does not replace Bot-owner review, operations sign-off or staging/live
+acceptance. Treat unreviewed external evidence as **External Pending**.
 
 ### 11.9 Canonical agent names and local verification
 
@@ -281,8 +273,9 @@ current registry is:
 | `design`      | `DigitalDesignAgent`    |
 | `network`     | `GeneNetworkAgent`      |
 
-The one-time clean-break migrations are idempotent and must run before the Go
-binary and frontend are switched together:
+For an approved one-time conversion from legacy tool names, operators run
+the following from `apps/server/` before switching the binary and frontend
+together. Do not include them in routine verification.
 
 ```bash
 go run main.go migrate rename-tool-names

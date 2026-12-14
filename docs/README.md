@@ -5,18 +5,18 @@ live with their code (see [Where docs live](#where-docs-live) below).
 
 ## What is this repo?
 
-A polyglot monorepo with **two independently-runnable subprojects** — there is no
-top-level build:
+The two subprojects have separate build commands. The root Makefile runs
+repository-wide checks, including both builds.
 
 | Path           | Stack                                            | Port                   | Role                                                |
 | -------------- | ------------------------------------------------ | ---------------------- | --------------------------------------------------- |
 | `apps/web/`    | Vue 3 + Vite + TypeScript + Element Plus + Pinia | Vite dev (`VITE_PORT`) | Frontend SPA                                        |
 | `apps/server/` | Go 1.23 + Gin + GORM (MySQL) + Viper             | 8080                   | Business/data API (`/api/v1/*`) + chat relay to Bot |
 
-The frontend talks to a single backend — the Go service on 8080 — which fronts
-both the business API and a chat-orchestration relay to the sibling **Phytomni-Bot**
-service. The Go service is the sole MySQL writer (`phytomni` database). See the
-root [`README.md`](../README.md) for build/run instructions.
+Go serves the business API, relays chat to **Phytomni-Bot**, and is the sole
+MySQL writer (`phytomni` database). Uploads use Go for session control and a
+browser-reachable Bot origin for data transfer. See the [root README](../README.md)
+for build and run instructions.
 
 ## Documentation map
 
@@ -24,7 +24,7 @@ root [`README.md`](../README.md) for build/run instructions.
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | **Deploy / upgrade production**                     | [`deployment/README.md`](deployment/README.md) — routes by version                             |
 | **Upgrade a `0.1.2` prod to `0.1.3`**               | [`deployment/upgrading.md`](deployment/upgrading.md)                                           |
-| **Upgrade a `0.1.3` prod to `0.1.4`** (current)     | [`deployment/history/upgrade-0.1.3-to-0.1.4.md`](deployment/history/upgrade-0.1.3-to-0.1.4.md) |
+| **Upgrade a `0.1.3` prod to `0.1.4`**               | [`deployment/history/upgrade-0.1.3-to-0.1.4.md`](deployment/history/upgrade-0.1.3-to-0.1.4.md) |
 | See the full release history                        | [`../CHANGELOG.md`](../CHANGELOG.md)                                                           |
 | Understand repository quality gates                 | [`../README.md`](../README.md) and [`../CONTRIBUTING.md`](../CONTRIBUTING.md)                  |
 | Look up a Go API endpoint                           | [`../apps/server/API_DOC.md`](../apps/server/API_DOC.md)                                       |
@@ -41,8 +41,7 @@ This repo places docs by **scope**, not by author:
   frontend + backend + DB + nginx together), forward-looking design/ADRs
   ([`design/`](design/)), and this index.
 - **`apps/server/`** — Go-API-specific: [`API_DOC.md`](../apps/server/API_DOC.md).
-  The Go service has no README; the repo-root `CLAUDE.md` / `AGENTS.md` is its
-  primary contributor doc.
+  See [CONTRIBUTING.md](../CONTRIBUTING.md) for development and testing conventions.
 - **`apps/web/`** — frontend-specific: [`README.md`](../apps/web/README.md),
   [`docs/parallel-chat-state.md`](../apps/web/docs/parallel-chat-state.md),
   [`docs/pages.md`](../apps/web/docs/pages.md),

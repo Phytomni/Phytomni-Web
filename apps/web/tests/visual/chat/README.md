@@ -10,15 +10,14 @@ Harness URL shape:
 /tests/visual/chat/?state=<key>&locale=<locale>&theme=<theme>
 ```
 
-Accepted dimensions:
+[fixture-registry.ts](fixture-registry.ts) defines the accepted dimensions:
 
-- `state`: `empty` | `empty-cases` | `populated` | `attachment` | `sending` | `picker-open` |
-  `picker-search` | `picker-selected` | `sidebar-expanded` | `sidebar-compact` |
-  `sidebar-mobile-closed` | `sidebar-mobile-open` | `agent-preview` |
-  `sidebar-compact-explore-open` | `history-title-only` | `history-loading` |
-  `history-empty` | `history-error`
-- `locale`: `en-US` | `zh-CN`
-- `theme`: `light` | `dark`
+- `state`: `CHAT_VISUAL_FIXTURE_KEYS` covers home, sidebar, history, routing,
+  attachments, streaming, reports, logs and progress. The separate
+  `AGENT_LIFECYCLE_VISUAL_FIXTURE_KEYS` covers task and delivery states.
+- `locale` and `theme`: see `CHAT_VISUAL_LOCALES` and `CHAT_VISUAL_THEMES`.
+  This harness exercises light and dark explicitly; system-following needs
+  separate browser verification.
 
 Unknown state/locale/theme render a fixture error and make evidence invalid —
 there is no silent default.
@@ -28,6 +27,21 @@ Authenticated evidence label: `fixture_source=authenticated-route`
 
 Never label harness captures end-to-end. jsdom/Vitest never substitutes for the
 browser geometry check below.
+
+## Evidence directories
+
+Run the matrix scripts from `apps/web/` after starting Terminal A below.
+Each script calls [new-evidence-run.sh](../new-evidence-run.sh) to create a
+private `.codex/evidence/frontend-v2/<matrix>/run-XXXXXXXX/` and prints its
+absolute path to stderr. Counts, paired files and review records apply to
+**that run only**. Failed runs remain incomplete. Never merge their files with
+another run, clear a previous directory or overwrite a human review.
+
+The helper rejects symlinked path components and the obsolete
+`PHYTOMNI_VISUAL_EVIDENCE_DIR` override. Fix the path or unset the variable;
+do not redirect captures to another directory. Keep evidence out of Git.
+Use the [shared QA rules](../../../../../docs/frontend-design-system.md#visual-qa-runbook)
+for the baseline matrix and result labels.
 
 ## Geometry protocol (two-eval)
 
@@ -55,7 +69,15 @@ that same stdout. Always:
 including `kind`, `scrollTop`, `scrollHeight`, `clientHeight`, `clientWidth`,
 `scrollWidth`, `atTop`, and `atBottom`. Rect records include measured edges.
 `lastMessage.present=false` is permitted only when `state="empty"`. `chatMode`
-reports the fixture mode (`instant` or `expert`).
+comes from `data-chat-mode` on the single root. Missing, empty and unknown
+values fail the measurement; do not infer a mode. `evidence.fixtureSource` is
+`authenticated-route` for `chat-root` and `tests/visual/chat` for
+`chat-visual-root`. The label identifies the rendered surface, not proof of
+authentication. Verify path and identity redaction separately.
+
+New conversations default to Expert. Use `expert-auto-empty` to exercise its
+quick-select row and `instant-empty` to check that the row is absent. Generic
+`empty` is an Instant fixture, not the live default.
 
 ### Safe script return shapes
 
@@ -115,7 +137,7 @@ substitute a `3840x2160` CSS viewport. `empty` proves the top composition and
 visible Composer. `empty-cases` runs the same page at the bottom of the
 empty-state scroll owner and proves the eighth case is reachable. A screenshot
 is invalid unless its geometry JSON passes before capture. The capture script
-cleans the current evidence directory before each run and fails unless both
+checks only the new run and fails unless both
 exact file counts and every PNG/geometry pair are present.
 
 Evidence filename matrix:
@@ -129,22 +151,12 @@ Closed and open mobile are different exact states — never infer one from the o
 (`sidebar-mobile-closed` / `sidebar-mobile-open`).
 
 The complete matrix can be captured in one deterministic run. Outputs are
-ignored under `.codex/evidence/frontend-v2/responsive-continuity/` and retain
+ignored under `.codex/evidence/frontend-v2/responsive-continuity/run-XXXXXXXX/` and retain
 the evidence label `fixture_source=tests/visual/chat`:
 
 ```bash
 ./tests/visual/chat/capture-home-matrix.sh
 ```
-
-## Focused interaction refinement matrix
-
-The focused capture script in tests/visual/chat remains an additional interaction
-refinement set; it is separate from the 232-file responsive-continuity matrix.
-
-The focused set is 390x844, 1440x900, and 2560x1440 × light/dark × Start New
-selected, Explore Agents selected, Instant selected, autonomous Expert, and
-selected-Agent Expert = 30 PNGs. Every PNG requires matching passing
-geometry/refinement JSON first.
 
 Inspect all 232 responsive-continuity PNGs individually and record
 one filename/result row in the ignored `visual-review-ledger.md`. Check locale,
@@ -153,6 +165,14 @@ reachability, Agent order/labels, available workflow media and intentional text-
 compact disclosure containment, and each history title-only/loading/empty/error
 state. Use `Needs Verification` for unsupported browser modalities; never claim
 authenticated or production acceptance from synthetic captures.
+
+## Focused interaction refinement matrix
+
+`./tests/visual/chat/capture-refinement-matrix.sh` writes a separate run under
+`chat-home-visual-refinement/refinement/`. It captures 390x844, 1440x900 and
+2560x1440 × light/dark × Start New selected, Explore Agents selected,
+Instant selected, autonomous Expert and selected-Agent Expert (30 PNGs).
+Each image requires passing geometry/refinement JSON and individual review.
 
 ## Unified attachment visual matrix
 
@@ -178,10 +198,12 @@ Start the fixed-port Vite server from Terminal A, then run from `apps/web/`:
 ./tests/visual/chat/capture-upload-matrix.sh
 ```
 
-The capture exits before opening a browser if any tracked attachment-audit
-source is dirty or staged; ignored `.codex/evidence` output does not block it.
-The script writes only to the ignored
-`.codex/evidence/frontend-v2/unified-attachments/` directory. Before every
+Before capture the script checks all of `apps/web/` for staged, unstaged and
+non-ignored untracked files, including the Composer, fixture registry and
+capture tools. It does not verify ignored inputs, other directories, changes
+during capture or which code Vite already loaded. Run Vite from the same
+clean checkout and restart it after source changes. The output is under
+`.codex/evidence/frontend-v2/unified-attachments/run-XXXXXXXX/`. Before every
 `screenshot`, `measure-geometry.js` writes an independent geometry record and
 `assert-geometry.js` gates it. `assert-upload-styles.js` then checks page
 overflow, the non-wrapping chip strip, visible editor, detail/editor
@@ -195,23 +217,17 @@ does not claim visual approval. Inspect each PNG individually before adding a
 human review row. The synthetic matrix is not evidence of a live Bot upload or
 10 GiB behavior.
 
-Each geometry record also carries `fixtureSource=tests/visual/chat`, the current
-Git `sourceSha`, the geometry/style script SHA-256 values, and the
-`unified-attachments-v1` `contractSha256`. This provenance makes a geometry
-record auditable against the source that produced it and prevents an upload-style
-JSON copy from masquerading as geometry evidence.
+Each geometry record's `evidence` object includes `fixtureSource`, the Git
+`sourceSha`, the geometry/style script hashes and the hash of the test contract
+for `unified-attachments-v1`. Compare these with the checkout under review;
+an upload-style result alone does not establish geometry.
 
 ## Agent lifecycle acceptance matrix
 
-The lifecycle harness registers 15 finite, sanitized states separately from the
-long-lived base fixture list: `agent-preparing`, `agent-running-partial`,
-`agent-succeeded-artifacts`, `agent-succeeded-empty`, `agent-failed`,
-`agent-delivery-pending`, `agent-delivery-ready`,
-`agent-delivery-retryable`, `agent-delivery-nonretryable`,
-`review-confirm-fallback`, `analyst-log-pending`, `analyst-log-available`,
-`deep-genome-preparing`, `deep-genome-running-partial`, and
-`deep-genome-succeeded`. They render the production `ChatMessageContent`,
-`ChatActivity`, `ChatAnalystLog`, `ResultArchiveDelivery`, and `ConfirmWidget`
+The lifecycle states listed in `AGENT_LIFECYCLE_VISUAL_FIXTURE_KEYS` exercise
+preparation, partial and final results, failure, delivery, confirmation and log
+handling. They render the production `ChatMessageContent`, `ChatActivity`,
+`ChatAnalystLog`, `ResultArchiveDelivery` and `ConfirmWidget`
 paths without a network or real task data.
 
 Start the fixed-port Vite server, then run from `apps/web/`:
@@ -223,7 +239,7 @@ Start the fixed-port Vite server, then run from `apps/web/`:
 The script captures all 15 states at `390x844` and `1440x900` in light and dark
 themes: exactly 60 PNGs, 60 geometry records, and 60 lifecycle-style
 records under the ignored
-`.codex/evidence/frontend-v2/agent-lifecycle/` directory. Geometry and semantic
+`.codex/evidence/frontend-v2/agent-lifecycle/run-XXXXXXXX/` directory. Geometry and semantic
 style assertions must pass before each screenshot. The style contract checks
 horizontal containment, unclipped controls, visible status or log semantics,
 terminal-only empty copy, and a 24 CSS pixel minimum control target without
@@ -231,22 +247,27 @@ locking exact colors. For the artifact fixture, the capture script also waits
 for at least one successfully decoded artifact image; other states may contain
 no images.
 
-After a successful 60/60/60 capture, the script deterministically regenerates
-the ignored `visual-review-ledger.md` with one schema-complete row per PNG.
-Its geometry result is `PASS` because the script asserted it, while every
-`manual_review` starts as `Pending`; rerunning the matrix deliberately resets
-those human findings. Inspect every final PNG individually before offering any
-human review packet, then update each row to PASS, FAIL, or Needs Verification
-with a concise note. Any FAIL requires a fixture or production-style fix and a
-complete recapture; file counts and automated assertions alone are not visual
-acceptance.
+A complete run creates its own `visual-review-ledger.md` with one row per PNG.
+Geometry starts at `PASS` because the script asserted it; `manual_review`
+starts at `Pending`. Inspect every PNG individually before sharing a review
+packet. Record each result and a concise note. Fix failures and recapture in
+a new run; never reset an existing ledger.
+
+## Wait-progress matrix
+
+`./tests/visual/chat/capture-wait-cot-matrix.sh` captures eight progress states
+at nine viewports in both locales and themes (288 PNGs). It checks readiness
+and the progress indicator, not geometry. Its ledger starts with
+`n/a-wait-cot` for geometry and `Pending` for manual review. New runs live in
+`.codex/evidence/frontend-v2/wait-progress-cot/harness/run-XXXXXXXX/`.
+Leave older captures outside this tree in place.
 
 ## Accessibility modality evidence
 
 Keyboard, zoom, reduced-motion, and forced-colors checks belong in the
 ignored `modality-review-ledger.md` beside the responsive-continuity captures.
-Use synthetic fixture URLs only; an authenticated row requires the redaction
-protocol above before every snapshot or evaluation. Every row includes the
+Use synthetic fixture URLs here. For a separate authenticated row, follow the
+redaction protocol below before every snapshot or evaluation. Each row includes the
 fixture, CSS viewport, modality, locale/theme, result (`PASS`, `FAIL`, or
 `Needs Verification`), and an evidence path or exact unsupported boundary.
 
@@ -270,30 +291,28 @@ the capture shows no new layout dependency; otherwise record the boundary as
 
 ```bash
 cd apps/web
-npm run dev -- --host 127.0.0.1 --port 5174 --strictPort
+BROWSER=none ./node_modules/.bin/vite --mode dev --host 127.0.0.1 --port 5174 --strictPort
 ```
 
-## Terminal B — harness capture (mkdir hard stop)
+## Terminal B — harness capture
 
-Terminal B creates the ignored evidence directories first; inability to create or
-verify them is a hard stop. It then captures one deterministic fixture.
+Each example starts at the repository root in a fresh shell. Failure to create
+the run directory stops capture. Keep the authenticated session open between examples.
 
 ```bash
 cd apps/web
 set -e
 set -o pipefail
-mkdir -p ../../.codex/evidence/frontend-v2/3A.8 ../../.codex/evidence/frontend-v2/3A.10
-test -d ../../.codex/evidence/frontend-v2/3A.8
-test -d ../../.codex/evidence/frontend-v2/3A.10
+run_dir="$(bash tests/visual/new-evidence-run.sh chat-fixture)"
 agent-browser --session phy-v2-fixture set viewport 1440 900
 agent-browser --session phy-v2-fixture set media light
 agent-browser --session phy-v2-fixture open 'http://127.0.0.1:5174/tests/visual/chat/?state=empty&locale=en-US&theme=light'
 agent-browser --session phy-v2-fixture wait --fn "document.querySelector('[data-testid=chat-visual-root]')?.dataset.fixtureReady === 'true'"
 agent-browser --session phy-v2-fixture snapshot -i -c
-agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3A.8/chat__empty__1440x900__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3A.8/chat__empty__1440x900__en-US__light.geometry.json
+agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__empty__1440x900__en-US__light.geometry.json"
+test -s "$run_dir/chat__empty__1440x900__en-US__light.geometry.json"
 agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/assert-geometry.js
-agent-browser --session phy-v2-fixture screenshot ../../.codex/evidence/frontend-v2/3A.8/chat__empty__1440x900__en-US__light.png
+agent-browser --session phy-v2-fixture screenshot "$run_dir/chat__empty__1440x900__en-US__light.png"
 agent-browser --session phy-v2-fixture close
 ```
 
@@ -303,22 +322,21 @@ agent-browser --session phy-v2-fixture close
 cd apps/web
 set -e
 set -o pipefail
-mkdir -p ../../.codex/evidence/frontend-v2/3A.8
-test -d ../../.codex/evidence/frontend-v2/3A.8
+run_dir="$(bash tests/visual/new-evidence-run.sh chat-fixture)"
 agent-browser --session phy-v2-fixture set viewport 390 844
 agent-browser --session phy-v2-fixture set media light
 agent-browser --session phy-v2-fixture open 'http://127.0.0.1:5174/tests/visual/chat/?state=sidebar-mobile-closed&locale=en-US&theme=light'
 agent-browser --session phy-v2-fixture wait --fn "document.querySelector('[data-testid=chat-visual-root]')?.dataset.fixtureReady === 'true'"
-agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3A.8/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3A.8/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json
+agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json"
+test -s "$run_dir/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json"
 agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/assert-geometry.js
-agent-browser --session phy-v2-fixture screenshot ../../.codex/evidence/frontend-v2/3A.8/chat__sidebar-mobile-closed__390x844__en-US__light.png
+agent-browser --session phy-v2-fixture screenshot "$run_dir/chat__sidebar-mobile-closed__390x844__en-US__light.png"
 agent-browser --session phy-v2-fixture open 'http://127.0.0.1:5174/tests/visual/chat/?state=sidebar-mobile-open&locale=en-US&theme=light'
 agent-browser --session phy-v2-fixture wait --fn "document.querySelector('[data-testid=chat-visual-root]')?.dataset.fixtureReady === 'true'"
-agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3A.8/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3A.8/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json
+agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json"
+test -s "$run_dir/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json"
 agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/assert-geometry.js
-agent-browser --session phy-v2-fixture screenshot ../../.codex/evidence/frontend-v2/3A.8/chat__sidebar-mobile-open__390x844__en-US__light.png
+agent-browser --session phy-v2-fixture screenshot "$run_dir/chat__sidebar-mobile-open__390x844__en-US__light.png"
 agent-browser --session phy-v2-fixture close
 ```
 
@@ -339,8 +357,7 @@ permitted.
 cd apps/web
 set -e
 set -o pipefail
-mkdir -p ../../.codex/evidence/frontend-v2/3A.10
-test -d ../../.codex/evidence/frontend-v2/3A.10
+run_dir="$(bash tests/visual/new-evidence-run.sh chat-authenticated)"
 agent-browser --session phy-v2-auth set viewport 1440 900
 agent-browser --session phy-v2-auth open 'http://127.0.0.1:5174/chat'
 agent-browser --session phy-v2-auth wait '[data-testid=chat-root]'
@@ -349,12 +366,12 @@ agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-chat
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
 agent-browser --session phy-v2-auth snapshot -i -c
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
-agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3A.10/chat__empty__1440x900__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3A.10/chat__empty__1440x900__en-US__light.geometry.json
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__empty__1440x900__en-US__light.geometry.json"
+test -s "$run_dir/chat__empty__1440x900__en-US__light.geometry.json"
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-geometry.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
-agent-browser --session phy-v2-auth screenshot ../../.codex/evidence/frontend-v2/3A.10/chat__empty__1440x900__en-US__light.png
+agent-browser --session phy-v2-auth screenshot "$run_dir/chat__empty__1440x900__en-US__light.png"
 agent-browser --session phy-v2-auth reload
 agent-browser --session phy-v2-auth wait '[data-testid=chat-root]'
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
@@ -366,20 +383,19 @@ agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-iden
 cd apps/web
 set -e
 set -o pipefail
-mkdir -p ../../.codex/evidence/frontend-v2/3A.10
-test -d ../../.codex/evidence/frontend-v2/3A.10
+run_dir="$(bash tests/visual/new-evidence-run.sh chat-authenticated)"
 agent-browser --session phy-v2-auth set viewport 390 844
 agent-browser --session phy-v2-auth reload
 agent-browser --session phy-v2-auth wait '[data-testid=chat-root]'
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-chat-path.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
-agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3A.10/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3A.10/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json"
+test -s "$run_dir/chat__sidebar-mobile-closed__390x844__en-US__light.geometry.json"
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-geometry.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
-agent-browser --session phy-v2-auth screenshot ../../.codex/evidence/frontend-v2/3A.10/chat__sidebar-mobile-closed__390x844__en-US__light.png
+agent-browser --session phy-v2-auth screenshot "$run_dir/chat__sidebar-mobile-closed__390x844__en-US__light.png"
 agent-browser --session phy-v2-auth reload
 agent-browser --session phy-v2-auth wait '[data-testid=chat-root]'
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
@@ -388,12 +404,12 @@ agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-iden
 agent-browser --session phy-v2-auth click '[data-testid=chat-sidebar-trigger]'
 agent-browser --session phy-v2-auth wait --fn "(() => { const root = document.querySelector('[data-testid=chat-root]'); const action = document.querySelector('[data-testid=chat-primary-action]'); if (!root || !action || root.dataset.sidebarDrawerState !== 'open') return false; const rect = action.getBoundingClientRect(); const style = getComputedStyle(action); const animations = root.getAnimations ? root.getAnimations({ subtree: true }) : []; return rect.left >= 0 && rect.right <= innerWidth && rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) === 1 && animations.every((item) => item.playState === 'finished'); })()"
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
-agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3A.10/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3A.10/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json"
+test -s "$run_dir/chat__sidebar-mobile-open__390x844__en-US__light.geometry.json"
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-geometry.js
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
-agent-browser --session phy-v2-auth screenshot ../../.codex/evidence/frontend-v2/3A.10/chat__sidebar-mobile-open__390x844__en-US__light.png
+agent-browser --session phy-v2-auth screenshot "$run_dir/chat__sidebar-mobile-open__390x844__en-US__light.png"
 agent-browser --session phy-v2-auth reload
 agent-browser --session phy-v2-auth wait '[data-testid=chat-root]'
 agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
@@ -416,7 +432,7 @@ sequence at every row below. jsdom/Vitest responsive contracts deliberately make
 **no** browser geometry claim — only this live two-eval sequence proves overflow,
 primary-action visibility, viewport escape, and last-message clearance.
 
-Required viewport pairs (plus the four canonical viewports above):
+Required boundary pairs and the four baseline viewports:
 
 | Viewport   | Route / fixture                       | Expectation                                                 |
 | ---------- | ------------------------------------- | ----------------------------------------------------------- |
@@ -445,15 +461,14 @@ Every PASS row must prove:
 cd apps/web
 set -e
 set -o pipefail
-mkdir -p ../../.codex/evidence/frontend-v2/3C.8
-test -d ../../.codex/evidence/frontend-v2/3C.8
+run_dir="$(bash tests/visual/new-evidence-run.sh chat-boundary)"
 # Example boundary row (harness). Authenticated rows use phy-v2-auth + redact.
 agent-browser --session phy-v2-fixture set viewport 899 900
 agent-browser --session phy-v2-fixture set media light
 agent-browser --session phy-v2-fixture open 'http://127.0.0.1:5174/tests/visual/chat/?state=sidebar-mobile-closed&locale=en-US&theme=light'
 agent-browser --session phy-v2-fixture wait --fn "document.querySelector('[data-testid=chat-visual-root]')?.dataset.fixtureReady === 'true'"
-agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee ../../.codex/evidence/frontend-v2/3C.8/chat__sidebar-mobile-closed__899x900__en-US__light.geometry.json
-test -s ../../.codex/evidence/frontend-v2/3C.8/chat__sidebar-mobile-closed__899x900__en-US__light.geometry.json
+agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/measure-geometry.js | tee "$run_dir/chat__sidebar-mobile-closed__899x900__en-US__light.geometry.json"
+test -s "$run_dir/chat__sidebar-mobile-closed__899x900__en-US__light.geometry.json"
 agent-browser --session phy-v2-fixture eval --stdin < tests/visual/chat/assert-geometry.js
 ```
 
@@ -493,8 +508,8 @@ When Vite/Go/Bot are unavailable, mark live geometry and authenticated rows
 
 ## Dedicated typecheck
 
-Root `npm run type-check` excludes `tests/**`. Always also run:
+From `apps/web/`, `npm run type-check` checks the application, not the Chat fixtures. Also run the fixture type-check from `apps/web/`:
 
 ```bash
-npx vue-tsc --noEmit -p tests/visual/chat/tsconfig.json
+./node_modules/.bin/vue-tsc --noEmit -p tests/visual/chat/tsconfig.json
 ```

@@ -22,9 +22,8 @@ grant permission to change Phytomni-Bot or production operations code.
 > assume an intermediate schema or deployment state; verify the running SHA and
 > required projection columns before selecting a procedure.
 
-The `0.1.4` frontend rebuild prerequisite is Node 26.x/npm 11.x with a clean
-`npm ci` in `apps/web`; publish the resulting complete `dist/` atomically so
-the new HTML and hashed assets cannot be mixed with an older release.
+For `0.1.4` build and packaging requirements, follow
+[Deploy and smoke](history/upgrade-0.1.3-to-0.1.4.md#deploy-and-smoke).
 
 ## 0. Conventions and contents
 
@@ -134,13 +133,15 @@ Before the new binary receives traffic, confirm these Web columns exist:
 - `bot_projection_json`
 - `bot_report_revision`
 
-Also confirm the index `idx_question_agent_logs_bot_report_revision` exists. If
-any item is absent, apply the corresponding idempotent additive command below
-and repeat the inspection.
+Also check `idx_question_agent_logs_bot_report_revision`. If `bot_run_id`
+or `image_paths` is missing, stop and review the [earlier cutover](history/python-to-go-cutover.md).
+Use the separate procedures below for projection fields and `mode`, then
+repeat this inspection.
 
 ### 4.2 Mandatory additive projection migration
 
-From the repository root of the deployed release, run:
+Operators run this from the root of the reviewed `0.1.3` target checkout,
+not from the older running version:
 
 ```bash
 cd apps/server
@@ -165,38 +166,21 @@ serving traffic. It is additive: do not drop, rename, or rewrite legacy answer,
 status, task, server, artifact, or identity columns. The compatibility reference
 contains the same [projection schema and precedence rules](../reference/bot-web-compatibility.md#old-and-new-column-mapping).
 
-Or the idempotent CLI (safe to re-run; no-op if the column already exists):
-
-```bash
-cd apps/server && go run main.go migrate add-mode
-```
-
-> **Do not skip this when deploying a binary that writes `mode`.** Without the
-> column, every chat send returns 500 (`Unknown column 'mode'`), the same class
-> of failure as a missing `image_paths` column.
-
-Existing rows get `'instant'`. Until Expert is fully activated (§7.1), the SPA
-disables the Expert pill and the gateway returns **503** for any `mode=expert`
-request — no Bot call.
-
 ### 4.3 Mode-column preflight
 
-The production comparison base contains an idempotent `add-mode` migration
-command, while the release branch adds `add-bot-projection` in the same CLI
-subcommand area. During the branch merge, resolve any `migrate.go` conflict by
-retaining **both** subcommands, then verify the merged binary exposes them. The
-target `main` line includes an idempotent `add-mode` migration command for
-the 0.1.2 Expert selector. If the inspection in §4.1 shows that `mode` is
-missing, run the command exposed by the merged target binary:
+`add-mode` is independent of `add-bot-projection`. A missing `mode` column
+causes chat writes to fail. Only if the inspection in section 4.1 shows it
+is missing, run the following from the same target checkout:
 
 ```bash
 cd apps/server
 go run main.go migrate add-mode
 ```
 
-If the merged binary does not expose `add-mode`, stop and use the operator's
-approved equivalent additive DDL; do not invent a destructive migration. Repeat
-§4.1 after the command and keep `bot.expert_enabled=false`.
+Existing rows default to `instant`. If the target does not expose `add-mode`,
+stop and use the operator's approved equivalent additive DDL. Verify the
+schema again and keep `bot.expert_enabled=false` for the initial `0.1.3`
+deployment. See [activation requirements](#81-a2ui-expert-streaming-interop-and-remote-products).
 
 ### 4.4 Research input storage and proxy precondition
 
@@ -276,11 +260,10 @@ owner/CI/staging/live result required by the activation matrix.
 
 ### 6.3 Local release evidence
 
-The Web repository gate is run before merge, not on the production host:
+Run the reviewed release's gate at the repository root before merge, not
+on the production host. Follow the prerequisites for that checkout.
 
 ```bash
-GOCACHE=/tmp/phytomni-web-doc-gocache \
-GOTMPDIR=/tmp/phytomni-web-doc-gotmp \
 ./scripts/validate_web_local.sh
 ```
 

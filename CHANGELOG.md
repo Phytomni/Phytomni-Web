@@ -13,6 +13,15 @@ Newest first.
 
 ## [Unreleased]
 
+### Public registration
+
+- Public signup still follows `auth.registration_enabled`. New accounts now
+  default to `guest` instead of `user`. Set `auth.registration_default_role`
+  to `user` to retain the previous role, or select `vip_user` explicitly.
+- Users who choose their own password at signup no longer need to change it
+  on first login. Administrator-created accounts still do. Existing accounts
+  are unchanged; no migration or backfill is required.
+
 ### 🐛 Admin-created guests keep the chat limit set in the form
 
 - Creating a guest now stores the chat limit entered by the administrator,
