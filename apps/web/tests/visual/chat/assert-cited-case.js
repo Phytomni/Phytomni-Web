@@ -33,6 +33,13 @@
     transcript.scrollWidth > transcript.clientWidth + 1
   )
     throw new Error("invalid case transcript scroll area");
+  for (const el of transcript.querySelectorAll("*")) {
+    if (
+      el.scrollHeight > el.clientHeight + 1 &&
+      ["auto", "scroll"].includes(getComputedStyle(el).overflowY)
+    )
+      throw new Error("unexpected nested scroll");
+  }
   for (let el = transcript.parentElement; el; el = el.parentElement) {
     if (
       el.scrollHeight > el.clientHeight + 1 &&

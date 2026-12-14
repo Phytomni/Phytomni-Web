@@ -17,8 +17,10 @@ and console output. Keep the review ledger in the same run directory.
 Follow the [shared QA rules](../../../../../docs/frontend-design-system.md#visual-qa-runbook)
 for result labels and the baseline matrix.
 
-Review and Brief Gene reserve a row for the fixture label. Only the demo
-shell scrolls; verify the final reference and Footer remain reachable. These
+Change Password, Review and Brief Gene reserve a row for the fixture label.
+Check the entire password Footer fits at both capture sizes. For the long
+reports, only the demo shell scrolls; verify the final reference and Footer
+remain reachable. These
 standalone views do not represent the authenticated
 [Cases routes](../chat/README.md#authenticated-cited-cases).
 

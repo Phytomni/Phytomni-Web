@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-function check(path = "/cases/review-agent", extraScroll = 0) {
+function check(path = "/cases/review-agent", extraScroll = 0, nested = false) {
   const page = document.implementation.createHTMLDocument();
   page.body.innerHTML = `
     <div data-testid="chat-root" data-chat-state="populated">
@@ -22,6 +22,15 @@ function check(path = "/cases/review-agent", extraScroll = 0) {
   const transcript = page.querySelector('[data-testid="chat-transcript"]');
   const ask = page.querySelector("button");
   if (!stack || !transcript || !ask) throw new Error("Missing test layout");
+  if (nested) {
+    const answer = transcript.querySelector<HTMLElement>(".cited-answer");
+    if (!answer) throw new Error("Missing answer");
+    answer.style.overflowY = "auto";
+    Object.defineProperties(answer, {
+      clientHeight: { value: 500 },
+      scrollHeight: { value: 700 },
+    });
+  }
   Object.defineProperties(stack, {
     clientHeight: { value: 800 },
     scrollHeight: { value: 800 + extraScroll },
@@ -54,5 +63,8 @@ describe("authenticated cited case checks", () => {
   });
   it("rejects a second scrolling container", () => {
     expect(() => check(undefined, 34)).toThrow(/outer scroll/);
+  });
+  it("rejects an independently scrolling answer inside the transcript", () => {
+    expect(() => check(undefined, 0, true)).toThrow(/nested scroll/);
   });
 });

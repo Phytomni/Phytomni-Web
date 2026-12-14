@@ -18,6 +18,13 @@
   if (!root || document.documentElement.scrollWidth > window.innerWidth)
     fail("horizontal overflow");
   if (state === "change-password") {
+    const footer = root.querySelector(".phy-auth-footer");
+    if (
+      !footer ||
+      footer.getBoundingClientRect().bottom > window.innerHeight + 1 ||
+      document.documentElement.scrollHeight > window.innerHeight + 1
+    )
+      fail("password footer exceeds its viewport");
     const controls = [
       ...document.querySelectorAll(".change-password-form input"),
     ];
