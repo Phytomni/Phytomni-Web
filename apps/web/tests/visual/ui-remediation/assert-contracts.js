@@ -50,6 +50,20 @@
       document.querySelectorAll(".cited-answer").length < 1
     )
       fail("agent demo");
+    const shell = root.querySelector('[data-scroll-root="agent-demo"]');
+    if (
+      !shell ||
+      shell.getBoundingClientRect().bottom > window.innerHeight + 1 ||
+      document.documentElement.scrollHeight > window.innerHeight + 1 ||
+      root.scrollHeight > root.clientHeight + 1
+    )
+      fail("agent demo exceeds its viewport");
+    if (
+      !["auto", "scroll"].includes(getComputedStyle(shell).overflowY) ||
+      shell.clientHeight <= 0 ||
+      shell.scrollHeight <= shell.clientHeight
+    )
+      fail("agent demo cannot scroll");
     if (
       state === "brief-gene" &&
       !document
