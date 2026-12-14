@@ -1,11 +1,9 @@
 # Phytomni-Web Style Guide
 
-This guide defines the repository style for code, tests, and documentation that
-**contributors and CI share**. It is a curated, public subset of the repo-root
-`CLAUDE.md`: the security invariants (v-html sanitization, Redis-backed auth,
-audit-log redaction), the per-subproject architecture detail, and the
-AI-agent-specific workflow rules stay in `CLAUDE.md` and are the authoritative
-source. When the two ever disagree, `CLAUDE.md` wins.
+This guide defines the shared style for code, tests and documentation.
+Use [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and
+[SECURITY.md](SECURITY.md) for security guidance. Local agent instructions
+supplement these tracked guides; contributors do not need them to run checks.
 
 ## Languages and formatting
 
@@ -25,8 +23,12 @@ documented exceptions:
 - `apps/web/src/locales/langs/zh-CN.ts` and
   `apps/server/common/i18n/locales/zh-CN.toml` **values** (the localized UI copy).
 - Chinese legal bodies in `apps/web/src/legal/*.zh-CN.md`.
-- The ICP filing identifier, the `中文` language label, agent display names
-  in `constants/agents.ts` and documented fixtures.
+- The ICP filing identifier, the `中文` language label and agent display names
+  in `constants/agents.ts`.
+- Existing demo and bibliographic content, the historical attachment marker
+  in [message parsing](apps/web/src/views/chat/utils/message-parse.ts),
+  [localized UI assertions](apps/web/tests/component/ForgotPassword.spec.ts)
+  and the [UTF-8 decoding fixture](scripts/tests/test_scan_secrets.py).
 
 Route Vue display copy through i18n. [G13](scripts/check_i18n.py) checks
 selected CJK and message patterns in frontend Vue/TypeScript and Go
@@ -94,4 +96,5 @@ Prefer the smallest viable change; do not perform unrelated refactors or
 reformat adjacent code. Every changed line should trace to the task. Only remove
 dead code your change orphans. Judge the risk level before starting: auth,
 user-data, DB-schema, audit, and production-config changes are high-risk and
-warrant a plan and tests before editing — the full risk ladder is in `CLAUDE.md`.
+require a plan, explicit approval and a test strategy before editing.
+See [security-sensitive changes](CONTRIBUTING.md#security-sensitive-changes).
