@@ -88,6 +88,15 @@ describe("cancelTask — wire contract", () => {
       method: "post",
       suppressErrorToast: true,
     });
+    for (const receipt of [
+      { code: 409, data },
+      { code: 200, data: { ...data, id: 41 } },
+      { code: 200, data: { ...data, phase: "SUCCEEDED" } },
+      { code: 200, data: { ...data, phase: "RUNNING", terminal: false } },
+    ]) {
+      mockRequest.mockResolvedValueOnce(receipt);
+      await expect(cancelTask("42")).rejects.toThrow();
+    }
   });
 
   it.each(["", "0", "-1", "bot-run"])(

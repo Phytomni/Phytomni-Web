@@ -757,7 +757,7 @@ import BotReportState from "@/components/research/BotReportState.vue";
 import ResultArchiveDelivery from "@/components/research/ResultArchiveDelivery.vue";
 import CitedAnswer from "@/components/CitedAnswer.vue";
 import { Download, Menu } from "@element-plus/icons-vue";
-import { getAnswerCheck, getHistoryQuestionList } from "@/api/chat";
+import { getHistoryQuestionList } from "@/api/chat";
 import { userStore } from "@/stores";
 import LangSwitch from "@/components/LangSwitch.vue";
 import ThemeSwitch from "@/components/ThemeSwitch.vue";
@@ -819,7 +819,7 @@ import {
 } from "./demos/networkStaticDownload";
 import { ElMessage } from "element-plus";
 import { abortRequest } from "@/utils/request";
-import { cancelTask, normalizePositiveTaskRowId } from "@/api/task";
+import { cancelTask } from "@/api/task";
 import {
   applyCancelledTaskDraft,
   resolveCancellableTaskRowId,
@@ -2147,61 +2147,7 @@ const abortCurrentRequest = async () => {
   await abortDialogueRequest(dialogueId, chatState);
 };
 
-const UUID_DIALOGUE_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-function canonicalDialogueIdForCancel(
-  dialogueId: string,
-  chatState: ChatUIState
-): string | null {
-  const candidates = [chatState.renderedChat?.dialogue_id, dialogueId];
-  for (const value of candidates) {
-    if (typeof value === "string" && UUID_DIALOGUE_PATTERN.test(value.trim())) {
-      return value.trim();
-    }
-  }
-  return null;
-}
-
-async function resolveRowIdAfterStop(
-  dialogueId: string,
-  chatState: ChatUIState
-): Promise<string | null> {
-  const immediate = resolveCancellableTaskRowId(chatState);
-  if (immediate) return immediate;
-  let serverDialogue = canonicalDialogueIdForCancel(dialogueId, chatState);
-  if (!serverDialogue) {
-    try {
-      const list = await getHistoryQuestionList();
-      const newest = list.data?.[0]?.dialogue_id;
-      if (typeof newest === "string" && UUID_DIALOGUE_PATTERN.test(newest)) {
-        serverDialogue = newest;
-      }
-    } catch {
-      return null;
-    }
-  }
-  if (!serverDialogue) return null;
-  for (let attempt = 0; attempt < 8; attempt += 1) {
-    await new Promise((resolve) => window.setTimeout(resolve, 250));
-    const local = resolveCancellableTaskRowId(chatState);
-    if (local) return local;
-    try {
-      const history = await getAnswerCheck({ dialogue_id: serverDialogue });
-      const records = history.data ?? [];
-      for (let index = records.length - 1; index >= 0; index -= 1) {
-        try {
-          return normalizePositiveTaskRowId(records[index]?.id ?? "");
-        } catch {
-          continue;
-        }
-      }
-    } catch {
-      // The row may still be committing; keep polling.
-    }
-  }
-  return resolveCancellableTaskRowId(chatState);
-}
+const pendingStops = new WeakMap<ChatUIState, string>();
 
 const abortDialogueRequest = async (
   dialogueId: string,
@@ -2210,54 +2156,59 @@ const abortDialogueRequest = async (
   const requestId = chatState.activeRequestId;
   const rowId = resolveCancellableTaskRowId(chatState);
   if (chatState.generationStopped) return;
-  if (!requestId && !rowId) return;
-
-  // Claim the stop before aborting so a double click cannot race two abort
-  // attempts or append duplicate local stopped rows.
-  chatState.generationStopped = true;
+  const stopKey = requestId || rowId;
+  if (!stopKey || pendingStops.get(chatState) === stopKey) return;
+  pendingStops.set(chatState, stopKey);
 
   try {
-    // Owner cancel must reach Bot before the local stream is disconnected.
-    // Aborting first settles the remote run as failed, then cancel is 409.
-    const resolvedRowId =
-      rowId ?? (await resolveRowIdAfterStop(dialogueId, chatState));
+    // Only this turn's own response can identify its row. The newest history
+    // entry may belong to a different tab, dialogue or earlier turn.
+    let resolvedRowId = rowId;
+    for (let attempt = 0; !resolvedRowId && attempt < 8; attempt++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+      if (chatState.activeRequestId !== requestId) return;
+      resolvedRowId = resolveCancellableTaskRowId(chatState);
+    }
     if (resolvedRowId) {
+      const isCurrent = () => {
+        const last = chatState.renderedChat?.messages.at(-1);
+        return (
+          (!chatState.activeRequestId ||
+            chatState.activeRequestId === requestId) &&
+          resolveCancellableTaskRowId(chatState) === resolvedRowId &&
+          (last?.streaming || isActivePollableAssistantWait(last))
+        );
+      };
+      if (!isCurrent()) return;
       try {
         await cancelTask(resolvedRowId);
       } catch {
-        // Keep the local cancelled draft even if the gateway is already gone.
+        if (isCurrent() && currentChatId.value === dialogueId) {
+          ElMessage.error(t("taskManager.cancelFailed"));
+        }
+        return;
       }
+      if (!isCurrent()) return;
+      chatState.generationStopped = true;
       applyCancelledTaskDraft(
         chatState,
         resolvedRowId,
         t("chat.generationStopped")
       );
     } else {
-      const messages = chatState.renderedChat?.messages;
-      if (messages) {
-        const abortMessage: ChatMessage = {
-          role: "assistant",
-          content: t("chat.generationStopped"),
-          instantMessage: true,
-        };
-        messages.push(abortMessage);
-      }
-      // No owner row yet: disconnect so a later submit cannot keep running.
-      if (requestId) {
-        abortRequest(requestId);
-      }
+      // No tracked row: stop this browser request only.
+      chatState.generationStopped = true;
+      chatState.renderedChat?.messages.push({
+        role: "assistant",
+        content: t("chat.generationStopped"),
+        instantMessage: true,
+      });
+      if (requestId) abortRequest(requestId);
     }
-
     chatState.uploadTransfer = null;
-    // Leave isSending + activeRequestId for the owning send finally. This
-    // serializes a same-dialogue resend until authoritative reconciliation.
-
-    if (currentChatId.value === dialogueId) {
-      await scrollToBottom();
-    }
-  } catch (error) {
-    chatState.generationStopped = false;
-    console.error("Failed to abort request:", error);
+    if (currentChatId.value === dialogueId) await scrollToBottom();
+  } finally {
+    if (pendingStops.get(chatState) === stopKey) pendingStops.delete(chatState);
   }
 };
 

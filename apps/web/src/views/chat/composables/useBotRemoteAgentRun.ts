@@ -1,4 +1,6 @@
 import { ref, type Ref } from "vue";
+import { ElMessage } from "element-plus";
+import i18n from "@/locales";
 import { runAgentProductAbortable } from "@/api/chat";
 import { isSuccessfulDataEnvelope } from "@/api/contracts";
 import { cancelTask } from "@/api/task";
@@ -512,6 +514,7 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
   const owned = getChatState(dialogueId);
   const state = ref<BotRemoteAgentRunState>(initialState(owned));
   let activeToken: RemoteRequestToken | null = null;
+  let cancellingId: string | null = null;
   let capabilityLoadPromise: Promise<void> | null = null;
   let pendingResearchTurn: { id: string; fingerprint: string } | null = null;
 
@@ -750,6 +753,8 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     activeToken = token;
     const freshLifecycle = initBotLifecycleState();
     owned.activeRequestId = requestId;
+    owned.messageId = undefined;
+    cancellingId = null;
     owned.isSending = true;
     owned.generationStopped = false;
     owned.activeAgentName = tool;
@@ -841,37 +846,52 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     return abortRequest(token.id);
   };
 
-  const cancel = (): boolean => {
-    const token = activeToken;
-    const messageId = owned.messageId ?? state.value.messageId;
-    if (
-      !messageId &&
-      !(token && !token.cancelled && owned.activeRequestId === token.id)
-    ) {
-      return false;
-    }
+  const finishCancel = () => {
     owned.generationStopped = true;
     owned.activeAgentName = "";
     syncCancelledOwner();
+    abortTransport();
+  };
+
+  const cancelTracked = async (messageId: string) => {
+    cancellingId = messageId;
+    const stillActive = () =>
+      cancellingId === messageId &&
+      state.value.messageId === messageId &&
+      owned.messageId === messageId &&
+      !committedPhase(state.value.status, state.value.phase);
+    try {
+      await cancelTask(messageId);
+      if (stillActive()) finishCancel();
+    } catch {
+      if (stillActive())
+        ElMessage.error(i18n.global.t("taskManager.cancelFailed"));
+    } finally {
+      if (cancellingId === messageId) cancellingId = null;
+    }
+  };
+
+  const cancel = (): boolean => {
+    const { messageId, status, phase } = state.value;
+    if (committedPhase(status, phase)) return false;
     if (messageId) {
-      void Promise.resolve(cancelTask(messageId))
-        .catch(() => undefined)
-        .finally(() => {
-          if (token && !token.cancelled) {
-            token.cancelled = true;
-            abortRequest(token.id);
-          }
-        });
+      if (cancellingId === messageId || owned.messageId !== messageId)
+        return false;
+      void cancelTracked(messageId);
       return true;
     }
-    if (token && !token.cancelled) {
-      token.cancelled = true;
-      abortRequest(token.id);
-    }
+    if (
+      !activeToken ||
+      activeToken.cancelled ||
+      owned.activeRequestId !== activeToken.id
+    )
+      return false;
+    finishCancel();
     return true;
   };
 
   const reset = (): void => {
+    cancellingId = null;
     pendingResearchTurn = null;
     const token = activeToken;
     if (token) {

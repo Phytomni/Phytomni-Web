@@ -1118,6 +1118,57 @@ describe("useBotRemoteAgentRun", () => {
     expect(formData.get("attachments")).toBe("[]");
   });
 
+  it("keeps an accepted run active on conflict and waits for a confirmed retry", async () => {
+    const owned = makeState();
+    const run = useBotRemoteAgentRun({
+      tool: "InSilicoResearchAgent",
+      dialogueId: "d-check",
+      getChatState: () => owned,
+      capabilities: makeCapabilities("InSilicoResearchAgent"),
+    });
+    run.hydrate(runProjection("RUNNING"), {
+      dialogueId: "d-check",
+      messageId: "19",
+    });
+    mockCancelTask.mockRejectedValueOnce({ response: { status: 409 } });
+    expect(run.cancel()).toBe(true);
+    expect(run.cancel()).toBe(false);
+    expect(mockCancelTask).toHaveBeenCalledExactlyOnceWith("19");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(run.state.value.phase).toBe("running");
+    expect(owned.botLifecycle?.status).toBe("RUNNING");
+    expect(owned.generationStopped).toBe(false);
+    mockCancelTask.mockResolvedValueOnce({
+      code: 200,
+      data: { id: 19, phase: "CANCELLED", terminal: true },
+    });
+    expect(run.cancel()).toBe(true);
+    expect(run.state.value.phase).toBe("running");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(owned.botLifecycle?.status).toBe("CANCELLED");
+    expect(run.state.value.phase).toBe("cancelled");
+  });
+
+  it("does not overwrite a terminal update with a late cancel response", async () => {
+    const owned = makeState();
+    const run = useBotRemoteAgentRun({
+      tool: "InSilicoResearchAgent",
+      dialogueId: "d-check",
+      getChatState: () => owned,
+      capabilities: makeCapabilities("InSilicoResearchAgent"),
+    });
+    run.hydrate(runProjection("RUNNING"), { messageId: "19" });
+    mockCancelTask.mockResolvedValueOnce({
+      code: 200,
+      data: { id: 19, phase: "CANCELLED", terminal: true },
+    });
+    expect(run.cancel()).toBe(true);
+    run.hydrate(runProjection("SUCCEEDED", 2), { messageId: "19" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(run.state.value.phase).toBe("succeeded");
+    expect(owned.botLifecycle?.status).toBe("SUCCEEDED");
+  });
+
   it("aborts the active request without relaying file bytes", async () => {
     let resolveRequest: (value: unknown) => void = () => undefined;
     mockQuery.mockImplementationOnce(() => {

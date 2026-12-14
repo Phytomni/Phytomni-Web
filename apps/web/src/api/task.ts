@@ -65,5 +65,15 @@ export const cancelTask = (
       suppressErrorToast: true,
     },
     decodeAgentTaskLifecycle
-  );
+  ).then((receipt) => {
+    if (
+      receipt.code !== 200 ||
+      receipt.data?.id !== Number(rowId) ||
+      receipt.data.phase !== "CANCELLED" ||
+      !receipt.data.terminal
+    ) {
+      throw new Error("Task cancellation not confirmed");
+    }
+    return receipt;
+  });
 };

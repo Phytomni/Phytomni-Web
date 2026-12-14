@@ -43,6 +43,7 @@ vi.mock("@/api/task", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/task")>();
   return {
     ...actual,
+    cancelTask: vi.fn(),
     getTaskLifecycle: vi.fn(() => new Promise(() => undefined)),
   };
 });
@@ -81,6 +82,7 @@ import { initBotLifecycleState } from "@/views/chat/streaming/botLifecycleReduce
 import { parseBotProjection } from "@/views/chat/botProjection";
 import { decodeChatHistory } from "@/api/types";
 import { getFileDownUrlApi } from "@/api/chat";
+import { cancelTask } from "@/api/task";
 import { historyAssistantMetadata } from "@/views/chat/composables/useSelectChat";
 import {
   decodeCitationDocuments,
@@ -740,6 +742,16 @@ describe("ChatView lifecycle cleanup", () => {
     };
     await nextTick();
     expect(wrapper.get('[data-testid="composer-sending"]').text()).toBe("true");
+
+    vi.mocked(cancelTask).mockRejectedValueOnce({ response: { status: 409 } });
+    const composer = wrapper.getComponent({ name: "ChatComposer" });
+    composer.vm.$emit("stop");
+    composer.vm.$emit("stop");
+    expect(chatState.generationStopped).toBe(false);
+    await flushPromises();
+    expect(cancelTask).toHaveBeenCalledExactlyOnceWith("5");
+    expect(chatState.generationStopped).toBe(false);
+    expect(chatState.renderedChat.messages[1].status).toBe("RUNNING");
 
     wrapper.unmount();
   });
