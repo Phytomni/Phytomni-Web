@@ -31,7 +31,8 @@ The endpoints below do not require a token.
 - **Parameters**:
   - `email` (string, required): Email address
   - `password` (string, required): Password
-- **Policy**: Closed registration returns HTTP 403.
+- **Policy**: Public signup is closed by default (HTTP 403). Only
+  `auth.registration_enabled: true` opens it.
 - **Unreleased**: Unlike `0.1.4` (fixed `user`), new self-registered accounts
   default to `guest` and use their chosen password without an initial reset.
   An invalid configured role rejects an otherwise valid public registration

@@ -28,8 +28,15 @@ func RegistrationDefaultRole() (string, error) {
 	return "", ErrInvalidRegistrationRole
 }
 
-func normalizeRegistrationRoleConfig(source *viper.Viper) {
-	value, present := source.GetStringMap("auth")["registration_default_role"]
+func normalizeRegistrationConfig(source *viper.Viper) {
+	auth := source.GetStringMap("auth")
+	// AllSettings drops nulls and empty maps, which would preserve an earlier opt-in.
+	if value, present := auth["registration_enabled"]; present {
+		if _, ok := value.(bool); !ok {
+			source.Set(RegistrationEnabledKey, false)
+		}
+	}
+	value, present := auth["registration_default_role"]
 	if present {
 		if _, ok := value.(string); !ok {
 			// Preserve explicit nulls through AllSettings and prevent map/scalar
@@ -40,10 +47,9 @@ func normalizeRegistrationRoleConfig(source *viper.Viper) {
 }
 
 func RegistrationEnabled() bool {
-	if !viper.IsSet(RegistrationEnabledKey) {
-		return true
-	}
-	return viper.GetBool(RegistrationEnabledKey)
+	// Only a boolean opt-in may open public signup, not a truthy string or number.
+	enabled, _ := viper.Get(RegistrationEnabledKey).(bool)
+	return enabled
 }
 
 func LoadConfigInFile(filename string) error {
@@ -66,7 +72,7 @@ func LoadConfigInFile(filename string) error {
 				return err
 			}
 
-			normalizeRegistrationRoleConfig(v)
+			normalizeRegistrationConfig(v)
 			err := viper.MergeConfigMap(v.AllSettings())
 			if err != nil {
 				return err
@@ -82,7 +88,7 @@ func LoadConfigInFile(filename string) error {
 				return err
 			}
 
-			normalizeRegistrationRoleConfig(v)
+			normalizeRegistrationConfig(v)
 			err := viper.MergeConfigMap(v.AllSettings())
 			if err != nil {
 				return err
@@ -98,7 +104,7 @@ func LoadConfigInFile(filename string) error {
 				return err
 			}
 
-			normalizeRegistrationRoleConfig(v)
+			normalizeRegistrationConfig(v)
 			err := viper.MergeConfigMap(v.AllSettings())
 			if err != nil {
 				return err
@@ -110,7 +116,7 @@ func LoadConfigInFile(filename string) error {
 		if err := viper.ReadInConfig(); err != nil {
 			return err
 		}
-		normalizeRegistrationRoleConfig(viper.GetViper())
+		normalizeRegistrationConfig(viper.GetViper())
 	}
 
 	// Override jwt.secret_key from PHYTOMNI_JWT_SECRET only when the env var is

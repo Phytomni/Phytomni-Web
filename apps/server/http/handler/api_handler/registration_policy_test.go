@@ -32,6 +32,7 @@ func setupPublicRegistrationHandlerDB(t *testing.T) *gorm.DB {
 	}
 	previous := *viper.GetViper()
 	viper.Reset()
+	viper.Set(utils.RegistrationEnabledKey, true)
 	t.Cleanup(func() { *viper.GetViper() = previous })
 	return gdb
 }

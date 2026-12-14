@@ -48,7 +48,7 @@ describe("useRegistrationAvailability", () => {
     mockGetAuthCapabilities.mockReset();
   });
 
-  it("uses the server false value", async () => {
+  it.each([true, false])("waits for the server flag: %s", async (enabled) => {
     const deferred = createDeferred<{
       code: number;
       data: { registration_enabled: boolean };
@@ -63,20 +63,36 @@ describe("useRegistrationAvailability", () => {
       "true"
     );
 
+    expect(wrapper.get("[data-registration-enabled]").text()).toBe("false");
     deferred.resolve({
       code: 200,
-      data: { registration_enabled: false },
+      data: { registration_enabled: enabled },
     });
     await flushPromises();
 
-    expect(wrapper.get("[data-registration-enabled]").text()).toBe("false");
+    expect(wrapper.get("[data-registration-enabled]").text()).toBe(
+      String(enabled)
+    );
     expect(wrapper.get("[data-loading]").attributes("data-loading")).toBe(
       "false"
     );
     wrapper.unmount();
   });
 
-  it("keeps registration enabled when the capability request fails", async () => {
+  it("ignores an enabled flag on an unsuccessful response", async () => {
+    mockGetAuthCapabilities.mockResolvedValue({
+      code: 503,
+      data: { registration_enabled: true },
+    });
+    const wrapper = createTestAppContext({ elementPlus: false }).mount(
+      AvailabilityHost
+    );
+    await flushPromises();
+    expect(wrapper.get("[data-registration-enabled]").text()).toBe("false");
+    wrapper.unmount();
+  });
+
+  it("keeps registration closed when the capability request fails", async () => {
     const deferred = createDeferred<never>();
     mockGetAuthCapabilities.mockReturnValue(deferred.promise);
     const wrapper = createTestAppContext({ elementPlus: false }).mount(
@@ -91,7 +107,7 @@ describe("useRegistrationAvailability", () => {
     deferred.reject(new Error("network unavailable"));
     await flushPromises();
 
-    expect(wrapper.get("[data-registration-enabled]").text()).toBe("true");
+    expect(wrapper.get("[data-registration-enabled]").text()).toBe("false");
     expect(wrapper.get("[data-loading]").attributes("data-loading")).toBe(
       "false"
     );

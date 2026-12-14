@@ -17,6 +17,7 @@ import (
 	rxCache "phytomni-server/cache"
 	"phytomni-server/db"
 	"phytomni-server/model"
+	"phytomni-server/utils"
 )
 
 // buildFloorApiEnv wires the REAL Api() router with a sqlite :memory: DB
@@ -106,6 +107,8 @@ func registerPost(engine *gin.Engine, remoteAddr string) *httptest.ResponseRecor
 // Mutation check: without the CheckRegisterFloor call in UserRegister the seeded
 // rows are never consulted and the handler returns 200/409/4xx — never 429.
 func TestRegisterFloor_429AfterLimit(t *testing.T) {
+	viper.Set(utils.RegistrationEnabledKey, true)
+	t.Cleanup(func() { viper.Set(utils.RegistrationEnabledKey, nil) })
 	// Viper: set durable floor limit to 3 so we can seed exactly 3 rows.
 	viper.Set("register.durable_floor.limit", int64(3))
 	viper.Set("register.durable_floor.window", time.Hour)
@@ -164,6 +167,8 @@ func TestRegisterFloor_429AfterLimit(t *testing.T) {
 // The poll loop (up to ~1s) tolerates the async write delay without making the
 // test flaky on fast paths.
 func TestRegisterFloor_CouplingOpLogWritten(t *testing.T) {
+	viper.Set(utils.RegistrationEnabledKey, true)
+	t.Cleanup(func() { viper.Set(utils.RegistrationEnabledKey, nil) })
 	// Use a high limit so the floor never fires during this test.
 	viper.Set("register.durable_floor.limit", int64(1000))
 	viper.Set("register.durable_floor.window", time.Hour)

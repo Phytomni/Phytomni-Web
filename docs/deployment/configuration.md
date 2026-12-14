@@ -136,24 +136,27 @@ and license responsibilities described above.
 
 ### Public registration
 
-`0.1.4` already supports `auth.registration_enabled`. It assigns the fixed
+`0.1.4` defaults to open registration. It assigns the fixed
 role `user` and uses the initial-password-change default for new accounts.
 
-**Unreleased:** The current checkout adds `auth.registration_default_role`
+**Unreleased:** Public signup is closed by default. This checkout adds `auth.registration_default_role`
 and skips the initial password change for new self-registered accounts.
 The example and role policy below apply to this checkout, not to `0.1.4`.
 
 ```yaml
 auth:
-  registration_enabled: true
+  registration_enabled: false
   registration_default_role: guest
 ```
 
-When `auth.registration_enabled` is missing or `true`, public
-`POST /api/v1/auth/registrations` remains available. Set it to `false` to close
+Only the boolean `auth.registration_enabled: true` opens public
+`POST /api/v1/auth/registrations`. Check existing configuration on upgrade:
+an explicit `true` still opens registration. A quoted string, number, or null
+does not enable signup. Omit the key from all files or set it to `false` to close
 that public route: it returns HTTP 403 with the localized closed-registration
 message. `GET /api/v1/auth/capabilities` remains public and reports the
-`registration_enabled` boolean for client presentation.
+`registration_enabled` boolean for client presentation. The login link and
+signup form stay hidden until the server confirms registration is open.
 
 `auth.registration_default_role` accepts only these exact strings:
 

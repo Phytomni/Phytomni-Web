@@ -14,16 +14,22 @@ import (
 func TestAuthCapabilities_IsPublicAndReflectsFlag(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		set     bool
 		enabled bool
 	}{
-		{name: "registration enabled", enabled: true},
-		{name: "registration disabled", enabled: false},
+		{name: "registration not configured"},
+		{name: "registration enabled", set: true, enabled: true},
+		{name: "registration disabled", set: true, enabled: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			viper.Set(utils.RegistrationEnabledKey, tc.enabled)
-			t.Cleanup(func() { viper.Set(utils.RegistrationEnabledKey, nil) })
+			previous := *viper.GetViper()
+			viper.Reset()
+			t.Cleanup(func() { *viper.GetViper() = previous })
+			if tc.set {
+				viper.Set(utils.RegistrationEnabledKey, tc.enabled)
+			}
 
-			engine, _ := buildFloorApiEnv(t)
+			engine, db := buildFloorApiEnv(t)
 			req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/capabilities", nil)
 			res := httptest.NewRecorder()
 			engine.ServeHTTP(res, req)
@@ -54,8 +60,17 @@ func TestAuthCapabilities_IsPublicAndReflectsFlag(t *testing.T) {
 			if err := json.Unmarshal(res.Body.Bytes(), &raw); err != nil {
 				t.Fatalf("decode payload keys: %v", err)
 			}
-			if len(raw.Data) != 1 {
+			if len(raw.Data) != 1 || raw.Data["registration_enabled"] == nil {
 				t.Fatalf("capability payload = %s, want only registration_enabled", res.Body.String())
+			}
+			if !tc.enabled {
+				if got := registerPost(engine, "192.0.2.1:1234").Code; got != http.StatusForbidden {
+					t.Fatalf("public registration status = %d, want 403", got)
+				}
+				var count int64
+				if err := db.Table("users").Count(&count).Error; err != nil || count != 0 {
+					t.Fatalf("closed registration: users = %d, err = %v", count, err)
+				}
 			}
 		})
 	}
