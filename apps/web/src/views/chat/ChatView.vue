@@ -70,6 +70,7 @@ export function releaseDialogueUploads(
       :workspace-open="executionWorkspaceOpen"
       :workspace-fullscreen="executionWorkspaceOpen && isMobileViewport"
       :rail-open="executionRailOpen"
+      @keydown.esc="compactRailOpen = false"
       :main-inert="isMobileViewport && leftSidebarDrawerOpen"
     >
       <template #sidebar>
@@ -137,6 +138,18 @@ export function releaseDialogueUploads(
                   <el-icon aria-hidden="true"><Top /></el-icon>
                 </button>
               </el-backtop>
+              <el-button
+                v-if="isCompactViewport && executionRailAvailable"
+                data-testid="chat-rail-toggle"
+                text
+                circle
+                :aria-label="$t('chat.execution.rail')"
+                :title="$t('chat.execution.rail')"
+                :aria-expanded="executionRailOpen"
+                @click="compactRailOpen = !compactRailOpen"
+              >
+                <el-icon><List /></el-icon>
+              </el-button>
               <LangSwitch />
               <ThemeSwitch />
             </div>
@@ -814,7 +827,10 @@ import Sidebar from "./ChatSidebar.vue";
 import { createDeepGenomeMaterialDetailState } from "@/components/research/deep-genome-report";
 import type { DeepGenomeViewerHandle } from "@/components/research/deep-genome-types";
 import { CHAT_SIDEBAR_DRAWER_OPEN_KEY } from "./components/ChatSidebarNav.vue";
-import { SIDEBAR_MOBILE_BREAKPOINT } from "./composables/useSidebarResponsive";
+import {
+  SIDEBAR_COMPACT_BREAKPOINT,
+  SIDEBAR_MOBILE_BREAKPOINT,
+} from "./composables/useSidebarResponsive";
 import TransferProgress from "@/components/TransferProgress.vue";
 import ExecutionActivityPanel from "./components/ExecutionActivityPanel.vue";
 import ChatComposer from "./components/ChatComposer.vue";
@@ -840,7 +856,7 @@ import BotArtifactList from "@/components/research/BotArtifactList.vue";
 import BotReportState from "@/components/research/BotReportState.vue";
 import ResultArchiveDelivery from "@/components/research/ResultArchiveDelivery.vue";
 import CitedAnswer from "@/components/CitedAnswer.vue";
-import { Download, Menu, Top } from "@element-plus/icons-vue";
+import { Download, List, Menu, Top } from "@element-plus/icons-vue";
 import {
   getConversationArtifactDownloadURL,
   getHistoryQuestionList,
@@ -1007,13 +1023,17 @@ const leftSidebarDrawerOpen = ref(false);
 const sidebarTriggerRef = ref<{ $el?: HTMLElement } | null>(null);
 provide(CHAT_SIDEBAR_DRAWER_OPEN_KEY, leftSidebarDrawerOpen);
 
-const isMobileViewport = ref(
-  typeof window !== "undefined"
-    ? window.innerWidth < SIDEBAR_MOBILE_BREAKPOINT
-    : false
+const viewportWidth = ref(
+  typeof window === "undefined" ? SIDEBAR_COMPACT_BREAKPOINT : window.innerWidth
+);
+const isMobileViewport = computed(
+  () => viewportWidth.value < SIDEBAR_MOBILE_BREAKPOINT
+);
+const isCompactViewport = computed(
+  () => viewportWidth.value < SIDEBAR_COMPACT_BREAKPOINT
 );
 const updateMobileViewport = () => {
-  isMobileViewport.value = window.innerWidth < SIDEBAR_MOBILE_BREAKPOINT;
+  viewportWidth.value = window.innerWidth;
 };
 
 const chatStateAttr = computed(() =>
@@ -1267,6 +1287,7 @@ function setExecutionActivityExpanded(
   ] = open;
 }
 
+const executionWorkbenchEnabled = executionWorkbenchPresentationEnabled();
 const currentExecutionRun = computed<ExecutionRunState | null>(() => {
   if (!executionWorkbenchEnabled || !currentChatId.value) return null;
   const state = getChatState(currentChatId.value);
@@ -1286,16 +1307,38 @@ const executionWorkspaceOpen = computed({
   },
 });
 
-const executionRailOpen = computed({
-  get: () =>
-    executionWorkbenchEnabled && currentChatId.value
-      ? getChatState(currentChatId.value).executionRailOpen
-      : false,
-  set: (value: boolean) => {
-    if (currentChatId.value)
-      getChatState(currentChatId.value).executionRailOpen = value;
-  },
-});
+const executionRailAvailable = computed(
+  () =>
+    executionWorkbenchEnabled &&
+    !!currentChatId.value &&
+    !demoKey.value &&
+    !!(
+      currentExecutionRun.value ||
+      isSending.value ||
+      executionWorkspaceOpen.value
+    )
+);
+// Below the column breakpoint the rail overlays the conversation. Only an
+// explicit request may open it, independently of the desktop preference.
+const compactRailOpen = ref(false);
+const executionRailOpen = computed(
+  () =>
+    executionRailAvailable.value &&
+    (isCompactViewport.value
+      ? compactRailOpen.value
+      : getChatState(currentChatId.value).executionRailOpen)
+);
+watch(
+  [
+    currentChatId,
+    isCompactViewport,
+    executionRailAvailable,
+    leftSidebarDrawerOpen,
+  ],
+  () => {
+    compactRailOpen.value = false;
+  }
+);
 
 const executionWorkspaceTabs = computed<ExecutionWorkspaceTab[]>(() =>
   currentChatId.value
@@ -1388,6 +1431,7 @@ function openExecutionTarget(
   runId?: string
 ): void {
   if (!currentChatId.value) return;
+  compactRailOpen.value = false;
   const state = getChatState(currentChatId.value);
   if (runId && state.executionRuns[runId]) state.selectedExecutionRunId = runId;
   const selectedId = state.selectedExecutionRunId ?? runId ?? "";
@@ -1690,7 +1734,6 @@ async function onAttachmentDuplicate(
 }
 
 const botCapabilities = useBotCapabilities("chat");
-const executionWorkbenchEnabled = executionWorkbenchPresentationEnabled();
 
 function executionEventsEnabledForMessage(message: ChatMessage): boolean {
   if (!executionWorkbenchEnabled) return false;

@@ -60,6 +60,14 @@
     rect.bottom > window.innerHeight + 1
   )
     throw new Error("case action outside its reserved space");
+  for (const target of [transcript, button]) {
+    const box = target.getBoundingClientRect();
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2
+    );
+    if (!target.contains(hit)) throw new Error("case interaction obstructed");
+  }
   const backtop = root.querySelector(".el-backtop")?.getBoundingClientRect();
   if (backtop) {
     const overlaps = (box) =>

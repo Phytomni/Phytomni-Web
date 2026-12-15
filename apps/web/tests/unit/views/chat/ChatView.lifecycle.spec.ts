@@ -325,7 +325,8 @@ describe("ChatView lifecycle cleanup", () => {
     expect(remaining).toEqual([retained]);
   });
 
-  async function mountActiveExecution() {
+  async function mountActiveExecution(width = 1440) {
+    vi.stubGlobal("innerWidth", width);
     const context = createTestAppContext({ locale: "en-US" });
     const wrapper = context.mount(ChatView, {
       global: {
@@ -442,6 +443,36 @@ describe("ChatView lifecycle cleanup", () => {
     );
 
     wrapper.unmount();
+  });
+
+  it("keeps compact task controls reachable without covering the transcript by default", async () => {
+    const { wrapper, state } = await mountActiveExecution(390);
+    const toggle = '[data-testid="chat-rail-toggle"]';
+    const rail = ".execution-rail";
+    try {
+      expect(wrapper.find(rail).exists()).toBe(false);
+      expect(wrapper.get(toggle).attributes("aria-expanded")).toBe("false");
+      await wrapper.get(toggle).trigger("click");
+      expect(wrapper.get(toggle).attributes("aria-expanded")).toBe("true");
+      expect(wrapper.get(rail).find(".execution-rail__cancel").exists()).toBe(
+        true
+      );
+      await wrapper.get(toggle).trigger("click");
+      expect(wrapper.find(rail).exists()).toBe(false);
+      for (const width of [1280, 1279]) {
+        vi.stubGlobal("innerWidth", width);
+        window.dispatchEvent(new Event("resize"));
+        await nextTick();
+        expect(wrapper.find(rail).exists()).toBe(width === 1280);
+      }
+      await wrapper.get(toggle).trigger("click");
+      state.currentChatId.value = "new_dialogue";
+      await nextTick();
+      expect(wrapper.find(rail).exists()).toBe(false);
+      expect(wrapper.find(toggle).exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+    }
   });
 
   it("ignores repeated rail cancellation until the request settles and lets the user retry", async () => {
@@ -723,6 +754,7 @@ describe("ChatView lifecycle cleanup", () => {
   });
 
   it("renders report-backed Research previews regardless of lifecycle status", async () => {
+    vi.stubGlobal("innerWidth", 1440);
     const context = createTestAppContext({ locale: "en-US" });
     const wrapper = context.mount(ChatView, {
       global: {

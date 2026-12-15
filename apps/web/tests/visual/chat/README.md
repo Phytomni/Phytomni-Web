@@ -390,7 +390,8 @@ agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/assert-cite
 
 Only `/cases/review-agent` and `/cases/brief-gene-agent` are accepted.
 The check verifies the matching report, reference links, transcript geometry
-and CTA. Exercise the last reference, keyboard and pointer scrolling, refresh
+and CTA, including whether another panel intercepts input at the center of
+the transcript or Ask button. Exercise the last reference, keyboard and pointer scrolling, refresh
 and Back separately. Back must restore the original draft and case cards.
 After Ask, check that Back twice restores the first draft and Forward twice
 restores the second one. Selecting a conversation from a case must leave the

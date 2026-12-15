@@ -112,6 +112,7 @@ vi.mock("vue-element-plus-x", async (importOriginal) => ({
 const chatViewStubs = {
   PhyAdaptiveShell: {
     name: "PhyAdaptiveShell",
+    props: ["railOpen"],
     template:
       '<div><slot name="sidebar" /><slot name="header" /><slot name="main" /><slot name="workspace" /><slot name="artifact" /></div>',
   },
@@ -231,6 +232,23 @@ afterEach(() => {
 });
 
 describe("ChatView demo case tapes", () => {
+  it.each(["/chat", "/cases/review-agent", "/cases/brief-gene-agent"])(
+    "keeps the empty execution rail off %s",
+    async (path) => {
+      const { wrapper } = await mountChatView(path);
+      try {
+        expect(
+          wrapper.getComponent({ name: "PhyAdaptiveShell" }).props("railOpen")
+        ).toBe(false);
+        expect(wrapper.find('[data-testid="chat-rail-toggle"]').exists()).toBe(
+          false
+        );
+      } finally {
+        wrapper.unmount();
+      }
+    }
+  );
+
   it("returns the transcript to the top from the header without leaving the case", async () => {
     const { wrapper, router } = await mountChatView("/cases/review-agent");
     try {

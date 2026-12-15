@@ -7,7 +7,8 @@ function check(
   path = "/cases/review-agent",
   extraScroll = 0,
   nested = false,
-  backtop?: DOMRect
+  backtop?: DOMRect,
+  blocked?: "report" | "ask"
 ) {
   const page = document.implementation.createHTMLDocument();
   page.body.innerHTML = `
@@ -46,6 +47,10 @@ function check(
   });
   transcript.getBoundingClientRect = () => new DOMRect(0, 0, 400, 700);
   ask.getBoundingClientRect = () => new DOMRect(100, 720, 200, 48);
+  page.elementFromPoint = (_x, y) => {
+    if (y < 700) return blocked === "report" ? stack : transcript;
+    return blocked === "ask" ? stack : ask;
+  };
   if (backtop) {
     const control = page.createElement("div");
     control.className = "el-backtop";
@@ -65,6 +70,15 @@ function check(
 }
 
 describe("authenticated cited case checks", () => {
+  it.each(["report", "ask"] as const)(
+    "rejects an overlay that intercepts input over the %s",
+    (target) => {
+      expect(() => check(undefined, 0, false, undefined, target)).toThrow(
+        /obstructed/
+      );
+    }
+  );
+
   it("rejects a back-to-top control covering the report or the Ask action", () => {
     for (const rect of [
       new DOMRect(320, 680, 40, 40),
