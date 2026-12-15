@@ -53,7 +53,10 @@ const ACTIVE_CHAT_SOURCES = [
   CHAT_NAV_SOURCE,
 ];
 const transcriptStart = CHAT_SOURCE.indexOf('class="message-container"');
-const transcriptEnd = CHAT_SOURCE.indexOf("<el-backtop", transcriptStart);
+const transcriptEnd = CHAT_SOURCE.indexOf(
+  'class="input-container"',
+  transcriptStart
+);
 const TRANSCRIPT_SOURCE = CHAT_SOURCE.slice(transcriptStart, transcriptEnd);
 
 const countOccurrences = (source: string, needle: string) =>

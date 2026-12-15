@@ -35,7 +35,10 @@ const countOccurrences = (source: string, needle: string) =>
   source.split(needle).length - 1;
 
 const transcriptStart = CHAT_SOURCE.indexOf('class="message-container"');
-const transcriptEnd = CHAT_SOURCE.indexOf("<el-backtop", transcriptStart);
+const transcriptEnd = CHAT_SOURCE.indexOf(
+  'class="input-container"',
+  transcriptStart
+);
 const TRANSCRIPT_SOURCE = CHAT_SOURCE.slice(transcriptStart, transcriptEnd);
 
 describe("ChatFrameV2 — production capture hooks", () => {
