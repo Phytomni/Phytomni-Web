@@ -143,7 +143,6 @@
   margin: 0.65em 0;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  border: 1px solid var(--phy-color-border-subtle);
   border-radius: var(--phy-radius-sm);
   border-collapse: collapse;
   scrollbar-width: thin;
@@ -151,20 +150,13 @@
 
 .phy-markdown--chat th,
 .phy-markdown--chat td {
-  border: 1px solid var(--phy-color-border-subtle);
   padding: var(--phy-space-8) var(--phy-space-12);
-  color: var(--phy-color-text);
   text-align: left;
   overflow-wrap: anywhere;
 }
 
 .phy-markdown--chat th {
   font-weight: 600;
-  background-color: var(--phy-color-fill-subtle);
-}
-
-.phy-markdown--chat tr:nth-child(2n) {
-  background-color: var(--phy-color-bg-elevated);
 }
 
 .phy-markdown--chat hr {
@@ -408,7 +400,6 @@
   margin: 1em 0;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  border: 1px solid var(--phy-color-border-subtle);
   border-radius: var(--phy-radius-sm);
   border-collapse: collapse;
   font-family: var(--phy-font-shell);
@@ -416,9 +407,7 @@
 }
 
 :is(.phy-markdown--artifact, .phy-markdown--document) :is(th, td) {
-  border: 1px solid var(--phy-color-border-subtle);
   padding: var(--phy-space-8) var(--phy-space-12);
-  color: var(--phy-color-text);
   font-family: var(--phy-font-shell);
   line-height: 1.5;
   text-align: left;
@@ -426,13 +415,7 @@
 }
 
 :is(.phy-markdown--artifact, .phy-markdown--document) th {
-  background-color: var(--phy-color-fill-subtle);
   font-weight: 600;
-}
-
-:is(.phy-markdown--artifact, .phy-markdown--document) tr:nth-child(2n),
-.phy-markdown .elx-xmarkdown-container tbody tr:nth-child(2n) {
-  background-color: var(--phy-color-bg-elevated);
 }
 
 :is(.phy-markdown--artifact, .phy-markdown--document) img {
@@ -503,6 +486,21 @@
 
 .phy-markdown :is(th, td) {
   min-width: 10ch;
+}
+
+/* XMarkdown can load its light table defaults after the application theme. */
+.phy-markdown .elx-xmarkdown-container :is(table, th, td) {
+  border: 1px solid var(--phy-color-border-subtle);
+  color: var(--phy-color-text);
+}
+
+.phy-markdown .elx-xmarkdown-container th {
+  background-color: var(--phy-color-fill-subtle);
+}
+
+.phy-markdown .elx-xmarkdown-container tbody tr:nth-child(odd),
+.phy-markdown .elx-xmarkdown-container tbody tr:nth-child(2n) {
+  background-color: var(--phy-color-bg-elevated);
 }
 
 .phy-markdown .scientific-citation {
