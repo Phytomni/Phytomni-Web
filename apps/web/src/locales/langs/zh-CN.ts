@@ -356,6 +356,7 @@ export default {
     send: "发 送",
     newChat: "开启新对话",
     openNavigation: "打开导航",
+    backToTop: "回到顶部",
     expandNavigation: "展开导航",
     collapseNavigation: "收起导航",
     exploreAgent: "智能体示例",

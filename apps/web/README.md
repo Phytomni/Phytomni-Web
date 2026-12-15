@@ -7,18 +7,10 @@ Safari 16.4 or newer.
 
 ## Recommended IDE Setup
 
-[VSCode](https://code.visualstudio.com/) + [Volar](https://marketplace.visualstudio.com/items?itemName=Vue.volar) (and disable Vetur) + [TypeScript Vue Plugin (Volar)](https://marketplace.visualstudio.com/items?itemName=Vue.vscode-typescript-vue-plugin).
-
-## Type Support for `.vue` Imports in TS
-
-TypeScript cannot handle type information for `.vue` imports by default, so we replace the `tsc` CLI with `vue-tsc` for type checking. In editors, we need [TypeScript Vue Plugin (Volar)](https://marketplace.visualstudio.com/items?itemName=Vue.vscode-typescript-vue-plugin) to make the TypeScript language service aware of `.vue` types.
-
-If the standalone TypeScript plugin doesn't feel fast enough to you, Volar has also implemented a [Take Over Mode](https://github.com/johnsoncodehk/volar/discussions/471#discussioncomment-1361669) that is more performant. You can enable it by the following steps:
-
-1. Disable the built-in TypeScript Extension
-   1. Run `Extensions: Show Built-in Extensions` from VSCode's command palette
-   2. Find `TypeScript and JavaScript Language Features`, right click and select `Disable (Workspace)`
-2. Reload the VSCode window by running `Developer: Reload Window` from the command palette.
+In VS Code, use [Vue - Official](https://marketplace.visualstudio.com/items?itemName=Vue.volar)
+for TypeScript support in `.vue` files. Disable Vetur for this workspace if
+installed. See the [Vue TypeScript guide](https://vuejs.org/guide/typescript/overview.html#ide-support)
+and [command-line checks](#build-and-verification).
 
 ## Customize configuration
 
@@ -26,149 +18,48 @@ See [Vite Configuration Reference](https://vitejs.dev/config/).
 
 ## Project Setup
 
-```sh
-npm install
-```
+Run these commands from `apps/web/`. Use `npm ci` to install the locked
+dependencies for a clean checkout, CI or release build.
 
-Use `npm ci` in a clean checkout or release build so the lockfile remains the
-source of truth.
-
-### Compile and Hot-Reload for Development
+### Development
 
 ```sh
-npm run dev
+npm ci
+npm run dev -- --host 127.0.0.1
 ```
 
-### Type-Check, Compile and Minify for Production
+Plain `npm run dev` uses dev mode and binds to `0.0.0.0` in
+[vite.config.mts](vite.config.mts). `npm run dev:prod` selects production
+mode; check the configured API target before using it.
+
+### Build and verification
 
 ```sh
-npm run build
+npm run build       # application type-check and guarded Vite build into dist/
+npm run lint        # read-only ESLint reconciliation
+npm run format:check
+npm run test:run    # guarded one-shot tests without coverage
+npm run coverage    # guarded tests with the G12 thresholds
 ```
 
-`npm run build` runs type-checking and the guarded Vite production build.
-Guarded test evidence uses:
+`npm run type-check` runs `vue-tsc --noEmit` for the application. It is
+already part of `npm run build` and does not check the visual fixtures.
+See [test discovery and coverage](tests/README.md) and the
+[Chat fixture instructions](tests/visual/chat/README.md).
 
-```sh
-npm run test:run
-npm run coverage
-```
+The guarded build and test commands fail on the [configured warning patterns](scripts/quality/framework-warning-oracle.mjs)
+for Vue, intlify, Sass and Vite, not on every bundler warning.
+`build-only:raw`, `test:run:raw`, `coverage:raw` and `lint:raw` are diagnostics,
+not release checks. `npm run format:write` rewrites the configured source
+and test files; it is not a read-only check.
 
-These commands fail on unexpected Vue, intlify, Sass, or Vite infrastructure
-warnings. The corresponding `build-only:raw`, `test:run:raw`, and
-`coverage:raw` commands are diagnostic-only and must not be used as release or
-pre-push evidence. The repository-wide gate is run from the repository root:
+For the repository gate, follow the [prerequisites](../../README.md#local-checks)
+and run `make full` (`./scripts/validate_web_local.sh`) at the repository root.
 
-```sh
-./scripts/validate_web_local.sh
-```
+## Parallel conversations
 
-### Lint with [ESLint](https://eslint.org/)
+Choose **Start New** in the sidebar to start a conversation. You can switch to
+another dialogue while a reply is in progress. Each dialogue keeps its own
+draft, attachments and live transcript while its state is retained.
 
-```sh
-npm run lint
-npm run lint:raw       # diagnostic-only structured ESLint JSON
-npm run format:write   # the explicit broad formatter write command
-```
-
-## SSH Public Key
-
-```
-ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQDhNlP2Lqes5MXsbuhl8ZTxCzm4mI0tvwDzI2+5CUlgapCocLVupYnzlE0Q34M9Uoq7ieEhdIxDiM6hbIkYDMQtQlDI+KRWIZUCBOgGQarFXsdsMqzvxezRzzkBXiiWkzVbzh5NfaqkbVNWyYYXxjvpvqn5geiffjhCMlxi3SOYXqCDzNpdHjqZKquKux+1egwsLi+BHAmFS+5m5p+uxRooBWqka46OS2sGFj4EAJYuIZGiD8U5j8ti9Npv8iLyMNce7KkrGvtx6zxAG0BVA9S2WnByaju9H9e3vnYT/Xz5K9uhOxLi/+sGHl4qy/CRt8VMz09yK2ciEld7VRrG3DhWV/oh19pfcTpYRSjtLthBOt5s/DJnRwGv2XSkWMKVYPxczrDHxIeQFE0fS3Vi38qK+YeYDK24CZ4SD7rVdduv57ac0aaTNgU13W7YvwbDk7oeSjWTTm9LJvzN0hxmMcuLHVO0VBXNp5NRlGDyMb/aZOQ1IIGQgntLPsFA7QqUWACO9TdbU2OErsEhN8/pmpomMk0l56LKzFHQwdXVgSuJfd/DdNm+Tn0B8WlLKYJuqzJFEBZ1drBKk9Jqr1yv+OLFXU1sWWcolO1AcPBym6qXB4BG0reBt9z+gZmk+R/TABfAQX3JITGOTnla+XMMUxdtJcTGSpBB1c3Elq9JONC5nw== Machinst_wq@163.com
-```
-
-# Chat AI
-
-An intelligent chat system that supports parallel handling of multiple conversations.
-
-## Features
-
-### Conversation independence
-
-- Each conversation has its own independent state management
-- Supports parallel handling of multiple conversations
-- Each conversation maintains its own:
-  - Sending state (`isSending`)
-  - Input content (`messageInput`)
-  - File list (`fileList`)
-  - History (`historyQuestion`)
-  - Copy state (`copyVisible`, `copyTimeRef`)
-  - Log data (`logData`, `loadingLog`)
-  - Refresh state (`refreshingMessages`)
-
-### Parallel processing
-
-- Can send messages in multiple conversations at the same time
-- Each conversation's loading state is independent of the others
-- Supports fast switching between conversations
-- Preserves the full context of each conversation
-
-### State management
-
-- Uses the `chatStates` object to manage all conversation state
-- Gets or creates conversation state via the `getChatState()` function
-- Uses computed properties for reactive state binding
-- Ensures state is correctly restored when switching conversations
-
-## Implementation
-
-### Core architecture
-
-```typescript
-// Conversation state management
-const chatStates = ref<
-  Record<
-    string,
-    {
-      isSending: boolean;
-      messageInput: string;
-      fileList: UploadFile[];
-      historyQuestion: any;
-      copyVisible: number;
-      copyTimeRef: number | undefined;
-      logData: Record<string, any>;
-      loadingLog: Record<string, boolean>;
-      refreshingMessages: Record<string, boolean>;
-    }
-  >
->({});
-
-// Get or create conversation state
-const getChatState = (dialogueId: string) => {
-  if (!chatStates.value[dialogueId]) {
-    chatStates.value[dialogueId] = {
-      // Initialize state
-    };
-  }
-  return chatStates.value[dialogueId];
-};
-```
-
-### Reactive state binding
-
-```typescript
-// Input content — based on the current conversation
-const messageInput = computed({
-  get: () => {
-    if (!currentChatId.value) return "";
-    return getChatState(currentChatId.value).messageInput;
-  },
-  set: (value: string) => {
-    if (!currentChatId.value) return;
-    getChatState(currentChatId.value).messageInput = value;
-  },
-});
-```
-
-## Usage
-
-1. **Create a new conversation**: click the "New conversation" button in the sidebar
-2. **Switch conversations**: click any conversation in the sidebar to switch to it
-3. **Parallel send**: send messages in different conversations at the same time
-4. **State persistence**: switching conversations preserves each conversation's full state
-
-## Development notes
-
-- All conversation-related state is managed through `chatStates`
-- Use `currentChatId` to identify the currently active conversation
-- Reactive state updates are implemented via computed properties
-- Ensure each conversation's independence to avoid state conflicts
+For implementation and regression tests, see [parallel chat state](docs/parallel-chat-state.md).

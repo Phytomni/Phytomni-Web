@@ -120,12 +120,20 @@ func TestBuildAgentArgumentsDeepGenomePreservesResolverFlag(t *testing.T) {
 }
 
 func TestBuildAgentArgumentsTreatsNormalizedOffAsNoInterop(t *testing.T) {
-	for _, slug := range []string{"data", "brief_gene"} {
+	for _, slug := range []string{"data", "brief_gene", "chat", "knowledge", "review"} {
 		t.Run(slug, func(t *testing.T) {
-			if _, err := BuildAgentArguments(slug, AgentArgumentInput{
+			got, err := BuildAgentArguments(slug, AgentArgumentInput{
 				UserQuery: "run", InteropMode: "off",
-			}); err != nil {
+			})
+			if err != nil {
 				t.Fatalf("normalized off mode rejected for %s: %v", slug, err)
+			}
+			want := map[string]interface{}{"user_query": "run"}
+			if slug == "chat" || slug == "knowledge" || slug == "review" {
+				want["obs_file_list"] = []string{}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("payload=%#v want=%#v", got, want)
 			}
 
 			if _, err := BuildAgentArguments(slug, AgentArgumentInput{

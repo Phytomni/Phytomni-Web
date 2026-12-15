@@ -54,7 +54,8 @@ GO_RELAY_PATHS = (
 CANONICAL_AGENT_ARGUMENTS_PATH = Path("apps/server/external/bot/agent_arguments.go")
 CANONICAL_EMPTY_ASSIGNMENTS = {
     'args["data_list"] = map[string]string{}': 2,
-    'args["obs_file_list"] = []string{}': 4,
+    # Research, Analyst, Design, Network and the shared Chat/Knowledge/Review branch.
+    'args["obs_file_list"] = []string{}': 5,
 }
 
 # If a future scanner extension reads tests, only these exact legacy-history

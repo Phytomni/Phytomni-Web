@@ -1088,6 +1088,13 @@ describe("useSendMessage", () => {
 
   it("reuses one logical turn ID after a timeout and clears it after durable acceptance", async () => {
     const state = stateFor("A");
+    state.renderedChat = {
+      messages: [
+        buildChatMessage({ role: "user", content: "retry this turn" }),
+        buildChatMessage({ role: "assistant", id: "13", content: "history" }),
+      ],
+    };
+    currentChat.value = state.renderedChat;
     state.messageInput = "retry this turn";
     mockGetQueryAbortable.mockRejectedValueOnce({ response: { status: 504 } });
     const errorSpy = vi.spyOn(console, "error").mockImplementation(vi.fn());
@@ -1122,6 +1129,12 @@ describe("useSendMessage", () => {
     expect(retryRequestId).not.toBe(firstRequestId);
     expect(state.pendingTurnId).toBeNull();
     expect(state.pendingTurnFingerprint).toBeNull();
+    expect(messagesFor(state, "retry").map((row) => row.content)).toEqual([
+      "retry this turn",
+      "history",
+      "retry this turn",
+      "accepted after retry",
+    ]);
   });
 
   it("reuses one logical turn ID after a network error", async () => {
@@ -2250,6 +2263,27 @@ describe("useSendMessage", () => {
     expect(scrollToBottom).not.toHaveBeenCalled();
     expect(ElMessage.warning).not.toHaveBeenCalled();
     expect(selectChat).not.toHaveBeenCalled();
+  });
+
+  it("preserves a newer send and its files during a history refresh", async () => {
+    const state = stateFor("A");
+    getHistoryQuestionData.mockImplementationOnce(async () => {
+      state.activeRequestId = "newer-request";
+      state.isSending = true;
+      state.fileList = [completedUpload("next.txt", "file_next")];
+      return undefined;
+    });
+    mockGetQueryAbortable.mockResolvedValueOnce(
+      invalidInput<ApiEnvelope<DecodedQueryData>>({
+        code: 200,
+        data: { id: "7", tool_name: "ChatAgent", answer: "done" },
+      })
+    );
+    await makeComposable().sendMessage();
+    expect(getHistoryQuestionData).toHaveBeenCalledOnce();
+    expect(state.activeRequestId).toBe("newer-request");
+    expect(state.isSending).toBe(true);
+    expect(state.fileList[0]?.assetId).toBe("file_next");
   });
 
   it("stale cleanup cannot clear a newer same-dialogue activeRequestId", async () => {

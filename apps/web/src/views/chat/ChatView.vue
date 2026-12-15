@@ -122,6 +122,21 @@ export function releaseDialogueUploads(
               </span>
             </div>
             <div class="header-controls" data-testid="chat-header-preferences">
+              <el-backtop
+                v-if="currentChat?.messages?.length"
+                :key="timestamp"
+                target=".message-container"
+              >
+                <button
+                  type="button"
+                  class="chat-backtop"
+                  data-testid="chat-backtop"
+                  :aria-label="$t('chat.backToTop')"
+                  :title="$t('chat.backToTop')"
+                >
+                  <el-icon aria-hidden="true"><Top /></el-icon>
+                </button>
+              </el-backtop>
               <LangSwitch />
               <ThemeSwitch />
             </div>
@@ -490,13 +505,6 @@ export function releaseDialogueUploads(
                   </ChatMessageRow>
                 </div>
               </div>
-              <el-backtop
-                v-if="currentChat?.messages?.length"
-                target=".message-container"
-                :right="40"
-                :bottom="80"
-              />
-
               <!-- Input area -->
               <div class="input-container">
                 <ChatComposer
@@ -832,7 +840,7 @@ import BotArtifactList from "@/components/research/BotArtifactList.vue";
 import BotReportState from "@/components/research/BotReportState.vue";
 import ResultArchiveDelivery from "@/components/research/ResultArchiveDelivery.vue";
 import CitedAnswer from "@/components/CitedAnswer.vue";
-import { Download, Menu } from "@element-plus/icons-vue";
+import { Download, Menu, Top } from "@element-plus/icons-vue";
 import {
   getConversationArtifactDownloadURL,
   getHistoryQuestionList,
@@ -3188,6 +3196,30 @@ const getDirectDownloads = (message: ChatMessage): DirectDownloadItem[] => {
     gap: var(--phy-space-8);
   }
 
+  .header-controls :deep(.el-backtop) {
+    position: static;
+    width: var(--phy-control-height-compact);
+    height: var(--phy-control-height-compact);
+    box-shadow: none;
+    --el-backtop-bg-color: var(--phy-color-fill-subtle);
+    --el-backtop-hover-bg-color: var(--phy-color-primary-soft);
+    --el-backtop-text-color: var(--phy-color-action-text);
+  }
+
+  .chat-backtop {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: inherit;
+    background: transparent;
+    color: inherit;
+    font-size: 16px;
+    cursor: pointer;
+  }
+
   .chat-expert-indicator {
     flex-shrink: 0;
     margin-left: var(--phy-space-8);
@@ -3374,6 +3406,10 @@ const getDirectDownloads = (message: ChatMessage): DirectDownloadItem[] => {
     .header-controls {
       gap: var(--phy-space-4);
     }
+  }
+
+  .chat-page-root[data-chat-state="populated"] .chat-expert-indicator {
+    margin-left: 0;
   }
 
   .chat-content-stack.is-empty .message-container {

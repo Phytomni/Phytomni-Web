@@ -398,6 +398,55 @@ case without resetting that conversation's draft.
 Redact again immediately before each screenshot. Use a fresh
 `authenticated-cases` run and the shared QA matrix; do not capture session data.
 
+#### Report scroll isolation
+
+Check both Review and Brief Gene. Use **real input** between two measurements;
+assigning a scroll position can prepare a target but cannot prove the input
+worked. From `apps/web/`, after the route, identity and report checks above,
+load the probe on each new page. For example, with a visible desktop sidebar:
+
+```bash
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/report-scroll.js
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
+agent-browser --session phy-v2-auth eval 'window.finishScroll = window.beginReportScrollCheck("history"); true'
+```
+
+Wheel down over the visible history list in the same browser. For automation
+use a driver that targets the pointer, e.g. Playwright's `page.mouse.move(x, y)`
+inside the list followed by `page.mouse.wheel(0, 370)`. In agent-browser 0.27.0
+the CLI wheel event landed at (0, 0) even after hover. Do not use it to
+verify a nested scroll area. Once motion settles, repeat redaction and
+consume the measurement:
+
+```bash
+agent-browser --session phy-v2-auth eval --stdin < tests/visual/chat/redact-identity.js
+agent-browser --session phy-v2-auth eval 'window.finishScroll()'
+```
+
+- At 1440×900, use enough synthetic conversations for the history list to
+  overflow. Alternate vertical wheel input over `history` and `report`
+  (the transcript). Also swipe the history list with touch input.
+- At 390×844 and 320×568, bring the first horizontally overflowing cited
+  table into view **before** measuring. For `table`, wheel horizontally
+  (e.g. `page.mouse.wheel(400, 0)` over the visible part of the table),
+  reverse to the start, then swipe left. Check that the last column is
+  reachable. Recheck the last reference and Ask button.
+- After scrolling more than 200 px, wait for the Back to top button in
+  the header and rerun `assert-cited-case.js` after redaction. Check both
+  horizontal table positions. Verify the button clears the report, the
+  Ask action and header controls. Click or keyboard-activate it and check
+  the transcript returns to zero without moving the sidebar or leaving the
+  case. Record overlap independently of scroll reachability.
+- For each gesture take a new baseline. The probe rejects no movement,
+  replaced containers and movement on other axes or ancestors. Record the
+  returned offsets, direction, input type (including emulation), browser,
+  viewport and result in the run's modality ledger. A missing input method
+  is `Needs Verification`, not a pass. Never record identity or report text.
+
+The [standalone reports](../ui-remediation/README.md) use the same probe with
+their own scroll root and no account.
+
 ### Authenticated closed/open mobile pair
 
 ```bash

@@ -19,9 +19,15 @@ for result labels and the baseline matrix.
 
 Change Password, Review and Brief Gene reserve a row for the fixture label.
 Check the entire password Footer fits at both capture sizes. For the long
-reports, only the demo shell scrolls; verify the final reference and Footer
-remain reachable. These
-standalone views do not represent the authenticated
-[Cases routes](../chat/README.md#authenticated-cited-cases).
+reports, only the demo shell scrolls. These standalone views do not represent
+the authenticated [Cases routes](../chat/README.md#authenticated-cited-cases).
+
+After `assert-contracts.js` passes, use the [scroll isolation probe](../chat/README.md#report-scroll-isolation)
+with owner `report` on both reports at 1190×903 and 390×844. Use a separate
+fixture session and omit the authenticated redaction steps. Tab to Back,
+press PageDown and Home, then wheel and swipe vertically over the report.
+Repeat the wheel check midway. Press End with focus inside the shell and
+verify the final reference and Footer are fully visible. Check each input
+separately and record offsets and any unsupported modalities.
 
 Inspect every PNG personally and record `filename | result (PASS/FAIL/Needs Verification) | notes` in the ignored review ledger. Only images marked `PASS` in that ledger may be offered for human review. Capturing evidence does not itself record PASS. The BriefGene fixture is the admitted `Os01g0177400` result; visual acceptance still requires the browser capture and self-review steps.

@@ -11,6 +11,7 @@ import {
 } from "vue";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { deferred } from "../helpers/mockFactories";
 import { createTestAppContext } from "../helpers/test-app-context";
 
 const mocks = vi.hoisted(() => ({
@@ -242,6 +243,55 @@ describe("Task Manager workspace", () => {
       data: "https://signed.example/results.zip",
     });
   });
+
+  it("blocks repeated cancellation without blocking a different execution", async () => {
+    const pending = deferred<void>();
+    const tasks = [13, 14].map((id) => ({
+      ...rows[2],
+      id,
+      execution_id: `turn-${id}`,
+    }));
+    mocks.cancelTask.mockReturnValue(pending.promise);
+    mocks.getTaskList.mockResolvedValue({
+      code: 200,
+      data: { gene_list: tasks, total: tasks.length },
+    });
+    const { wrapper } = mountView();
+    await flushPromises();
+    const [first, second] = wrapper.findAll("button.task-cancel-action");
+    await first.trigger("click");
+    await first.trigger("click");
+    await second.trigger("click");
+    expect(mocks.cancelTask.mock.calls).toEqual([[tasks[0]], [tasks[1]]]);
+    expect(mocks.getTaskList).toHaveBeenCalledOnce();
+    pending.resolve();
+    await flushPromises();
+    expect(mocks.error).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each(["success", "conflict"])(
+    "ignores a late cancellation %s after leaving the task manager",
+    async (outcome) => {
+      const pending = deferred<void>();
+      const task = { ...rows[2], execution_id: "turn-13" };
+      mocks.cancelTask.mockReturnValueOnce(pending.promise);
+      mocks.getTaskList.mockResolvedValueOnce({
+        code: 200,
+        data: { gene_list: [task], total: 1 },
+      });
+      const { wrapper } = mountView();
+      await flushPromises();
+      await wrapper.get("button.task-cancel-action").trigger("click");
+      expect(mocks.cancelTask).toHaveBeenCalledExactlyOnceWith(task);
+      wrapper.unmount();
+      if (outcome === "success") pending.resolve();
+      else pending.reject({ response: { status: 409 } });
+      await flushPromises();
+      expect(mocks.error).not.toHaveBeenCalled();
+      expect(mocks.getTaskList).toHaveBeenCalledOnce();
+    }
+  );
 
   it("only cancels verified active V2 tasks and never promotes a best-effort receipt", async () => {
     const task = {

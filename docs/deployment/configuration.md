@@ -15,20 +15,22 @@ Secrets are placeholders — substitute real values out-of-band on the server.
 
 ## Target topology & ports
 
-| Component                      | Port               | Role                                                                        |
-| ------------------------------ | ------------------ | --------------------------------------------------------------------------- |
-| nginx                          | `:443` (TLS)       | TLS termination + reverse proxy by path + serves the SPA                    |
-| Go service (`phytomni-server`) | `:8080`            | `/api/v1/*` + retained alias `/query/analyst/update_log`. Sole MySQL writer |
-| Bot                            | `:8000` (internal) | Go relays chat here; deployed by the Bot team                               |
-| MySQL                          | `:3306`            | `phytomni` database                                                         |
-| Redis                          | `:6379`            | Token revocation + rate limit + OBS listing cache (all fail-open)           |
+| Component                      | Port               | Role                                                              |
+| ------------------------------ | ------------------ | ----------------------------------------------------------------- |
+| nginx                          | `:443` (TLS)       | TLS termination + reverse proxy by path + serves the SPA          |
+| Go service (`phytomni-server`) | `:8080`            | `/api/v1/*` including V2 execution events. Sole MySQL writer      |
+| Bot                            | `:8000` (internal) | Go relays chat here; deployed by the Bot team                     |
+| MySQL                          | `:3306`            | `phytomni` database                                               |
+| Redis                          | `:6379`            | Token revocation + rate limit + OBS listing cache (all fail-open) |
 
-## Secret injection from the environment (optional)
+## Secret injection from the environment
 
 Three secrets can be injected from the environment instead of `app.yml`, for
 12-factor / secret-manager delivery. **When the env var is unset or empty, the
 `app.yml` value wins** — leaving the environment untouched (or setting an empty
 string) keeps file-based config. Only a **non-empty** env value overrides the file.
+The V2 service identity is separate and **required** at startup; it has no
+file-based default. See [V2 configuration](#unified-execution-runtime-v2-environment-flags).
 
 | Env var                      | Overrides                             | Mechanism                                                               |
 | ---------------------------- | ------------------------------------- | ----------------------------------------------------------------------- |
@@ -68,8 +70,8 @@ document_export:
   font_dir: "/opt/phytomni/report-fonts"
 ```
 
-This server-side-only directory supplies the four genuine Times New Roman
-faces required by cited PDF exports:
+This server-side-only directory supplies the preferred Times New Roman faces
+for cited PDF exports:
 
 - `times.ttf` — regular
 - `timesbd.ttf` — bold
@@ -78,17 +80,14 @@ faces required by cited PDF exports:
 
 Operations is responsible for obtaining these files from an authorized source,
 retaining the applicable provenance and license records, and keeping the font
-binaries outside the repository. The service does not download fonts or
-silently substitute Times-Roman, DejaVu, the embedded CJK face, or another
-serif font. The existing embedded CJK face remains available only for script
-coverage when Times New Roman lacks a glyph.
+binaries outside the repository. The service does not download fonts.
 
-The directory is read and validated on the first cited PDF request, then its
-success or failure is cached until process restart. A missing, malformed,
-misidentified, duplicate-role, or non-embeddable face causes that cited PDF
-export to fail with a controlled error; it does not block service startup or
-ordinary Chat exports. Resource changes therefore require a service restart.
-The browser cannot supply or override the directory or font bytes.
+At runtime, the cited PDF exporter loads each valid face independently.
+Missing or invalid faces are skipped. Unavailable glyphs can use fallback
+fonts or a Unicode escape rather than failing the whole download. Restart
+the service after replacing font resources: the loaded set, including a
+partial set, is cached by directory. The browser cannot supply or override
+the directory or font bytes.
 
 For each face, the loader checks embedding rights on the bytes it read, writes
 those exact bytes to an owner-only (`0600`) temporary validation snapshot, and
@@ -102,13 +101,14 @@ DOCX output specifies Times New Roman by family name and does not embed these
 files. Any environment used for Word-compatible visual acceptance must install
 the same authorized family separately.
 
-For local Go tests that exercise genuine font loading, point the process-only
-test resource variable at an authorized directory:
+#### Report font tests
+
+From the repository root, export the test resource variable in the shell
+that will run the gate. Replace the example path with an authorized directory:
 
 ```bash
-PHYTOMNI_REPORT_FONT_DIR=/path/to/authorized/fonts \
-  GOCACHE=/tmp/phytomni-review-export-go \
-  go test ./common/document_format/mdoc -run 'TestFont' -count=1
+export PHYTOMNI_REPORT_FONT_DIR=/path/to/authorized/fonts
+(cd apps/server && go test ./common/document_format/mdoc -run '^TestFontLoaderGenuine(TimesNewRomanRoles|GlyphCoverage)$' -count=1)
 ```
 
 `PHYTOMNI_REPORT_FONT_DIR` is only a test input; it does not override the
@@ -257,9 +257,9 @@ client addresses.
 ```yaml
 ratelimit:
   enabled: false # master switch; default OFF (dark launch)
-  login: { limit: 60, window: 60s } # per-IP on /auth/sessions
-  register: { limit: 10, window: 1h } # per-IP on /auth/registrations
-  query: { limit: 30, window: 60s } # per-user on /query
+  login: { limit: 60, window: 60s } # per-IP on /api/v1/auth/sessions
+  register: { limit: 10, window: 1h } # per-IP on /api/v1/auth/registrations
+  query: { limit: 30, window: 60s } # per-user, including chat sends
 ```
 
 Leave `false` for zero behavior change. Redis down ⇒ always allow (auth never
@@ -334,9 +334,6 @@ bot:
   key_audit_redact: true
   history_dual_read: false # observation path; legacy/projection fallback remains primary
   upload_public_origin: "http://localhost:8000" # exact browser-reachable Bot origin; never derive from base_url
-  max_upload_file_bytes: 26214400 # 25 MiB per file (matches Bot /v1/files 413)
-  max_upload_file_count: 10
-  max_upload_total_bytes: 52428800 # 50 MiB per request
 ```
 
 `bot.max_query_chars` counts decoded Unicode code points in the current user
@@ -379,23 +376,18 @@ headers required by `obs-multipart-v2`; it must expose only documented
 requests. CORS is a Bot deployment setting, not a reason to place cloud
 credentials in Web configuration.
 
-When enabled after the coordinated acceptance, the browser uses `/api/v1/files`
-only for bounded JSON create/renew control calls and sends parts directly to
-Bot. Huawei AK/SK, account credentials, OBS upload IDs, object keys, and full
-file bodies remain outside both the browser and Web Go. The Bot contract owns
+When uploads are enabled, the browser uses `POST /api/v1/files` to create
+an upload and `POST /api/v1/files/{asset_id}/capability` to renew access.
+These are bounded JSON requests. The browser reads the selected file in
+parts and sends them directly to Bot. Web Go never relays file bodies.
+Huawei AK/SK, cloud account credentials, OBS upload IDs and object keys
+stay out of both the browser and Web Go. The Bot contract owns
 the 10 GiB inclusive file limit, part sizing, concurrency, persistence, cleanup,
 and Agent resolution; there is no separate small-file API.
 
-The `max_upload_file_bytes`, `max_upload_file_count`, and
-`max_upload_total_bytes` keys are legacy synchronous `/query` body limits while
-the old relay is still present in this checkout. They do not enable resumable
-biological uploads and must not be raised as a substitute for the breaking
-protocol cutover. Once the cutover is accepted, the legacy body relay and these
-keys are removed together.
-
-The current legacy relay key `ptm_<web>` must carry the `agents` and `relay:obs`
+The Web service key must carry the `agents` and `relay:obs`
 scopes; the Bot must run with `RELAY_ENABLED=true` or relay downloads 404. For
-the breaking upload cutover, the Web service principal additionally needs the
+resumable uploads, the Web service principal additionally needs the
 Bot-owned `files:delegate` scope for JSON create/renew calls; the browser's
 short-lived upload capability is a separate data-plane credential. See
 [`operations.md`](operations.md).

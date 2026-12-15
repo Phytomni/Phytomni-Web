@@ -34,6 +34,7 @@ def _canonical_agent_arguments_source() -> str:
             'args["obs_file_list"] = []string{}',
             'args["obs_file_list"] = []string{}',
             'args["obs_file_list"] = []string{}',
+            'args["obs_file_list"] = []string{}',
             "",
         )
     )
@@ -162,6 +163,17 @@ class ResumableUploadBoundaryTests(unittest.TestCase):
                 violations = checker.check(tmp_path)
 
                 self.assertTrue(any("native attachment field" in item for item in violations))
+
+    def test_missing_chat_family_assignment_is_rejected(self):
+        tmp_path = self._tmp_root()
+        checker = _clean_root(tmp_path)
+        source = tmp_path / checker.CANONICAL_AGENT_ARGUMENTS_PATH
+        source.write_text(
+            _canonical_agent_arguments_source().removesuffix('args["obs_file_list"] = []string{}\n'),
+            encoding="utf-8",
+        )
+
+        self.assertTrue(any("canonical assignment count" in item for item in checker.check(tmp_path)))
 
     def test_duplicate_canonical_assignment_is_rejected(self):
         tmp_path = self._tmp_root()

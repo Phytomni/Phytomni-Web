@@ -4,17 +4,13 @@ import type { ChatMessage, ChatUIState } from "../types";
 export function resolveCancellableTaskRowId(
   chatState: ChatUIState
 ): string | null {
-  const messages = chatState.renderedChat?.messages ?? [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const row = messages[index];
-    if (row.role !== "assistant") continue;
-    try {
-      return normalizePositiveTaskRowId(row.id ?? "");
-    } catch {
-      continue;
-    }
+  const row = chatState.renderedChat?.messages.at(-1);
+  if (row?.role !== "assistant") return null;
+  try {
+    return normalizePositiveTaskRowId(row.id ?? "");
+  } catch {
+    return null;
   }
-  return null;
 }
 
 export function applyCancelledTaskDraft(
@@ -25,6 +21,7 @@ export function applyCancelledTaskDraft(
   const messages = chatState.renderedChat?.messages;
   if (!messages) return null;
   const message = messages.find((row) => {
+    if (row.role !== "assistant") return false;
     try {
       return normalizePositiveTaskRowId(row.id ?? "") === rowId;
     } catch {
