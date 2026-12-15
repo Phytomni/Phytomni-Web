@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { mountWithApp } from "../helpers/test-app-context";
@@ -110,6 +110,60 @@ describe("ScientificMarkdown completed surfaces", () => {
       /max-width:\s*100%[\s\S]*overflow-x:\s*auto/
     );
   });
+
+  it.each(["chat", "reading", "artifact", "document"] as const)(
+    "keeps %s tables on theme when XMarkdown loads its light defaults last",
+    async (surface) => {
+      const style = document.createElement("style");
+      const tokens = readFileSync(
+        resolve(__dirname, "../../src/styles/tokens.css"),
+        "utf8"
+      );
+      // Reproduce the lazy route's cascade without depending on vendor chunk names.
+      style.textContent = `${tokens}\n${MARKDOWN_CSS}
+        .elx-xmarkdown-container { --el-fill-color-lighter: #fafafa; }
+        .elx-xmarkdown-container th, .elx-xmarkdown-container td { border: 1px solid #ddd; }
+        .elx-xmarkdown-container th { background-color: white; }
+        .elx-xmarkdown-container tbody tr:nth-child(odd) { background-color: var(--el-fill-color-lighter); }
+        .elx-xmarkdown-container tbody tr:nth-child(2n) { background-color: white; }
+      `;
+      const host = document.createElement("div");
+      document.head.append(style);
+      document.body.append(host);
+      const wrapper = mountWithApp(ScientificMarkdown, {
+        attachTo: host,
+        props: { surface, source: "| Item |\n| --- |\n| A |\n| B |" },
+      });
+      try {
+        await vi.dynamicImportSettled();
+        for (const theme of ["dark", "light"]) {
+          host.className = `theme-${theme}`;
+          const token = (name: string) =>
+            getComputedStyle(host).getPropertyValue(`--phy-color-${name}`);
+          const header = wrapper.get("th").element;
+          expect
+            .soft(getComputedStyle(header).backgroundColor)
+            .toBe(token("fill-subtle"));
+          const rows = wrapper.findAll("tbody tr");
+          expect(rows).toHaveLength(2);
+          for (const row of rows) {
+            expect
+              .soft(getComputedStyle(row.element).backgroundColor)
+              .toBe(token("bg-elevated"));
+          }
+          for (const cell of wrapper.findAll("th, td")) {
+            const computed = getComputedStyle(cell.element);
+            expect.soft(computed.color).toBe(token("text"));
+            expect.soft(computed.borderColor).toBe(token("border-subtle"));
+          }
+        }
+      } finally {
+        wrapper.unmount();
+        host.remove();
+        style.remove();
+      }
+    }
+  );
 
   it("forces artifact and document skins to collapse the same inherited pre-wrap", () => {
     const sharedRoot = cssRuleBody(
