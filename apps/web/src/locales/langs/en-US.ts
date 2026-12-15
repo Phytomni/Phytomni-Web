@@ -352,6 +352,7 @@ export default {
     send: "Send",
     newChat: "Start New",
     openNavigation: "Open navigation",
+    backToTop: "Back to top",
     expandNavigation: "Expand navigation",
     collapseNavigation: "Collapse navigation",
     exploreAgent: "Explore Agents",

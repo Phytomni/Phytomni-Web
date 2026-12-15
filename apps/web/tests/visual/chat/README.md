@@ -432,6 +432,12 @@ agent-browser --session phy-v2-auth eval 'window.finishScroll()'
   (e.g. `page.mouse.wheel(400, 0)` over the visible part of the table),
   reverse to the start, then swipe left. Check that the last column is
   reachable. Recheck the last reference and Ask button.
+- After scrolling more than 200 px, wait for the Back to top button in
+  the header and rerun `assert-cited-case.js` after redaction. Check both
+  horizontal table positions. Verify the button clears the report, the
+  Ask action and header controls. Click or keyboard-activate it and check
+  the transcript returns to zero without moving the sidebar or leaving the
+  case. Record overlap independently of scroll reachability.
 - For each gesture take a new baseline. The probe rejects no movement,
   replaced containers and movement on other axes or ancestors. Record the
   returned offsets, direction, input type (including emulation), browser,

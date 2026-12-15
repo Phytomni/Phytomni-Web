@@ -60,5 +60,24 @@
     rect.bottom > window.innerHeight + 1
   )
     throw new Error("case action outside its reserved space");
+  const backtop = root.querySelector(".el-backtop")?.getBoundingClientRect();
+  if (backtop) {
+    const overlaps = (box) =>
+      backtop.left < box.right &&
+      backtop.right > box.left &&
+      backtop.top < box.bottom &&
+      backtop.bottom > box.top;
+    if (
+      backtop.width <= 0 ||
+      backtop.height <= 0 ||
+      backtop.left < 0 ||
+      backtop.right > window.innerWidth ||
+      backtop.top < 0 ||
+      backtop.bottom > window.innerHeight ||
+      overlaps(transcript.getBoundingClientRect()) ||
+      overlaps(rect)
+    )
+      throw new Error("case back-to-top control outside its reserved space");
+  }
   return { pass: true, references };
 })();

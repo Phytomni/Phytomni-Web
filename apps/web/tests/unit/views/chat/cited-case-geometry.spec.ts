@@ -3,7 +3,12 @@ import { resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
-function check(path = "/cases/review-agent", extraScroll = 0, nested = false) {
+function check(
+  path = "/cases/review-agent",
+  extraScroll = 0,
+  nested = false,
+  backtop?: DOMRect
+) {
   const page = document.implementation.createHTMLDocument();
   page.body.innerHTML = `
     <div data-testid="chat-root" data-chat-state="populated">
@@ -41,6 +46,12 @@ function check(path = "/cases/review-agent", extraScroll = 0, nested = false) {
   });
   transcript.getBoundingClientRect = () => new DOMRect(0, 0, 400, 700);
   ask.getBoundingClientRect = () => new DOMRect(100, 720, 200, 48);
+  if (backtop) {
+    const control = page.createElement("div");
+    control.className = "el-backtop";
+    control.getBoundingClientRect = () => backtop;
+    stack.append(control);
+  }
   const script = readFileSync(
     resolve(__dirname, "../../../visual/chat/assert-cited-case.js"),
     "utf8"
@@ -54,6 +65,21 @@ function check(path = "/cases/review-agent", extraScroll = 0, nested = false) {
 }
 
 describe("authenticated cited case checks", () => {
+  it("rejects a back-to-top control covering the report or the Ask action", () => {
+    for (const rect of [
+      new DOMRect(320, 680, 40, 40),
+      new DOMRect(290, 720, 40, 40),
+    ]) {
+      expect(() => check(undefined, 0, false, rect)).toThrow(/back-to-top/);
+    }
+  });
+
+  it("allows a visible control outside both the report and the Ask action", () => {
+    expect(
+      check(undefined, 0, false, new DOMRect(320, 724, 40, 40))
+    ).toMatchObject({ pass: true });
+  });
+
   it("accepts a bounded transcript with the matching case", () => {
     expect(check()).toMatchObject({ pass: true, references: 1 });
   });

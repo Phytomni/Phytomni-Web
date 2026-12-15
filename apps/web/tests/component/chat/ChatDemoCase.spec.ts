@@ -199,7 +199,7 @@ async function mountChatView(path: string) {
         ElTour: true,
         ElTourStep: true,
         ElDialog: true,
-        ElBacktop: true,
+        ElBacktop: false,
       },
     },
   });
@@ -222,6 +222,31 @@ afterEach(() => {
 });
 
 describe("ChatView demo case tapes", () => {
+  it("returns the transcript to the top from the header without leaving the case", async () => {
+    const { wrapper, router } = await mountChatView("/cases/review-agent");
+    try {
+      const transcript = wrapper.get<HTMLElement>(
+        '[data-testid="chat-transcript"]'
+      );
+      const backtop = 'header button[aria-label="Back to top"]';
+      expect(wrapper.find(backtop).exists()).toBe(false);
+      transcript.element.scrollTop = 600;
+      await transcript.trigger("scroll");
+      const scrollTo = vi.fn();
+      transcript.element.scrollTo = scrollTo;
+      await wrapper.get(backtop).trigger("click");
+      expect(scrollTo).toHaveBeenCalledWith(
+        expect.objectContaining({ top: 0 })
+      );
+      expect(router.currentRoute.value.path).toBe("/cases/review-agent");
+      expect(
+        wrapper.find('[data-testid="chat-demo-ask-button"]').exists()
+      ).toBe(true);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it.each(["review", "brief-gene"])(
     "restores Cases and the original draft on Back from %s",
     async (key) => {
