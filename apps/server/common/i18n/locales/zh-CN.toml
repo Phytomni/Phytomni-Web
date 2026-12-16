@@ -111,6 +111,9 @@ no_admin = "无管理员或超级管理员权限"
 user_list_failed = "查询用户列表失败"
 password_format_invalid = "密码格式无效"
 change_password_failed = "修改密码失败"
+update_forbidden = "您无权修改该用户"
+update_target_not_found = "要修改的用户不存在"
+update_failed = "修改用户失败"
 
 [user_admin]
 not_admin_create = "您不是管理员，无法创建用户"

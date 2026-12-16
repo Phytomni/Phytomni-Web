@@ -8,6 +8,7 @@
 package middleware
 
 import (
+	"errors"
 	"net/http"
 
 	"phytomni-server/common/i18n"
@@ -15,6 +16,7 @@ import (
 	"phytomni-server/model"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // firstLoginAllowedPaths lists the only paths a first-login user may hit.
@@ -52,6 +54,14 @@ func LoginStatusMiddleware() gin.HandlerFunc {
 		var user model.User
 		if err := model.DB(ctx).Select("first_login_status").
 			Where("email = ?", username).First(&user).Error; err != nil {
+			// This lookup precedes the user update handler's own operator check.
+			if ctx.Request.Method == http.MethodPut && ctx.FullPath() == "/api/v1/users/:id/permissions" && errors.Is(err, gorm.ErrRecordNotFound) {
+				ctx.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"code":    http.StatusForbidden,
+					"message": i18n.T(ctx, "permission.update_forbidden"),
+				})
+				return
+			}
 			rxLog.Sugar().Errorw("first_login_gate user lookup failed",
 				"username", username, "err", err)
 			ctx.JSON(http.StatusInternalServerError, gin.H{

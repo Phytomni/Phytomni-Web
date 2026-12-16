@@ -111,6 +111,9 @@ no_admin = "no administrator or super administrator permission"
 user_list_failed = "failed to query user list"
 password_format_invalid = "invalid password format"
 change_password_failed = "failed to change password"
+update_forbidden = "you are not allowed to update this user"
+update_target_not_found = "the user to update does not exist"
+update_failed = "failed to update the user"
 
 [user_admin]
 not_admin_create = "you are not an administrator and cannot create users"
