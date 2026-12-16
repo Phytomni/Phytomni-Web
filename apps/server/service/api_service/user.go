@@ -203,23 +203,68 @@ func (ps *Service) GetUserList(ctx *gin.Context, current, size int, code string)
 	return nil, 0, 0, nil
 }
 
-func (ps *Service) ModifyPermission(ctx context.Context, name string, userId int, code, phone, organization, position string, chatLimit int) (int, error) {
+var (
+	ErrUserUpdateForbidden      = stdErrors.New("not authorized to update this user")
+	ErrUserUpdateTargetNotFound = stdErrors.New("user to update not found")
+)
 
-	if code != "user" && code != "vip_user" && code != "admin" && code != "guest" {
-		return 0, errors.New("invalid permission format, no such permission")
+func userUpdateOperatorRole(ctx context.Context, email string) (string, error) {
+	if email == "" {
+		return "", ErrUserUpdateForbidden
 	}
-
-	db := model.DB(ctx).Model(&model.User{}).Debug()
-
-	var adminUser *model.User
-	if db.Where("email = ?", name).First(&adminUser); adminUser.Code != "admin" && adminUser.Code != "super_admin" {
-		return 0, errors.New("you are not allowed to modify user permissions, please notify an administrator")
+	var operator model.User
+	err := model.DB(ctx).Select("code").Where("email = ?", email).First(&operator).Error
+	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+		return "", ErrUserUpdateForbidden
 	}
+	if err != nil {
+		return "", err
+	}
+	if operator.Code != "admin" && operator.Code != "super_admin" {
+		return "", ErrUserUpdateForbidden
+	}
+	return operator.Code, nil
+}
 
-	if adminUser.Code == "admin" {
-		if code != "user" && code != "vip_user" && code != "guest" {
-			return 0, errors.New("you are not allowed to grant this permission")
-		}
+// The same role boundary applies to the current account and the proposed grant.
+func canManageUserRole(operator, role string) bool {
+	switch role {
+	case "admin":
+		return operator == "super_admin"
+	case "vip_user", "user", "guest":
+		return operator == "admin" || operator == "super_admin"
+	default:
+		return false
+	}
+}
+
+// AuthorizeUserUpdate checks the operator before looking up a target for either write.
+func (ps *Service) AuthorizeUserUpdate(ctx context.Context, operatorEmail string, targetUserID int) error {
+	role, err := userUpdateOperatorRole(ctx, operatorEmail)
+	if err != nil {
+		return err
+	}
+	var target model.User
+	err = model.DB(ctx).Select("code").Where("id = ?", targetUserID).First(&target).Error
+	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrUserUpdateTargetNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !canManageUserRole(role, target.Code) {
+		return ErrUserUpdateForbidden
+	}
+	return nil
+}
+
+func (ps *Service) ModifyPermission(ctx context.Context, name string, userId int, code, phone, organization, position string, chatLimit *int) (int, error) {
+	role, err := userUpdateOperatorRole(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	if !canManageUserRole(role, code) {
+		return 0, ErrUserUpdateForbidden
 	}
 
 	descriptionMap := map[string]string{
@@ -239,11 +284,11 @@ func (ps *Service) ModifyPermission(ctx context.Context, name string, userId int
 		"position":     position,
 	}
 
-	if code == "guest" {
-		updateData["chat_limit"] = chatLimit
+	if code == "guest" && chatLimit != nil {
+		updateData["chat_limit"] = *chatLimit
 	}
 
-	result := db.Model(&model.User{}).Where("id = ?", userId).Updates(updateData)
+	result := model.DB(ctx).Model(&model.User{}).Where("id = ?", userId).Updates(updateData)
 	if result.Error != nil {
 		return 0, result.Error
 	}

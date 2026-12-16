@@ -1,9 +1,12 @@
 package api_handler
 
 import (
+	"errors"
 	"net/http"
 	"phytomni-server/common"
 	"phytomni-server/common/i18n"
+	rxLog "phytomni-server/log"
+	"phytomni-server/service/api_service"
 	"phytomni-server/utils/errs"
 	"strconv"
 
@@ -90,34 +93,64 @@ func (ph *Handler) PermissionUserList(ctx *gin.Context) {
 	ctx.JSON(errs.SucResp(response))
 }
 
-func (ph *Handler) ModifyPermission(ctx *gin.Context) {
+func writeUserUpdateError(ctx *gin.Context, err error) {
+	status, key := http.StatusInternalServerError, "permission.update_failed"
+	switch {
+	case errors.Is(err, api_service.ErrUserUpdateForbidden):
+		status, key = http.StatusForbidden, "permission.update_forbidden"
+	case errors.Is(err, api_service.ErrUserUpdateTargetNotFound):
+		status, key = http.StatusNotFound, "permission.update_target_not_found"
+	default:
+		rxLog.Sugar().Errorw("user update failed", "err", err)
+	}
+	ctx.JSON(status, gin.H{"code": status, "message": i18n.T(ctx, key)})
+}
 
-	name, _ := ctx.Get("username")
-	userId, _ := strconv.Atoi(ctx.Param("id")) // RESTful: user id from path /users/:id/permissions
+func (ph *Handler) ModifyPermission(ctx *gin.Context) {
+	name := ctx.GetString("username")
+	userId, err := strconv.Atoi(ctx.Param("id"))
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "permission.user_id_invalid")})
+		return
+	}
+	// Both writes must be authorized before parsing the form.
+	if err := ph.service.AuthorizeUserUpdate(ctx, name, userId); err != nil {
+		writeUserUpdateError(ctx, err)
+		return
+	}
+
 	code := ctx.PostForm("code")
 	password := ctx.PostForm("password")
-	phone := ctx.PostForm("phone")
-	organization := ctx.PostForm("organization")
-	position := ctx.PostForm("position")
-	chatLimit, _ := strconv.Atoi(ctx.PostForm("chat_limit"))
+	var chatLimit *int
+	if raw, present := ctx.GetPostForm("chat_limit"); code == "guest" && present {
+		// users.chat_limit is a signed MySQL INT. An omitted limit is not zero.
+		limit, err := strconv.ParseInt(raw, 10, 32)
+		if err != nil || limit < 0 {
+			ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "user_admin.chat_limit_invalid")})
+			return
+		}
+		value := int(limit)
+		chatLimit = &value
+	}
 
 	// A non-empty password means the admin is resetting this user's password.
 	if password != "" {
 		if len(password) < 8 || len(password) > 16 {
-			ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusInternalServerError, "message": i18n.T(ctx, "permission.password_format_invalid"), "token": ""})
+			ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusConflict, "message": i18n.T(ctx, "permission.password_format_invalid")})
 			return
 		}
 		if updatePass := ph.service.UpdateUserPassWord(ctx, password, userId); !updatePass {
-			ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusInternalServerError, "message": i18n.T(ctx, "permission.change_password_failed"), "token": ""})
+			ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusConflict, "message": i18n.T(ctx, "permission.change_password_failed")})
 			return
 		}
 		ctx.JSON(errs.SucResp(userId))
 		return
 	}
 
-	uId, err := ph.service.ModifyPermission(ctx, name.(string), userId, code, phone, organization, position, chatLimit)
+	uId, err := ph.service.ModifyPermission(ctx, name, userId, code,
+		ctx.PostForm("phone"), ctx.PostForm("organization"), ctx.PostForm("position"), chatLimit)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "message": i18n.TMaybe(ctx, err.Error())})
+		writeUserUpdateError(ctx, err)
 		return
 	}
 
