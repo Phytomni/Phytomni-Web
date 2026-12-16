@@ -139,8 +139,8 @@ func (ph *Handler) ModifyPermission(ctx *gin.Context) {
 			ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusConflict, "message": i18n.T(ctx, "permission.password_format_invalid")})
 			return
 		}
-		if updatePass := ph.service.UpdateUserPassWord(ctx, password, userId); !updatePass {
-			ctx.JSON(http.StatusConflict, gin.H{"code": http.StatusConflict, "message": i18n.T(ctx, "permission.change_password_failed")})
+		if err := ph.service.UpdateUserPassWord(ctx, name, password, userId); err != nil {
+			writeUserUpdateError(ctx, err)
 			return
 		}
 		ctx.JSON(errs.SucResp(userId))

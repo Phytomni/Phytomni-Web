@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/go-errors/errors"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrAgentPermissionUserNotFound = stdErrors.New("agent permission user not found")
@@ -208,12 +209,12 @@ var (
 	ErrUserUpdateTargetNotFound = stdErrors.New("user to update not found")
 )
 
-func userUpdateOperatorRole(ctx context.Context, email string) (string, error) {
+func userUpdateOperatorRole(db *gorm.DB, email string) (string, error) {
 	if email == "" {
 		return "", ErrUserUpdateForbidden
 	}
 	var operator model.User
-	err := model.DB(ctx).Select("code").Where("email = ?", email).First(&operator).Error
+	err := db.Select("code").Where("email = ?", email).First(&operator).Error
 	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
 		return "", ErrUserUpdateForbidden
 	}
@@ -238,35 +239,63 @@ func canManageUserRole(operator, role string) bool {
 	}
 }
 
-// AuthorizeUserUpdate checks the operator before looking up a target for either write.
-func (ps *Service) AuthorizeUserUpdate(ctx context.Context, operatorEmail string, targetUserID int) error {
-	role, err := userUpdateOperatorRole(ctx, operatorEmail)
+func authorizedUserUpdateTarget(db *gorm.DB, operatorEmail string, targetUserID int, grant *string) (string, error) {
+	role, err := userUpdateOperatorRole(db, operatorEmail)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if grant != nil && !canManageUserRole(role, *grant) {
+		return "", ErrUserUpdateForbidden
 	}
 	var target model.User
-	err = model.DB(ctx).Select("code").Where("id = ?", targetUserID).First(&target).Error
+	err = db.Select("code", "email").Where("id = ?", targetUserID).First(&target).Error
 	if stdErrors.Is(err, gorm.ErrRecordNotFound) {
-		return ErrUserUpdateTargetNotFound
+		return "", ErrUserUpdateTargetNotFound
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !canManageUserRole(role, target.Code) {
-		return ErrUserUpdateForbidden
+		return "", ErrUserUpdateForbidden
 	}
-	return nil
+	return target.Email, nil
+}
+
+// AuthorizeUserUpdate rejects unauthorized requests before parsing the form.
+func (ps *Service) AuthorizeUserUpdate(ctx context.Context, operatorEmail string, targetUserID int) error {
+	_, err := authorizedUserUpdateTarget(model.DB(ctx), operatorEmail, targetUserID, nil)
+	return err
+}
+
+func updateManagedUser(ctx context.Context, operatorEmail string, id int, grant *string, changes map[string]any) (string, error) {
+	var targetEmail string
+	err := model.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		// Reuse the locking clause for both reads, not their individual WHERE conditions.
+		locked := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Session(&gorm.Session{})
+		email, err := authorizedUserUpdateTarget(locked, operatorEmail, id, grant)
+		if err != nil {
+			return err
+		}
+		targetEmail = email
+		if grant != nil {
+			changes["code"] = *grant
+		}
+		if _, changesPassword := changes["password"]; changesPassword {
+			changes["password_change_at"] = time.Now()
+		}
+		result := tx.Model(&model.User{}).Where("id = ?", id).Updates(changes)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return errors.New("failed to update user info, no change")
+		}
+		return nil
+	})
+	return targetEmail, err
 }
 
 func (ps *Service) ModifyPermission(ctx context.Context, name string, userId int, code, phone, organization, position string, chatLimit *int) (int, error) {
-	role, err := userUpdateOperatorRole(ctx, name)
-	if err != nil {
-		return 0, err
-	}
-	if !canManageUserRole(role, code) {
-		return 0, ErrUserUpdateForbidden
-	}
-
 	descriptionMap := map[string]string{
 		"admin":    "Administrator",
 		"vip_user": "VIP User",
@@ -276,7 +305,6 @@ func (ps *Service) ModifyPermission(ctx context.Context, name string, userId int
 	description := descriptionMap[code]
 
 	updateData := map[string]interface{}{
-		"code":         code,
 		"description":  description,
 		"updated_at":   time.Now(),
 		"phone":        phone,
@@ -288,12 +316,8 @@ func (ps *Service) ModifyPermission(ctx context.Context, name string, userId int
 		updateData["chat_limit"] = *chatLimit
 	}
 
-	result := model.DB(ctx).Model(&model.User{}).Where("id = ?", userId).Updates(updateData)
-	if result.Error != nil {
-		return 0, result.Error
-	}
-	if result.RowsAffected == 0 {
-		return 0, errors.New("failed to update user info, no change")
+	if _, err := updateManagedUser(ctx, name, userId, &code, updateData); err != nil {
+		return 0, err
 	}
 
 	return userId, nil
