@@ -42,14 +42,8 @@ func buildUserUpdateEnv(t *testing.T) *gin.Engine {
 	return engine
 }
 
-func putUserUpdate(t *testing.T, engine *gin.Engine, operator, targetID string, form url.Values, want int) {
+func sendUserUpdate(t *testing.T, engine *gin.Engine, operator, targetID string, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
-	var before []model.User
-	if want != http.StatusOK {
-		if err := model.Default().Order("id").Find(&before).Error; err != nil {
-			t.Fatal(err)
-		}
-	}
 	token, err := middleware.GenerateToken(operator + "@example.test")
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +57,18 @@ func putUserUpdate(t *testing.T, engine *gin.Engine, operator, targetID string, 
 	if operator != "missing" {
 		waitForOperationLogCount(t, model.Default(), request.URL.Path, 1)
 	}
+	return response
+}
+
+func putUserUpdate(t *testing.T, engine *gin.Engine, operator, targetID string, form url.Values, want int) {
+	t.Helper()
+	var before []model.User
+	if want != http.StatusOK {
+		if err := model.Default().Order("id").Find(&before).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	response := sendUserUpdate(t, engine, operator, targetID, form)
 	if response.Code != want {
 		t.Errorf("status = %d, want %d", response.Code, want)
 	}
@@ -165,6 +171,7 @@ func TestUserUpdateRejections(t *testing.T) {
 		{"restricted grant", "admin", "7", url.Values{"code": {"admin"}}, http.StatusForbidden},
 		{"protected grant", "super_admin", "7", url.Values{"code": {"super_admin"}}, http.StatusForbidden},
 		{"invalid limit with password", "admin", "7", url.Values{"code": {"guest"}, "chat_limit": {""}, "password": {updatedPassword}}, http.StatusBadRequest},
+		{"invalid password length", "admin", "7", url.Values{"password": {"short"}}, http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			putUserUpdate(t, buildUserUpdateEnv(t), tc.operator, tc.id, tc.form, tc.want)
@@ -193,7 +200,7 @@ func TestUserUpdateLookupFailure(t *testing.T) {
 			engine := buildUserUpdateEnv(t)
 			lookups := 0
 			err := model.Default().Callback().Query().Before("gorm:query").Register("test:role_lookup", func(tx *gorm.DB) {
-				if len(tx.Statement.Selects) == 1 && tx.Statement.Selects[0] == "code" {
+				if len(tx.Statement.Selects) > 0 && tx.Statement.Selects[0] == "code" {
 					lookups++
 					if lookups == failAt {
 						tx.AddError(errors.New("injected database failure"))
@@ -206,6 +213,61 @@ func TestUserUpdateLookupFailure(t *testing.T) {
 			putUserUpdate(t, engine, "admin", updateTargets["guest"], url.Values{"password": {updatedPassword}}, http.StatusInternalServerError)
 		})
 	}
+}
+
+func TestUserUpdateRechecksRolesAtWrite(t *testing.T) {
+	for _, tc := range []struct {
+		name, account, newRole string
+	}{
+		{"operator changed", "admin", "user"},
+		{"target changed", "guest", "admin"},
+	} {
+		for kind, form := range map[string]url.Values{
+			"password": {"password": {updatedPassword}},
+			"profile":  {"code": {"user"}, "phone": {"123"}},
+		} {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				engine := buildUserUpdateEnv(t)
+				id := updateTargets["guest"]
+				want := loadUser(t, id)
+				if tc.account == "guest" {
+					want.Code = tc.newRole
+				}
+
+				// Commit the competing change immediately after the preflight target read.
+				changed := false
+				err := model.Default().Callback().Query().After("gorm:query").Register("test:change_role", func(tx *gorm.DB) {
+					target, ok := tx.Statement.Dest.(*model.User)
+					if changed || !ok || target.Code != "guest" {
+						return
+					}
+					changed = true
+					if err := tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE users SET code = ? WHERE id = ?", tc.newRole, updateTargets[tc.account]).Error; err != nil {
+						t.Fatal(err)
+					}
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				response := sendUserUpdate(t, engine, "admin", id, form)
+				if !changed || response.Code != http.StatusForbidden {
+					t.Errorf("role change applied = %v, status = %d, want 403", changed, response.Code)
+				}
+				if !reflect.DeepEqual(want, loadUser(t, id)) {
+					t.Error("account changed beyond the competing role update")
+				}
+			})
+		}
+	}
+}
+
+func TestUserUpdatePasswordWriteFailure(t *testing.T) {
+	engine := buildUserUpdateEnv(t)
+	if err := model.Default().Exec(`CREATE TRIGGER reject_reset BEFORE UPDATE OF password ON users
+		BEGIN SELECT RAISE(ABORT, 'injected database failure'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	putUserUpdate(t, engine, "admin", updateTargets["guest"], url.Values{"password": {updatedPassword}}, http.StatusInternalServerError)
 }
 
 func TestUserUpdateChatLimit(t *testing.T) {
