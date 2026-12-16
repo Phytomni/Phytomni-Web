@@ -183,11 +183,24 @@ The endpoints below do not require a token.
 
 - **URL**: `/api/v1/users/{id}/permissions`
 - **Method**: `PUT`
-- **Description**: Admin updates a user's role or password
+- **Description**: Update a managed account's role and profile, or reset its password.
+- **Authorization**: An `admin` can manage and assign `vip_user`, `user`, and
+  `guest`. A `super_admin` can also manage and assign `admin`. Both the current
+  and the requested role must be in scope. For self-service password changes,
+  use `PUT /api/v1/users/me/password`.
 - **Parameters**:
-  - `id` (int, path, required): Target user ID (migrated to URL path segment; no longer passed in request body)
-  - `code` (string, body, optional): New role code
-  - `password` (string, body, optional): Reset password
+  - `id` (int, path, required): Target user ID.
+  - `code` (string, form): Required for role and profile updates.
+  - `phone`, `organization`, `position` (strings, form): Profile fields.
+  - `chat_limit` (integer, form, optional): For `code=guest`, omit to keep
+    the stored value or supply an integer from 0 to 2147483647. An empty
+    value is invalid. Other roles ignore this field.
+  - `password` (string, form, optional): A non-empty value requests a
+    password reset only.
+- **Responses**: `200` on success. Errors use top-level `code` and `message`:
+  `400` for an invalid ID or guest limit, `403` for insufficient permissions,
+  `404` for a missing target when the operator is authorized, `409` for a
+  rejected password reset, and `500` for an internal failure.
 
 #### Admin Manually Unlock User
 
