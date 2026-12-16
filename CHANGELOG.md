@@ -13,6 +13,11 @@ Newest first.
 
 ## [Unreleased]
 
+### User administration
+
+- Enforce administrator permissions on every user update and preserve the
+  current guest chat limit when the field is omitted.
+
 ### Public registration
 
 - Public signup is closed by default. Set `auth.registration_enabled: true`
