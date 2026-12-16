@@ -2,6 +2,7 @@ package api_service
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/spf13/viper"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"phytomni-server/db"
 	"phytomni-server/utils"
@@ -382,14 +384,46 @@ func TestRegisterAddUser_StoresBcrypt(t *testing.T) {
 	}
 }
 
+func TestUserUpdateLocksBothAccountsForWrite(t *testing.T) {
+	gdb := setupUserTestDB(t)
+	if err := gdb.Exec(`INSERT INTO users (id, email, code) VALUES
+		(7, 'u@example.test', 'user'), (8, 'admin@example.test', 'admin')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	// SQLite omits FOR UPDATE from SQL, so inspect the lock requests before execution.
+	var reads []*sql.Tx
+	if err := gdb.Callback().Query().Before("gorm:query").Register("test:locked_reads", func(db *gorm.DB) {
+		lock, ok := db.Statement.Clauses["FOR"].Expression.(clause.Locking)
+		if ok && lock.Strength == "UPDATE" {
+			tx, _ := db.Statement.ConnPool.(*sql.Tx)
+			reads = append(reads, tx)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var write *sql.Tx
+	if err := gdb.Callback().Update().Before("gorm:update").Register("test:write_tx", func(db *gorm.DB) {
+		write, _ = db.Statement.ConnPool.(*sql.Tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewService().ModifyPermission(context.Background(), "admin@example.test", 7, "user", "123", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if write == nil || len(reads) != 2 || reads[0] != write || reads[1] != write {
+		t.Fatal("both role reads must request row locks in the write transaction")
+	}
+}
+
 func TestUpdateUserPassWord_StoresBcrypt(t *testing.T) {
 	gdb := setupUserTestDB(t)
-	if err := gdb.Exec(`INSERT INTO users (id, email, password, code) VALUES (7, 'u@x.com', ?, 'user')`, utils.MD5String("old")).Error; err != nil {
+	if err := gdb.Exec(`INSERT INTO users (id, email, password, code) VALUES
+		(7, 'u@x.com', ?, 'user'), (8, 'admin@example.test', '', 'admin')`, utils.MD5String("old")).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	ps := NewService()
-	if ok := ps.UpdateUserPassWord(context.Background(), "Secret12!", 7); !ok {
-		t.Fatal("admin reset returned false")
+	if err := ps.UpdateUserPassWord(context.Background(), "admin@example.test", "Secret12!", 7); err != nil {
+		t.Fatalf("admin reset: %v", err)
 	}
 	var stored string
 	gdb.Raw(`SELECT password FROM users WHERE id = 7`).Scan(&stored)
@@ -548,12 +582,13 @@ func TestWriteSites_FailClosedOnHashError(t *testing.T) {
 		gdb := setupUserTestDB(t)
 		// Seed with a known MD5; assert that a reset failure leaves the
 		// password unchanged (not overwritten with an empty hash).
-		if err := gdb.Exec(`INSERT INTO users (id, email, password, code) VALUES (7, 'u@x.com', ?, 'user')`, utils.MD5String("orig")).Error; err != nil {
+		if err := gdb.Exec(`INSERT INTO users (id, email, password, code) VALUES
+			(7, 'u@x.com', ?, 'user'), (8, 'admin@example.test', '', 'admin')`, utils.MD5String("orig")).Error; err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 		ps := NewService()
-		if ok := ps.UpdateUserPassWord(context.Background(), "Secret12!", 7); ok {
-			t.Error("admin reset must return false on hash error")
+		if err := ps.UpdateUserPassWord(context.Background(), "admin@example.test", "Secret12!", 7); err == nil {
+			t.Error("admin reset must return an error on hash failure")
 		}
 		var stored string
 		gdb.Raw(`SELECT password FROM users WHERE id = 7`).Scan(&stored)

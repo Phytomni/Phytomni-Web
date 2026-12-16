@@ -65,14 +65,15 @@ func TestModifyPassword_SetsEpoch(t *testing.T) {
 func TestUpdateUserPassWord_SetsTargetEpoch(t *testing.T) {
 	gdb := setupUserTestDB(t)
 	startCacheForService(t)
-	if err := gdb.Exec(`INSERT INTO users (id, email, password, code) VALUES (7, 'victim@x.com', ?, 'user')`,
+	if err := gdb.Exec(`INSERT INTO users (id, email, password, code) VALUES
+		(7, 'victim@x.com', ?, 'user'), (8, 'admin@example.test', '', 'admin')`,
 		utils.MD5String("old")).Error; err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	ps := NewService()
 	before := time.Now().Unix()
-	if ok := ps.UpdateUserPassWord(context.Background(), "Secret12!", 7); !ok {
-		t.Fatal("admin reset returned false")
+	if err := ps.UpdateUserPassWord(context.Background(), "admin@example.test", "Secret12!", 7); err != nil {
+		t.Fatalf("admin reset: %v", err)
 	}
 	after := time.Now().Unix()
 	epoch := rxCache.GetUserEpoch(context.Background(), "victim@x.com")
@@ -83,5 +84,25 @@ func TestUpdateUserPassWord_SetsTargetEpoch(t *testing.T) {
 	// ~now+60 and fail this band — this catches re-adding IatSkew at the SET site.
 	if epoch < before-2 || epoch > after+2 {
 		t.Errorf("epoch must be approximately now (the real event time), got %d; want in [%d, %d] — re-adding IatSkew at the SET site produces ~now+60 which fails this band", epoch, before-2, after+2)
+	}
+}
+
+func TestUpdateUserPassWord_NoEpochOnFailure(t *testing.T) {
+	gdb := setupUserTestDB(t)
+	startCacheForService(t)
+	if err := gdb.Exec(`INSERT INTO users (id, email, code) VALUES
+		(7, 'u@example.test', 'user'), (8, 'admin@example.test', 'admin')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Exec(`CREATE TRIGGER reject_reset BEFORE UPDATE OF password ON users
+		BEGIN SELECT RAISE(ABORT, 'injected database failure'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := NewService().UpdateUserPassWord(ctx, "admin@example.test", "Secret12!", 7); err == nil {
+		t.Fatal("expected write failure")
+	}
+	if rxCache.GetUserEpoch(ctx, "u@example.test") != 0 {
+		t.Error("failed password change must not revoke sessions")
 	}
 }

@@ -108,45 +108,23 @@ func (ps *Service) ModifyPassword(ctx context.Context, name, Password, newPasswo
 	return name, nil
 }
 
-func (ps *Service) UpdateUserPassWord(ctx context.Context, password string, id int) bool {
-
-	pwdHash, herr := utils.HashPassword(password)
-	if herr != nil {
-		log.Printf("failed to update user password (hash error): %v", herr)
-		return false
+func (ps *Service) UpdateUserPassWord(ctx context.Context, operatorEmail, password string, id int) error {
+	pwdHash, err := utils.HashPassword(password)
+	if err != nil {
+		return err
 	}
-	result := model.DB(ctx).Model(&model.User{}).
-		Where("id = ?", id).
-		Updates(map[string]interface{}{
-			"password":           pwdHash,
-			"password_change_at": time.Now(),
-		})
-	if result.Error != nil {
-
-		log.Printf("failed to update user password: %v", result.Error)
-		return false
+	email, err := updateManagedUser(ctx, operatorEmail, id, nil, map[string]any{"password": pwdHash})
+	if err != nil {
+		return err
 	}
-	if result.RowsAffected == 0 {
-
-		log.Printf("no user found with ID %d", id)
-		return false
-	}
-	// Resolve id→email and set the per-user epoch = now (the real event time). AuthMiddleware's
-	// iat < epoch-IatSkew comparison and GenerateToken's iat=now-IatSkew cancel so the net effect
-	// is "revoke only tokens issued before this moment". Do NOT add IatSkew here, or recovery
-	// tokens issued after the password change would be wrongly revoked. fail-open: a missing
-	// email or a Redis outage only logs; the password change itself already succeeded
-	// (the persistent floor still backstops).
-	var target model.User
-	if err := model.DB(ctx).Select("email").Where("id = ?", id).First(&target).Error; err == nil && target.Email != "" {
-		if err := rxCache.SetUserEpoch(ctx, target.Email, time.Now(), middleware.TokenLifetime); err != nil {
+	// Revoke only after commit. Use the actual event time, without IatSkew;
+	// password_change_at remains the backstop during a cache outage.
+	if email != "" {
+		if err := rxCache.SetUserEpoch(ctx, email, time.Now(), middleware.TokenLifetime); err != nil {
 			log.Printf("admin password change: failed to set revocation epoch (fail-open) id=%d: %v", id, err)
 		}
-	} else if err != nil {
-		log.Printf("admin password change: failed to resolve target email (fail-open) id=%d: %v", id, err)
 	}
-	return true
-
+	return nil
 }
 
 func (ps *Service) GetUserInfo(ctx context.Context, email string, password string) (userInfo common.UserResponse, count int64, apiErr common.Error) {
