@@ -229,7 +229,7 @@ describe("ChatView consultation handoff", () => {
     wrapper.unmount();
   });
 
-  it("does not inject consultation handoff into an existing history dialogue (?dialogue_id=...) or demo route", async () => {
+  it("does not inject consultation handoff into an existing history dialogue (?dialogue_id=...) or demo route, and clears stale handoff", async () => {
     harness.history = [{ dialogue_id: "saved", title_query: "Saved chat" }];
     stageConsultationHandoff({
       query: "Should not leak into history",
@@ -242,9 +242,42 @@ describe("ChatView consultation handoff", () => {
     ]);
     const savedState = requireChatStates().getChatState("saved");
     expect(savedState.messageInput).toBe("");
+    expect(consumeConsultationHandoff()).toBeNull();
     expect(harness.getQueryAbortable).not.toHaveBeenCalled();
     historyWrapper.unmount();
 
+    stageConsultationHandoff({
+      query: "Should not leak into missing dialogue fallback",
+      preferredMode: "instant",
+    });
+    const missingWithHistory = await mountChat("/chat?dialogue_id=missing", [
+      "ChatAgent",
+      "DigitalDesignAgent",
+    ]);
+    expect(requireChatStates().getChatState("saved").messageInput).toBe("");
+    expect(consumeConsultationHandoff()).toBeNull();
+    missingWithHistory.unmount();
+
+    harness.history = [];
+    stageConsultationHandoff({
+      query: "Should not leak into missing dialogue empty fallback",
+      preferredMode: "instant",
+    });
+    const missingEmptyHistory = await mountChat("/chat?dialogue_id=missing", [
+      "ChatAgent",
+      "DigitalDesignAgent",
+    ]);
+    const emptyStates = requireChatStates();
+    expect(
+      emptyStates.getChatState(emptyStates.currentChatId.value).messageInput
+    ).toBe("");
+    expect(consumeConsultationHandoff()).toBeNull();
+    missingEmptyHistory.unmount();
+
+    stageConsultationHandoff({
+      query: "Should not leak into demo route",
+      preferredMode: "instant",
+    });
     const demoWrapper = await mountChat("/cases/knowledge-agent", [
       "ChatAgent",
       "DigitalDesignAgent",
@@ -252,6 +285,7 @@ describe("ChatView consultation handoff", () => {
     const demoStates = requireChatStates();
     const demoState = demoStates.getChatState(demoStates.currentChatId.value);
     expect(demoState.messageInput).toBe("");
+    expect(consumeConsultationHandoff()).toBeNull();
     expect(harness.getQueryAbortable).not.toHaveBeenCalled();
     demoWrapper.unmount();
   });

@@ -90,6 +90,24 @@ describe("digital design confirmation helpers", () => {
     expect(alreadyContextualized).toBe(
       "How can I fine-tune AT1G01010 expression in ath?"
     );
+
+    const substringCollision = buildConsultationDraft({
+      question: "How does this gene regulate the auxin pathway?",
+      geneId: "AT1G01010",
+      speciesCode: "ath",
+    });
+    expect(substringCollision).toBe(
+      "How does this gene regulate the auxin pathway? (AT1G01010, ath)"
+    );
+
+    const riceSubstringCollision = buildConsultationDraft({
+      question: "Does dosage affect mosaic leaf development?",
+      geneId: "LOC_Os01g01010",
+      speciesCode: "osa",
+    });
+    expect(riceSubstringCollision).toBe(
+      "Does dosage affect mosaic leaf development? (LOC_Os01g01010, osa)"
+    );
   });
 
   it("stores consultation handoff in memory once and clears on consume or explicit clear", () => {

@@ -77,6 +77,19 @@ export function confirmationMatchesFingerprint(
   return snapshot !== null && snapshot.fingerprint === fingerprint;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function containsWholeToken(text: string, token: string): boolean {
+  if (!token) return false;
+  const pattern = new RegExp(
+    `(?:^|[^A-Za-z0-9_-])${escapeRegExp(token)}(?:$|[^A-Za-z0-9_-])`,
+    "iu"
+  );
+  return pattern.test(text);
+}
+
 export function buildConsultationDraft(input: {
   question: string;
   geneId: string;
@@ -86,12 +99,11 @@ export function buildConsultationDraft(input: {
   if (!question) return "";
   const geneId = input.geneId.trim();
   const speciesCode = input.speciesCode.trim().toLowerCase();
-  const lowered = question.toLowerCase();
   const missingContext: string[] = [];
-  if (geneId && !lowered.includes(geneId.toLowerCase())) {
+  if (geneId && !containsWholeToken(question, geneId)) {
     missingContext.push(geneId);
   }
-  if (speciesCode && !lowered.includes(speciesCode)) {
+  if (speciesCode && !containsWholeToken(question, speciesCode)) {
     missingContext.push(speciesCode);
   }
   if (missingContext.length === 0) {

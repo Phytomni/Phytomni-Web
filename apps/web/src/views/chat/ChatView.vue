@@ -950,6 +950,7 @@ import {
 } from "./composables/useChatDemoCase";
 import {
   applyConsultationHandoff,
+  clearConsultationHandoff,
   consumeConsultationHandoff,
 } from "./utils/consultation-handoff";
 import {
@@ -1190,6 +1191,8 @@ const loadUserTools = async () => {
   }
 };
 
+let isUnmounted = false;
+
 onMounted(async () => {
   updateMobileViewport();
   window.addEventListener("resize", updateMobileViewport);
@@ -1197,10 +1200,20 @@ onMounted(async () => {
   // Load permission info first
   await loadUserTools();
   await botCapabilities.load();
+  if (isUnmounted) {
+    clearConsultationHandoff();
+    return;
+  }
 
   // Fetch the history question list
   getHistoryQuestionData().then(() => {
+    if (isUnmounted) {
+      clearConsultationHandoff();
+      return;
+    }
+
     if (demoKey.value) {
+      clearConsultationHandoff();
       applyDemoTape(demoKey.value);
       return;
     }
@@ -1210,6 +1223,7 @@ onMounted(async () => {
 
     // If chatId is absent, default to a new chat
     if (urlChatId) {
+      clearConsultationHandoff();
       const chatExists = chatList.value.some(
         (chat) => chat.dialogue_id === urlChatId
       );
@@ -1248,6 +1262,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  isUnmounted = true;
   window.removeEventListener("resize", updateMobileViewport);
   pendingExecutionCancels.clear();
   chatAgentRunLifecycle.dispose();

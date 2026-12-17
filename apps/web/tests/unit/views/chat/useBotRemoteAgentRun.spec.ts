@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ref, type Component, type Ref } from "vue";
+import { nextTick, ref, type Component, type Ref } from "vue";
 
 const mockQuery = vi.hoisted(() => vi.fn());
 const mockChatQuery = vi.hoisted(() => vi.fn());
@@ -1426,6 +1426,10 @@ describe("useBotRemoteAgentRun", () => {
       await design.get('[data-test="design-gene-id"]').setValue("AT1G01010");
       await design.get('[data-test="design-species-code"]').setValue("ath");
       await design.get("form.digital-design-form").trigger("submit");
+      expect(chatRequestSpy).not.toHaveBeenCalled();
+      expect(productRequestSpy).not.toHaveBeenCalled();
+      await nextTick();
+      await design.get('[data-test="design-confirm-submit"]').trigger("click");
       expect(chatRequestSpy).not.toHaveBeenCalled();
       expect(productRequestSpy).toHaveBeenCalledTimes(1);
       expect(productRequestSpy.mock.calls[0]?.[0]).toBe("DigitalDesignAgent");

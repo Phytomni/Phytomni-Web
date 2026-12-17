@@ -464,7 +464,10 @@ import type { ChatAttachmentValidationError } from "@/views/chat/composables/use
 import { isSafeBotObsPath, type BotProgress } from "@/views/chat/botProjection";
 import type { BotLifecycleState } from "@/views/chat/streaming/botLifecycleReducer";
 import { reportPresentationFor } from "@/views/chat/utils/report-presentation";
-import { stageConsultationHandoff } from "@/views/chat/utils/consultation-handoff";
+import {
+  clearConsultationHandoff,
+  stageConsultationHandoff,
+} from "@/views/chat/utils/consultation-handoff";
 import {
   buildConsultationDraft,
   buildDigitalDesignConfirmationSnapshot,
@@ -961,6 +964,7 @@ async function editDesignInputs(): Promise<void> {
 }
 
 async function switchToConsultation(): Promise<void> {
+  if (submitLock || isSubmitting.value) return;
   const snapshot = pendingConfirmation.value;
   pendingConfirmation.value = null;
   retryableSnapshot.value = null;
@@ -972,8 +976,16 @@ async function switchToConsultation(): Promise<void> {
   if (draft) {
     stageConsultationHandoff({ query: draft, preferredMode: "instant" });
   }
-  remoteLifecycle.dispose();
-  await router.push({ name: "chat" });
+  try {
+    const failure = await router.push({ name: "chat" });
+    if (failure) {
+      clearConsultationHandoff();
+      return;
+    }
+    remoteLifecycle.dispose();
+  } catch {
+    clearConsultationHandoff();
+  }
 }
 
 function cancelDesign(): void {
@@ -1339,6 +1351,11 @@ onBeforeUnmount(() => {
 
   .digital-design-resolver-grid {
     grid-template-columns: 1fr;
+  }
+
+  .digital-design-confirmation__summary > div {
+    grid-template-columns: 1fr;
+    gap: var(--phy-space-4);
   }
 }
 </style>

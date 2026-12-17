@@ -105,6 +105,7 @@ const mocks = vi.hoisted(() => {
     getTaskLifecycle: vi.fn(),
     routerBack: vi.fn(),
     routerPush: vi.fn().mockResolvedValue(undefined),
+    routeQuery: {} as Record<string, string>,
   };
 });
 
@@ -143,7 +144,7 @@ vi.mock("@/views/chat/composables/useResumableUploads", () => ({
 
 vi.mock("vue-router", () => ({
   useRouter: () => ({ back: mocks.routerBack, push: mocks.routerPush }),
-  useRoute: () => ({ query: {} }),
+  useRoute: () => ({ query: mocks.routeQuery }),
 }));
 
 function resetMocks(): void {
@@ -167,8 +168,29 @@ function resetMocks(): void {
   });
   mocks.submit.mockReset();
   mocks.submit.mockResolvedValue(null);
+  mocks.getTaskLifecycle.mockReset();
+  mocks.getTaskLifecycle.mockResolvedValue({
+    code: 200,
+    data: {
+      id: 19,
+      phase: "RUNNING",
+      terminal: false,
+      child_task_count: 0,
+      child_work_accepted: false,
+      report_revision: 0,
+      artifact_summary: {
+        image_count: 0,
+        output_directory_count: 0,
+        has_report: false,
+      },
+      reconciliation: "FRESH",
+      tracking_degraded: false,
+      error_code: null,
+    },
+  });
   mocks.routerPush.mockReset();
   mocks.routerPush.mockResolvedValue(undefined);
+  mocks.routeQuery = {};
   mocks.chatState.fileList = [];
   mocks.uploadQueue.hasBlockingUploads = ref(false);
   mocks.uploadQueue.completedAssetIds = ref([]);
@@ -186,7 +208,7 @@ function mountView(state?: BotLifecycleState) {
       stubs: {
         ResearchArtifactShell: {
           template:
-            '<section data-test="artifact-shell"><slot name="content"/><slot name="activity"/></section>',
+            '<section data-test="artifact-shell"><button data-test="design-reset" @click="$emit(\'action\', \'reset\')">reset</button><slot name="content"/><slot name="activity"/></section>',
         },
         BotReportState: {
           template: '<div data-test="bot-report-state" />',
@@ -470,10 +492,89 @@ describe("DigitalDesignAgentView pre-submit confirmation", () => {
     wrapper.unmount();
   });
 
-  it("uses semantic CSS tokens with zero hardcoded hex colors", () => {
+  it("clears staged consultation handoff when navigation to /chat fails or is aborted", async () => {
+    mocks.routerPush.mockResolvedValueOnce({ type: 16 });
+    const wrapper = mountView();
+    await fillValidForm(wrapper, {
+      question: "Should I test a promoter deletion first?",
+      geneId: "AT1G01010",
+      speciesCode: "ath",
+    });
+    await wrapper.get("form.digital-design-form").trigger("submit");
+    await nextTick();
+    await wrapper.get('[data-test="design-confirm-consult"]').trigger("click");
+    await flushPromises();
+
+    expect(consumeConsultationHandoff()).toBeNull();
+
+    mocks.routerPush.mockRejectedValueOnce(new Error("navigation failed"));
+    await wrapper.get("form.digital-design-form").trigger("submit");
+    await nextTick();
+    await wrapper.get('[data-test="design-confirm-consult"]').trigger("click");
+    await flushPromises();
+
+    expect(consumeConsultationHandoff()).toBeNull();
+    wrapper.unmount();
+  });
+
+  it("clears retryable confirmation state on reset and never confirms restored dialogue runs", async () => {
+    mocks.submit.mockRejectedValueOnce(new Error("submit failed"));
+    const wrapper = mountView({
+      runId: "run-done",
+      status: "SUCCEEDED",
+      reportRevision: 1,
+      visibleReport: "Prior report",
+      intermediateReport: "",
+      finalReport: "Prior report",
+      degraded: false,
+      failures: [],
+      artifacts: [],
+    });
+    await fillValidForm(wrapper, { question: "Start another run" });
+    await wrapper.get("form.digital-design-form").trigger("submit");
+    await nextTick();
+    await wrapper.get('[data-test="design-confirm-submit"]').trigger("click");
+    await flushPromises();
+    expect(wrapper.find('[data-test="design-retry-submit"]').exists()).toBe(
+      true
+    );
+
+    await wrapper.get('[data-test="design-reset"]').trigger("click");
+    await nextTick();
+    expect(wrapper.find('[data-test="design-retry-submit"]').exists()).toBe(
+      false
+    );
+    expect(wrapper.find('[data-test="design-confirmation"]').exists()).toBe(
+      false
+    );
+    wrapper.unmount();
+
+    mocks.routeQuery = { dialogue_id: "dialogue-restored" };
+    mocks.state.value = {
+      ...mocks.state.value,
+      runId: "run-active-restored",
+      phase: "running",
+      dialogueId: "dialogue-restored",
+      messageId: "19",
+    };
+    const activeRestored = mountView();
+    expect(
+      activeRestored.find('[data-test="design-confirmation"]').exists()
+    ).toBe(false);
+    expect(activeRestored.find('[data-test="design-artifact"]').exists()).toBe(
+      true
+    );
+    expect(mocks.submit).toHaveBeenCalledTimes(1);
+    activeRestored.unmount();
+  });
+
+  it("uses semantic CSS tokens with zero hardcoded hex colors and stacks confirmation summary on narrow screens", () => {
     const styles = DESIGN_VIEW_SOURCE.slice(
       DESIGN_VIEW_SOURCE.indexOf("<style")
     );
     expect(styles).not.toMatch(/#[\da-f]{3,8}\b/i);
+    expect(styles).toMatch(
+      /@media\s*\(max-width:\s*700px\)[\s\S]*\.digital-design-confirmation__summary\s*>\s*div[\s\S]*grid-template-columns:\s*1fr/
+    );
   });
 });
