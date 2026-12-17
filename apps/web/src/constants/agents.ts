@@ -17,6 +17,14 @@ export const CANONICAL_AGENT_TOOLS = [
 
 export type CanonicalAgentTool = (typeof CANONICAL_AGENT_TOOLS)[number];
 
+const CANONICAL_AGENT_TOOL_SET = new Set<string>(CANONICAL_AGENT_TOOLS);
+
+export function isCanonicalAgentTool(
+  value: string | null | undefined
+): value is CanonicalAgentTool {
+  return typeof value === "string" && CANONICAL_AGENT_TOOL_SET.has(value);
+}
+
 /**
  * Stable product order for every user-facing Chat agent selector.
  *

@@ -1100,10 +1100,16 @@ onMounted(async () => {
       // Look up whether a corresponding chat exists. Local `new_*` rows are
       // reopened from pending storage inside selectChat — they are never
       // server parents, so a list miss must not fall through to another chat.
-      const chatExists = chatList.value.find(
+      const chatExists = chatList.value.some(
         (chat) => chat.dialogue_id === urlChatId
       );
-      if (isLocalStorageChat(urlChatId) || chatExists) {
+      if (
+        chatExists ||
+        (isLocalStorageChat(urlChatId) &&
+          isValidPendingRecord(
+            safeParse(localStorage.getItem(`pending_chat_${urlChatId}`))
+          ))
+      ) {
         // If it exists, select that chat
         void selectChat(urlChatId);
       } else if (chatList.value.length > 0) {

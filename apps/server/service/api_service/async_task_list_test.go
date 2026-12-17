@@ -117,3 +117,28 @@ func TestAsyncTaskListDoesNotEnrichFromForeignParent(t *testing.T) {
 		t.Fatalf("foreign dialogue id leaked into task row: %+v", list[0])
 	}
 }
+
+// AsyncTaskList must exclude soft-deleted rows because QuestionAgentLog.DeleteAt
+// uses *time.Time rather than gorm.DeletedAt, so GORM does not filter them automatically.
+func TestAsyncTaskListExcludesSoftDeletedRows(t *testing.T) {
+	gdb := setupAsyncListDB(t)
+	if err := gdb.Exec(`INSERT INTO question_agent_logs
+		(id, dialogue_id, f_id, user_name, task_id, status, created_at, delete_at) VALUES
+		(30, 'dlg-live',        0, 'alice', 't-live',    'SUCCEEDED', '2026-01-01 00:00:00', NULL),
+		(31, 'dlg-del-done',    0, 'alice', 't-del-1',   'SUCCEEDED', '2026-01-01 00:01:00', '2026-01-02 00:00:00'),
+		(32, 'dlg-del-running', 0, 'alice', 't-del-2',   'RUNNING',   '2026-01-01 00:02:00', '2026-01-02 00:00:00'),
+		(33, 'dlg-bob-live',    0, 'bob',   't-bob',     'SUCCEEDED', '2026-01-01 00:03:00', NULL)`).Error; err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	list, total, _, err := NewService().AsyncTaskList(context.Background(), "alice", 1, 10)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if total != 1 || len(list) != 1 {
+		t.Fatalf("soft-deleted or foreign rows leaked: total=%d len=%d list=%+v", total, len(list), list)
+	}
+	if list[0].Id != 30 {
+		t.Fatalf("expected live row id=30, got id=%d", list[0].Id)
+	}
+}

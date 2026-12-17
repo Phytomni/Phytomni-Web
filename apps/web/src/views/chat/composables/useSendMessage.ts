@@ -1355,9 +1355,17 @@ export function useSendMessage(opts: {
         }
         const historyOpts =
           blockingDialogueId !== undefined ? { blockingDialogueId } : undefined;
-        const reconciliation =
-          identityResult ??
-          (await getHistoryQuestionData(sendingDialogueId, historyOpts));
+        let reconciliation = identityResult;
+        if (reconciliation == null) {
+          try {
+            reconciliation = await getHistoryQuestionData(
+              sendingDialogueId,
+              historyOpts
+            );
+          } catch {
+            console.error("Failed to refresh chat history");
+          }
+        }
         if (
           chatState.activeRequestId === requestKey &&
           reconciliation?.status === "reconciled"

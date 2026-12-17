@@ -42,7 +42,7 @@ func (ps *Service) AsyncTaskList(ctx context.Context, username string, current, 
 	// no cross-contamination and no accidental full-table scan (cross-user
 	// isolation is explicit, not reliant on implicit chain-instance state).
 	scoped := model.DB(ctx).Model(&model.QuestionAgentLog{}).
-		Where("user_name = ?", username).
+		Where("user_name = ? AND delete_at IS NULL", username).
 		Where("status = ? or status = ? or status = ?", "RUNNING", "SUCCEEDED", "FAILED").
 		Where("NULLIF(TRIM(server_id), '') IS NOT NULL OR NULLIF(TRIM(task_id), '') IS NOT NULL OR NULLIF(TRIM(bot_run_id), '') IS NOT NULL").
 		Session(&gorm.Session{})

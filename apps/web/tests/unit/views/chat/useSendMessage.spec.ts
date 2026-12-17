@@ -3601,4 +3601,33 @@ describe("useSendMessage", () => {
 
     expect(state.selectedAgent).toBe("KnowledgeAgent");
   });
+
+  it("clears sending state even when history refresh rejects during cleanup", async () => {
+    const state = stateFor("A");
+    mockGetQueryAbortable.mockResolvedValueOnce(
+      invalidInput<ApiEnvelope<DecodedQueryData>>({
+        data: {
+          tool_name: "ChatAgent",
+          answer: "done",
+          status: "SUCCEEDED",
+          id: "history-reject-cleanup",
+        },
+      })
+    );
+    getHistoryQuestionData.mockRejectedValueOnce(
+      new Error("history unavailable")
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(vi.fn());
+
+    try {
+      await expect(makeComposable().sendMessage()).resolves.toBeUndefined();
+      expect(getHistoryQuestionData).toHaveBeenCalledOnce();
+      expect(state.isSending).toBe(false);
+      expect(state.completing).toBe(false);
+      expect(state.activeRequestId).toBe("");
+      expect(errorSpy).toHaveBeenCalledWith("Failed to refresh chat history");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
