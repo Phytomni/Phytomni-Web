@@ -1099,3 +1099,49 @@ func TestQueryListDelete_CrossOwnerIsSafeNotFound(t *testing.T) {
 		t.Fatalf("owner row changed after cross-owner delete, count=%d", count)
 	}
 }
+
+func TestApplyBotProjectionToHistoryRowUsesFinalizingForPendingArchiveAfterSuccess(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     string
+		wantStatus string
+	}{
+		{
+			name:       "succeeded with pending required archive becomes finalizing",
+			status:     "SUCCEEDED",
+			wantStatus: "FINALIZING",
+		},
+		{
+			name:       "running with pending required archive remains running",
+			status:     "RUNNING",
+			wantStatus: "RUNNING",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			row := &model.QuestionAgentLog{}
+			projection := BotRunProjection{
+				RunID:           "run-archive-pending",
+				Agent:           "data",
+				Status:          tc.status,
+				ResultArchiveV1: true,
+				Delivery: &ProjectionDelivery{
+					Required: true,
+					Status:   "pending",
+					Revision: 1,
+				},
+			}
+			applied, err := applyBotProjectionToHistoryRowWithFormatted(row, projection, nil)
+			if err != nil {
+				t.Fatalf("applyBotProjectionToHistoryRowWithFormatted error = %v", err)
+			}
+			if !applied {
+				t.Fatalf("applied = false, want true")
+			}
+			if row.Status != tc.wantStatus {
+				t.Fatalf("row.Status = %q, want %q", row.Status, tc.wantStatus)
+			}
+		})
+	}
+}

@@ -2103,14 +2103,12 @@ function retryCurrentResultArchive(): void {
     if (message.botProjection) {
       message.botProjection = {
         ...message.botProjection,
-        status: "RUNNING",
         delivery: { ...delivery },
       };
     }
     if (message.botLifecycle) {
       message.botLifecycle = {
         ...message.botLifecycle,
-        status: "RUNNING",
         delivery: { ...delivery },
       };
     }

@@ -372,7 +372,7 @@ func TestAnswerCheckIncludesBoundedDeliveryForOwnerHistory(t *testing.T) {
 		}
 		rowStatus := "SUCCEEDED"
 		if delivery.Status == "pending" {
-			rowStatus = "RUNNING"
+			rowStatus = "FINALIZING"
 		}
 		if err := gdb.Exec(`INSERT INTO question_agent_logs
 			(id, dialogue_id, f_id, user_name, query, answer, tool_name, bot_run_id, status, bot_projection_json, bot_report_revision, created_at)
@@ -394,8 +394,8 @@ func TestAnswerCheckIncludesBoundedDeliveryForOwnerHistory(t *testing.T) {
 		if history[index].Delivery == nil || history[index].Delivery.Status != wantStatus {
 			t.Fatalf("history[%d].delivery=%+v, want %q", index, history[index].Delivery, wantStatus)
 		}
-		if wantStatus == "pending" && history[index].Status != "RUNNING" {
-			t.Fatalf("pending history status=%q, want RUNNING", history[index].Status)
+		if wantStatus == "pending" && history[index].Status != "FINALIZING" {
+			t.Fatalf("pending history status=%q, want FINALIZING", history[index].Status)
 		}
 		assertDeliveryDTOIsBounded(t, history[index].Delivery)
 	}

@@ -1582,6 +1582,21 @@ describe("Chat artifact shell integration", () => {
     expect(CHAT_SOURCE).not.toContain('message.status = "FINALIZING"');
     expect(CHAT_SOURCE).toContain("message.delivery = { ...delivery }");
     expect(CHAT_SOURCE).not.toContain('message.status = "RUNNING"');
+    const retryCurrentStart = CHAT_SOURCE.indexOf(
+      "function retryCurrentResultArchive(): void {"
+    );
+    const retryCurrentEnd = CHAT_SOURCE.indexOf(
+      "\nfunction reportStatusForArtifact(",
+      retryCurrentStart
+    );
+    expect(retryCurrentStart).toBeGreaterThan(-1);
+    expect(retryCurrentEnd).toBeGreaterThan(retryCurrentStart);
+    const retryCurrentBlock = CHAT_SOURCE.slice(
+      retryCurrentStart,
+      retryCurrentEnd
+    );
+    expect(retryCurrentBlock).toContain("message.delivery = { ...delivery }");
+    expect(retryCurrentBlock).not.toContain('status: "RUNNING"');
     expect(CHAT_SOURCE).toContain(
       ':rendering-file-id="currentArtifactMessage.id"'
     );

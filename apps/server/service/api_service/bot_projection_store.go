@@ -483,6 +483,13 @@ func projectionHasPendingRequiredDelivery(projection BotRunProjection) bool {
 	return projection.ResultArchiveV1 && projection.Delivery != nil && projection.Delivery.Required && projection.Delivery.Status == "pending"
 }
 
+func businessStatusForPendingDelivery(scientificStatus string) string {
+	if strings.EqualFold(strings.TrimSpace(scientificStatus), "SUCCEEDED") {
+		return "FINALIZING"
+	}
+	return "RUNNING"
+}
+
 func mergeProjectionStatus(current, incoming string) string {
 	if isProjectionTerminalStatus(current) || strings.TrimSpace(incoming) == "" {
 		return current
