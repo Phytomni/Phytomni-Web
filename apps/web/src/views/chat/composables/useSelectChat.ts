@@ -44,6 +44,7 @@ import {
 import { isPollableWaitTool } from "../utils/async-agent-policy";
 import { artifactPresentationForMessage } from "../utils/artifact-policy";
 import { STREAM_CAPABLE_AGENTS } from "../streaming/sendBranch";
+import { isCanonicalAgentTool } from "@/constants/agents";
 import { useStreamMessage } from "./useStreamMessage";
 
 const STREAM_FAMILY_TOOLS: ReadonlySet<string> = new Set(STREAM_CAPABLE_AGENTS);
@@ -73,7 +74,7 @@ function applyHydratedRouting(
       continue;
     }
     const tool = message.tool_name.trim();
-    if (tool) {
+    if (isCanonicalAgentTool(tool)) {
       chatState.selectedAgent = tool;
       return;
     }
@@ -284,6 +285,61 @@ function mergeLiveA2uiMessages(
   return nextMessages;
 }
 
+function restoreLocalDraft(
+  state: ChatUIState,
+  dialogueId: string,
+  chat: Chat | undefined
+): void {
+  const pending = safeParse(localStorage.getItem(`pending_chat_${dialogueId}`));
+  const valid =
+    isValidPendingRecord(pending) &&
+    (pending.id === undefined || pending.id === dialogueId) &&
+    pending.messages.every(
+      (item) =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        (item.role === "user" || item.role === "assistant") &&
+        typeof item.content === "string"
+    );
+  if (!valid) {
+    state.historyErrorKind = null;
+    state.historyQuestion = [];
+    state.renderedChat = {
+      ...chat,
+      dialogue_id: dialogueId,
+      messages: [],
+    };
+    state.historyHydration = "history-empty";
+    return;
+  }
+
+  const messages = lockUnverifiedHistoryA2ui(
+    pending.messages.map((message) => ({ ...message })) as ChatMessage[]
+  );
+  if (pending.mode === "expert" || pending.mode === "instant") {
+    state.mode = pending.mode;
+    if (pending.mode === "instant") {
+      state.selectedAgent = "";
+    }
+  }
+  const pendingTitle =
+    typeof pending.title === "string" ? pending.title.trim() : "";
+  state.historyErrorKind = null;
+  state.historyQuestion = messages.map((message) => ({
+    role: message.role,
+    content: typeof message.content === "string" ? message.content : "",
+  }));
+  state.renderedChat = {
+    ...chat,
+    dialogue_id: dialogueId,
+    ...(chat?.title || pendingTitle
+      ? { title: chat?.title || pendingTitle }
+      : {}),
+    messages,
+  };
+  state.historyHydration = messages.length > 0 ? "ready" : "history-empty";
+}
+
 export function useSelectChat(opts: {
   getChatState: (dialogueId: string) => ChatUIState;
   ownsChatState: (dialogueId: string, state: ChatUIState) => boolean;
@@ -359,10 +415,19 @@ export function useSelectChat(opts: {
       (c: Chat) => c.dialogue_id === capturedDialogueId
     );
 
+    // `new_*` rows are local-only. The messages API looks up a server parent by
+    // dialogue_id and returns [] for that prefix, which would paint
+    // history-empty over a conversation the sidebar still lists after refresh.
+    const local = isLocalStorageChat(capturedDialogueId);
+    if (local && !chatState.renderedChat) {
+      restoreLocalDraft(chatState, capturedDialogueId, chat);
+    }
+
     // A live rendered owner already contains message-scoped stream/runtime
     // state. Re-selecting it must not rehydrate stale history over that tree or
     // supersede a material background hydration that is already in flight.
-    if (!mode.force && chatState.renderedChat) {
+    // Live local `new_*` turns must also remain intact even on forced reloads.
+    if ((local || !mode.force) && chatState.renderedChat) {
       const ownsLiveRenderedState = () =>
         ownsChatState(capturedDialogueId, chatState);
       if (
@@ -376,64 +441,6 @@ export function useSelectChat(opts: {
         ownsLiveRenderedState() &&
         currentChatId.value === capturedDialogueId
       ) {
-        updateUrlWithChatId(capturedDialogueId);
-      }
-      return "applied";
-    }
-
-    // `new_*` rows are local-only. The messages API looks up a server parent by
-    // dialogue_id and returns [] for that prefix, which would paint
-    // history-empty over a conversation the sidebar still lists after refresh.
-    if (isLocalStorageChat(capturedDialogueId)) {
-      const pending = safeParse(
-        localStorage.getItem(`pending_chat_${capturedDialogueId}`)
-      );
-      if (isValidPendingRecord(pending)) {
-        const messages = pending.messages.map((message) => ({
-          ...message,
-        })) as ChatMessage[];
-        if (pending.mode === "expert" || pending.mode === "instant") {
-          chatState.mode = pending.mode;
-          if (pending.mode === "instant") {
-            chatState.selectedAgent = "";
-          }
-        }
-        const pendingTitle =
-          typeof pending.title === "string" ? pending.title.trim() : "";
-        chatState.historyErrorKind = null;
-        chatState.historyQuestion = messages.map((message) => ({
-          role: message.role,
-          content: typeof message.content === "string" ? message.content : "",
-        }));
-        chatState.renderedChat = {
-          ...chat,
-          dialogue_id: capturedDialogueId,
-          ...(chat?.title || pendingTitle
-            ? { title: chat?.title || pendingTitle }
-            : {}),
-          messages,
-        };
-        chatState.historyHydration =
-          messages.length > 0 ? "ready" : "history-empty";
-        if (mode.foreground && currentChatId.value === capturedDialogueId) {
-          if (messages.length > 0) await scrollToBottom();
-          updateUrlWithChatId(capturedDialogueId);
-        }
-        return "applied";
-      }
-
-      if (mode.force) {
-        return "applied";
-      }
-      chatState.historyErrorKind = null;
-      chatState.historyQuestion = [];
-      chatState.renderedChat = {
-        ...chat,
-        dialogue_id: capturedDialogueId,
-        messages: [],
-      };
-      chatState.historyHydration = "history-empty";
-      if (mode.foreground && currentChatId.value === capturedDialogueId) {
         updateUrlWithChatId(capturedDialogueId);
       }
       return "applied";

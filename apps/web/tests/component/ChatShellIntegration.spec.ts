@@ -371,8 +371,11 @@ describe("Chat adaptive shell integration", () => {
     expect(CHAT_SOURCE).toContain("restorePendingChats(formattedData");
     expect(CHAT_SOURCE).toContain("skipRestoreTempIds");
     expect(CHAT_SOURCE).toContain("skipTempIds?: ReadonlySet<string>");
-    expect(CHAT_SOURCE).toContain(
+    expect(CHAT_SOURCE).not.toContain(
       "isLocalStorageChat(urlChatId) || chatExists"
+    );
+    expect(CHAT_SOURCE).toMatch(
+      /chatExists \|\|\s*\(isLocalStorageChat\(urlChatId\) &&\s*isValidPendingRecord\(\s*safeParse\(localStorage\.getItem\(`pending_chat_\$\{urlChatId\}`\)\)\s*\)\)/
     );
     expect(CHAT_SOURCE).toMatch(
       /getHistoryQuestionData\([\s\S]*sendingDialogueId/
@@ -527,5 +530,16 @@ describe("Chat adaptive shell integration", () => {
     // URL update lives only on the reconciled+wasCurrent branch, not collision.
     expect(coordBlock).toContain("updateUrlWithChatId(serverId)");
     expect(urlIdx).toBeGreaterThan(collisionIdx);
+  });
+
+  it("guards onMounted local new_ URL selection with a valid pending record", () => {
+    const mountStart = CHAT_SOURCE.indexOf("onMounted(async () => {");
+    const mountEnd = CHAT_SOURCE.indexOf("onUnmounted(() => {", mountStart);
+    const mountBlock = CHAT_SOURCE.slice(mountStart, mountEnd);
+
+    expect(mountBlock).toContain("chatList.value.some(");
+    expect(mountBlock).toMatch(
+      /chatExists \|\|\s*\(isLocalStorageChat\(urlChatId\) &&\s*isValidPendingRecord\(\s*safeParse\(localStorage\.getItem\(`pending_chat_\$\{urlChatId\}`\)\)\s*\)\)/
+    );
   });
 });

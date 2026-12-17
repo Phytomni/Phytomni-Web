@@ -1167,6 +1167,133 @@ describe("useSelectChat", () => {
     expect(renderedFor(tempId, "orphan new_").messages).toEqual([]);
   });
 
+  it("preserves live in-memory new_ renderedChat during force reload instead of overwriting from localStorage", async () => {
+    const tempId = "new_1735819200001";
+    const liveMessages: ChatMessage[] = [
+      { role: "user", content: "Live question" },
+      { role: "assistant", content: "Live streaming answer", streaming: true },
+    ];
+    const state = getChatState(tempId);
+    state.renderedChat = {
+      dialogue_id: tempId,
+      messages: liveMessages,
+    };
+    state.historyHydration = "ready";
+
+    localStorage.setItem(
+      `pending_chat_${tempId}`,
+      JSON.stringify({
+        id: tempId,
+        isPending: true,
+        messages: [{ role: "user", content: "Older snapshot" }],
+      })
+    );
+
+    try {
+      const { reloadChat } = makeComposable();
+      await expect(reloadChat(tempId)).resolves.toBe("applied");
+
+      expect(mockGetAnswerCheck).not.toHaveBeenCalled();
+      expect(renderedFor(tempId, "live new_ force reload").messages).toEqual(
+        liveMessages
+      );
+    } finally {
+      localStorage.removeItem(`pending_chat_${tempId}`);
+    }
+  });
+
+  it.each([
+    {
+      label: "mismatched record.id",
+      payload: {
+        id: "new_other",
+        isPending: true,
+        messages: [{ role: "user", content: "Wrong dialogue" }],
+      },
+    },
+    {
+      label: "non-string message content",
+      payload: {
+        id: "new_invalid_item",
+        isPending: true,
+        messages: [{ role: "user", content: 123 }],
+      },
+    },
+    {
+      label: "invalid message role",
+      payload: {
+        id: "new_invalid_item",
+        isPending: true,
+        messages: [{ role: "system", content: "Not allowed" }],
+      },
+    },
+  ])("rejects pending new_ records with $label", async ({ payload }) => {
+    const tempId =
+      payload.id === "new_other" ? "new_expected" : "new_invalid_item";
+    localStorage.setItem(`pending_chat_${tempId}`, JSON.stringify(payload));
+
+    try {
+      const { selectChat } = makeComposable();
+      await selectChat(tempId);
+
+      expect(mockGetAnswerCheck).not.toHaveBeenCalled();
+      expect(stateFor(tempId).historyHydration).toBe("history-empty");
+      expect(renderedFor(tempId, "rejected pending").messages).toEqual([]);
+    } finally {
+      localStorage.removeItem(`pending_chat_${tempId}`);
+    }
+  });
+
+  it("locks open A2UI surfaces when restoring a pending new_ draft from localStorage", async () => {
+    const tempId = "new_1735819200002";
+    localStorage.setItem(
+      `pending_chat_${tempId}`,
+      JSON.stringify({
+        id: tempId,
+        isPending: true,
+        messages: [
+          { role: "user", content: "Please confirm" },
+          {
+            role: "assistant",
+            content: "",
+            tool_name: "ChatAgent",
+            blocks: [
+              {
+                type: "agent-surface",
+                authority: "agent",
+                interactive: true,
+                a2ui: {
+                  surface: {
+                    catalog_version: "v1.0",
+                    surface_id: "pending-surface",
+                    widget: "confirm",
+                    props: { title: "Continue?" },
+                  },
+                  state: { status: "ready", round: 1 },
+                },
+              },
+            ],
+          },
+        ],
+      })
+    );
+
+    try {
+      const { selectChat } = makeComposable();
+      await selectChat(tempId);
+
+      expect(mockGetAnswerCheck).not.toHaveBeenCalled();
+      const assistant = messageAt(tempId, 1, "locked pending A2UI");
+      expect(assistant.blocks?.[0]?.a2ui?.state).toEqual({
+        status: "expired",
+        round: 1,
+        code: "reload_unverified",
+      });
+    } finally {
+      localStorage.removeItem(`pending_chat_${tempId}`);
+    }
+  });
+
   it("records a decode error for a malformed successful payload", async () => {
     mockGetAnswerCheck.mockResolvedValueOnce(
       invalidInput<ApiEnvelope<ChatHistoryRecord[]>>({ code: 200, data: null })
@@ -1407,6 +1534,49 @@ describe("useSelectChat", () => {
 
     expect(stateFor("d1").mode).toBe("expert");
     expect(stateFor("d1").selectedAgent).toBe("DataAgent");
+  });
+
+  it("ignores non-canonical assistant tool_name values when restoring expert selectedAgent", async () => {
+    mockGetAnswerCheck.mockResolvedValueOnce(
+      historyResponse([
+        buildChatHistoryRecord({
+          id: "182",
+          query: "First question",
+          answer: JSON.stringify({ content: "Canonical answer." }),
+          tool_name: "KnowledgeAgent",
+          mode: "expert",
+        }),
+        buildChatHistoryRecord({
+          id: "183",
+          query: "Second question",
+          answer: "Unknown tool answer.",
+          tool_name: "UnknownAgent",
+          mode: "expert",
+        }),
+      ])
+    );
+
+    await makeComposable().selectChat("d1");
+
+    expect(stateFor("d1").mode).toBe("expert");
+    expect(stateFor("d1").selectedAgent).toBe("KnowledgeAgent");
+
+    mockGetAnswerCheck.mockResolvedValueOnce(
+      historyResponse([
+        buildChatHistoryRecord({
+          id: "184",
+          query: "Only unknown tool",
+          answer: "Unknown tool answer.",
+          tool_name: "UnknownAgent",
+          mode: "expert",
+        }),
+      ])
+    );
+
+    await makeComposable().selectChat("d2");
+
+    expect(stateFor("d2").mode).toBe("expert");
+    expect(stateFor("d2").selectedAgent).toBe("");
   });
 
   it("clears selectedAgent when hydrating instant history", async () => {
