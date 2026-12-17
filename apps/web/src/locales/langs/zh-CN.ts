@@ -429,6 +429,12 @@ export default {
       status: {
         running: "进行中",
         done: "已完成",
+        waitingInput: "等待输入",
+        reconnecting: "重新连接中",
+        syncing: "同步中",
+        paused: "暂不可更新",
+        partial: "部分结果",
+        interrupted: "连接中断",
       },
     },
     execution: {

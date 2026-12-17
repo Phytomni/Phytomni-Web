@@ -440,6 +440,12 @@ export default {
       status: {
         running: "In progress",
         done: "Done",
+        waitingInput: "Waiting for input",
+        reconnecting: "Reconnecting",
+        syncing: "Syncing",
+        paused: "Updates paused",
+        partial: "Partial results",
+        interrupted: "Interrupted",
       },
     },
     execution: {
