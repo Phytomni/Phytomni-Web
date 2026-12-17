@@ -1297,8 +1297,21 @@ export default {
       speciesCodeValidation:
         "Enter a valid species code using lowercase letters, numbers, underscores, or hyphens (up to 32 characters).",
       submitFailed: "The design run could not be submitted. Please try again.",
+      retrySubmit: "Retry submission",
       downloadFailed: "The download request could not be completed.",
       sectionsLabel: "Digital design report sections",
+      confirmation: {
+        title: "Confirm design run",
+        scopeLabel: "What will run",
+        scopeSummary:
+          "Starts an asynchronous digital design workflow for gene, protein, or promoter design and generates a report. For quick exploratory advice, switch to chat consultation instead.",
+        attachmentsLabel: "Context files",
+        attachmentsCount: "{count} uploaded files",
+        attachmentsNone: "No attachments",
+        confirm: "Confirm and start design run",
+        edit: "Back to edit",
+        switchToConsult: "Switch to consultation",
+      },
     },
     design: {
       title: "Design Agent",

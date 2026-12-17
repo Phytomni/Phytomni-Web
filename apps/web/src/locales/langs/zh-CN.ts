@@ -1241,8 +1241,21 @@ export default {
       speciesCodeValidation:
         "请输入有效的物种代码，只能包含小写字母、数字、下划线或连字符，长度不超过 32 个字符。",
       submitFailed: "设计运行提交失败，请重试。",
+      retrySubmit: "重试提交",
       downloadFailed: "下载请求未能完成。",
       sectionsLabel: "智能设计报告分区",
+      confirmation: {
+        title: "确认启动设计运行",
+        scopeLabel: "将执行的工作",
+        scopeSummary:
+          "将提交一个异步智能设计长任务，后台执行基因与蛋白质/启动子设计分析并生成报告；如需快速方案讨论，请改为对话咨询。",
+        attachmentsLabel: "上下文文件",
+        attachmentsCount: "{count} 个已上传文件",
+        attachmentsNone: "无附件",
+        confirm: "确认启动设计运行",
+        edit: "返回编辑",
+        switchToConsult: "改为对话咨询",
+      },
     },
     design: {
       title: "设计智能体",

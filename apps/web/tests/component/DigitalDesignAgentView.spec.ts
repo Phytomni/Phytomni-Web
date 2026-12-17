@@ -101,6 +101,7 @@ const mocks = vi.hoisted(() => {
     getAnswerCheck: vi.fn().mockResolvedValue({ code: 200, data: [] }),
     getTaskLifecycle: vi.fn(),
     routerBack: vi.fn(),
+    routerPush: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -159,9 +160,16 @@ vi.mock("@/components/research/BotArtifactList.vue", () => ({
 }));
 
 vi.mock("vue-router", () => ({
-  useRouter: () => ({ back: mocks.routerBack }),
+  useRouter: () => ({ back: mocks.routerBack, push: mocks.routerPush }),
   useRoute: () => ({ query: {} }),
 }));
+
+async function confirmDesignSubmit(
+  wrapper: ReturnType<typeof mountView>
+): Promise<void> {
+  await nextTick();
+  await wrapper.get('[data-test="design-confirm-submit"]').trigger("click");
+}
 
 function mountView(options: { state?: BotLifecycleState } = {}) {
   return createTestAppContext().mount(DigitalDesignAgentView, {
@@ -475,6 +483,7 @@ function makeUnifiedAttachmentSurface(): UnifiedAttachmentSurface {
       let current = mountSurface();
       await fillForm(current, "Run it");
       await current.get('[data-test="design-submit"]').trigger("click");
+      await confirmDesignSubmit(current);
       await flushPromises();
       await nextTick();
       const successfulClear = !current
@@ -489,6 +498,7 @@ function makeUnifiedAttachmentSurface(): UnifiedAttachmentSurface {
       current = mountSurface();
       await fillForm(current, "Keep draft");
       await current.get('[data-test="design-submit"]').trigger("click");
+      await confirmDesignSubmit(current);
       await flushPromises();
       const failedPreservation = current
         .find('[data-testid="attachment-chip"]')
@@ -650,6 +660,7 @@ describe("DigitalDesignAgentView", () => {
     mocks.uploadQueue.completedAssetIds.value = [{ asset_id: "file_context" }];
     expect(mocks.uploadQueue.queueFiles).toHaveBeenCalledWith([context]);
     await wrapper.get("form.digital-design-form").trigger("submit");
+    await confirmDesignSubmit(wrapper);
     expect(mocks.submit).toHaveBeenCalledWith({
       query: "Design a stable protein",
       attachments: [{ asset_id: "file_context" }],
@@ -752,6 +763,7 @@ describe("DigitalDesignAgentView", () => {
     await wrapper.get('[data-test="design-gene-id"]').setValue("AT1G01010");
     await wrapper.get('[data-test="design-species-code"]').setValue("ath");
     await wrapper.get("form.digital-design-form").trigger("submit");
+    await confirmDesignSubmit(wrapper);
     await flushPromises();
 
     expect(mocks.submit).toHaveBeenCalledWith({
@@ -773,6 +785,7 @@ describe("DigitalDesignAgentView", () => {
     await rejected.get('[data-test="design-gene-id"]').setValue("AT1G01010");
     await rejected.get('[data-test="design-species-code"]').setValue("ath");
     await rejected.get("form.digital-design-form").trigger("submit");
+    await confirmDesignSubmit(rejected);
     await flushPromises();
 
     expect(
@@ -799,6 +812,7 @@ describe("DigitalDesignAgentView", () => {
     await wrapper.get('[data-test="design-gene-id"]').setValue("AT1G01010");
     await wrapper.get('[data-test="design-species-code"]').setValue("ath");
     await wrapper.get("form.digital-design-form").trigger("submit");
+    await confirmDesignSubmit(wrapper);
 
     expect(mocks.submit).toHaveBeenCalledWith({
       query: "Design a protein without an upload",
@@ -888,6 +902,7 @@ describe("DigitalDesignAgentView", () => {
     const submit = wrapper.get('[data-test="design-submit"]');
 
     await submit.trigger("click");
+    await confirmDesignSubmit(wrapper);
     await flushPromises();
 
     expect(mocks.submit).toHaveBeenCalledTimes(1);
@@ -1107,6 +1122,7 @@ describe("DigitalDesignAgentView", () => {
     await wrapper.get('[data-test="design-gene-id"]').setValue("AT1G01010");
     await wrapper.get('[data-test="design-species-code"]').setValue("ath");
     await wrapper.get('[data-test="design-submit"]').trigger("keydown.enter");
+    await confirmDesignSubmit(wrapper);
     expect(mocks.submit).toHaveBeenCalledTimes(1);
     await wrapper.get('[data-test="design-reset"]').trigger("click");
     expect(mocks.reset).toHaveBeenCalledTimes(1);
@@ -1218,6 +1234,7 @@ describe("DigitalDesignAgentView", () => {
     await wrapper.get('[data-test="design-gene-id"]').setValue("AT1G01010");
     await wrapper.get('[data-test="design-species-code"]').setValue("ath");
     await wrapper.get("form.digital-design-form").trigger("submit");
+    await confirmDesignSubmit(wrapper);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(wrapper.get('[data-test="design-report-text"]').text()).toBe(
       "Design intermediate"

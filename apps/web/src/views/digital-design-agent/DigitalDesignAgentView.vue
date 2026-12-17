@@ -80,6 +80,7 @@
           </label>
           <textarea
             id="design-question"
+            ref="questionInputRef"
             v-model="question"
             data-test="design-question"
             :placeholder="t('agents.digitalDesign.questionPlaceholder')"
@@ -177,14 +178,112 @@
         >
           {{ fileError }}
         </p>
-        <p
-          v-if="formError"
-          class="digital-design-error"
-          data-test="design-form-error"
-          role="alert"
+        <div v-if="formError" class="digital-design-form-error-row">
+          <p
+            class="digital-design-error"
+            data-test="design-form-error"
+            role="alert"
+          >
+            {{ formError }}
+          </p>
+          <button
+            v-if="canRetryConfirmedSubmit"
+            type="button"
+            class="digital-design-cancel"
+            data-test="design-retry-submit"
+            :disabled="
+              isSubmitting ||
+              isRunActive ||
+              hasBlockingUploads ||
+              attachmentTargetBlocked
+            "
+            @click="retryConfirmedSubmit"
+          >
+            {{ t("agents.digitalDesign.retrySubmit") }}
+          </button>
+        </div>
+
+        <section
+          v-if="pendingConfirmation && !isRunActive"
+          ref="confirmationRef"
+          class="digital-design-confirmation"
+          data-test="design-confirmation"
+          role="region"
+          aria-labelledby="design-confirmation-title"
+          tabindex="-1"
         >
-          {{ formError }}
-        </p>
+          <h2
+            id="design-confirmation-title"
+            class="digital-design-confirmation__title"
+          >
+            {{ t("agents.digitalDesign.confirmation.title") }}
+          </h2>
+          <dl
+            class="digital-design-confirmation__summary"
+            data-test="design-confirm-summary"
+          >
+            <div>
+              <dt>{{ t("agents.digitalDesign.questionLabel") }}</dt>
+              <dd>{{ pendingConfirmation.question }}</dd>
+            </div>
+            <div>
+              <dt>{{ t("agents.digitalDesign.geneIdLabel") }}</dt>
+              <dd>{{ pendingConfirmation.geneId }}</dd>
+            </div>
+            <div>
+              <dt>{{ t("agents.digitalDesign.speciesCodeLabel") }}</dt>
+              <dd>{{ pendingConfirmation.speciesCode }}</dd>
+            </div>
+            <div>
+              <dt>
+                {{ t("agents.digitalDesign.confirmation.attachmentsLabel") }}
+              </dt>
+              <dd>{{ confirmationAttachmentsSummary }}</dd>
+            </div>
+            <div>
+              <dt>{{ t("agents.digitalDesign.confirmation.scopeLabel") }}</dt>
+              <dd>{{ t("agents.digitalDesign.confirmation.scopeSummary") }}</dd>
+            </div>
+          </dl>
+          <div class="digital-design-actions">
+            <button
+              type="button"
+              class="digital-design-submit"
+              data-test="design-confirm-submit"
+              :disabled="
+                isSubmitting ||
+                isRunActive ||
+                hasBlockingUploads ||
+                attachmentTargetBlocked
+              "
+              @click="confirmAndSubmitDesign"
+            >
+              {{
+                isSubmitting
+                  ? t("agents.digitalDesign.submitting")
+                  : t("agents.digitalDesign.confirmation.confirm")
+              }}
+            </button>
+            <button
+              type="button"
+              class="digital-design-cancel"
+              data-test="design-confirm-edit"
+              :disabled="isSubmitting"
+              @click="editDesignInputs"
+            >
+              {{ t("agents.digitalDesign.confirmation.edit") }}
+            </button>
+            <button
+              type="button"
+              class="digital-design-cancel"
+              data-test="design-confirm-consult"
+              :disabled="isSubmitting"
+              @click="switchToConsultation"
+            >
+              {{ t("agents.digitalDesign.confirmation.switchToConsult") }}
+            </button>
+          </div>
+        </section>
 
         <div class="digital-design-actions">
           <button
@@ -329,7 +428,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  watch,
+} from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { getChatdownloadURL } from "@/api/chat";
@@ -358,6 +464,15 @@ import type { ChatAttachmentValidationError } from "@/views/chat/composables/use
 import { isSafeBotObsPath, type BotProgress } from "@/views/chat/botProjection";
 import type { BotLifecycleState } from "@/views/chat/streaming/botLifecycleReducer";
 import { reportPresentationFor } from "@/views/chat/utils/report-presentation";
+import { stageConsultationHandoff } from "@/views/chat/utils/consultation-handoff";
+import {
+  buildConsultationDraft,
+  buildDigitalDesignConfirmationSnapshot,
+  confirmationMatchesFingerprint,
+  digitalDesignInputFingerprint,
+  type DigitalDesignConfirmationAttachment,
+  type DigitalDesignConfirmationSnapshot,
+} from "./confirmation";
 import type {
   AgentResultDelivery,
   ConversationArtifactLink,
@@ -407,9 +522,14 @@ const attachmentAnnouncement = ref("");
 const attachmentAnnouncementNonce = ref(0);
 const focusedUploadLocalId = ref("");
 const designRoot = ref<HTMLElement | null>(null);
+const questionInputRef = ref<HTMLTextAreaElement | null>(null);
+const confirmationRef = ref<HTMLElement | null>(null);
 const formError = ref("");
 const downloadError = ref("");
 const isSubmitting = ref(false);
+const pendingConfirmation = ref<DigitalDesignConfirmationSnapshot | null>(null);
+const retryableSnapshot = ref<DigitalDesignConfirmationSnapshot | null>(null);
+let submitLock = false;
 
 const capabilityLoaded = computed(() => capabilities.loaded.value === true);
 const digitalDesignCapability = computed(
@@ -453,6 +573,63 @@ const hasBlockingUploads = uploadQueue.hasBlockingUploads;
 const attachmentTargetBlocked = computed(
   () => uploadItems.value.length > 0 && !canPickAttachments.value
 );
+function readCompletedAttachmentSummaries(): DigitalDesignConfirmationAttachment[] {
+  const namesByAssetId = new Map<string, string>();
+  for (const item of uploadItems.value) {
+    if (item.assetId && item.name) {
+      namesByAssetId.set(item.assetId, item.name);
+    }
+  }
+  return uploadQueue.completedAssetIds.value.map(({ asset_id }) => ({
+    assetId: asset_id,
+    name: namesByAssetId.get(asset_id) ?? "",
+  }));
+}
+function liveInputFingerprint(): string {
+  return digitalDesignInputFingerprint({
+    question: question.value,
+    geneId: geneId.value,
+    speciesCode: speciesCode.value,
+    attachments: readCompletedAttachmentSummaries(),
+  });
+}
+const currentInputFingerprint = computed(liveInputFingerprint);
+const canRetryConfirmedSubmit = computed(
+  () =>
+    !pendingConfirmation.value &&
+    !isRunActive.value &&
+    confirmationMatchesFingerprint(
+      retryableSnapshot.value,
+      currentInputFingerprint.value
+    )
+);
+const confirmationAttachmentsSummary = computed(() => {
+  const snapshot = pendingConfirmation.value;
+  if (!snapshot || snapshot.attachmentAssetIds.length === 0) {
+    return t("agents.digitalDesign.confirmation.attachmentsNone");
+  }
+  const countLabel = t("agents.digitalDesign.confirmation.attachmentsCount", {
+    count: snapshot.attachmentAssetIds.length,
+  });
+  return snapshot.attachmentNames.length > 0
+    ? `${countLabel} (${snapshot.attachmentNames.join(", ")})`
+    : countLabel;
+});
+
+watch(currentInputFingerprint, (nextFingerprint) => {
+  if (
+    pendingConfirmation.value &&
+    !confirmationMatchesFingerprint(pendingConfirmation.value, nextFingerprint)
+  ) {
+    pendingConfirmation.value = null;
+  }
+  if (
+    retryableSnapshot.value &&
+    !confirmationMatchesFingerprint(retryableSnapshot.value, nextFingerprint)
+  ) {
+    retryableSnapshot.value = null;
+  }
+});
 
 function attachmentErrorMessage(error: ChatAttachmentValidationError): string {
   return t(`chat.attachmentErrors.${error.code}`, {
@@ -676,6 +853,7 @@ function normalizedSpeciesCode(value: string): string | null {
 async function submitDesign(): Promise<void> {
   if (
     !capabilityAllowed.value ||
+    submitLock ||
     isSubmitting.value ||
     isRunActive.value ||
     hasBlockingUploads.value ||
@@ -702,19 +880,55 @@ async function submitDesign(): Promise<void> {
       t("agents.digitalDesign.speciesCodeValidation")
     );
   }
-  if (formError.value || validationMessages.value.length) return;
+  if (formError.value || validationMessages.value.length) {
+    pendingConfirmation.value = null;
+    retryableSnapshot.value = null;
+    return;
+  }
   if (!normalizedGene || !normalizedSpecies) return;
 
+  retryableSnapshot.value = null;
+  pendingConfirmation.value = buildDigitalDesignConfirmationSnapshot({
+    question: normalizedQuestion,
+    geneId: normalizedGene,
+    speciesCode: normalizedSpecies,
+    attachments: readCompletedAttachmentSummaries(),
+  });
+  await nextTick();
+  confirmationRef.value?.focus();
+}
+
+async function executeConfirmedSubmit(
+  snapshot: DigitalDesignConfirmationSnapshot
+): Promise<void> {
+  if (
+    !capabilityAllowed.value ||
+    submitLock ||
+    isSubmitting.value ||
+    isRunActive.value ||
+    hasBlockingUploads.value ||
+    attachmentTargetBlocked.value ||
+    !confirmationMatchesFingerprint(snapshot, liveInputFingerprint())
+  ) {
+    return;
+  }
+
+  submitLock = true;
   isSubmitting.value = true;
+  formError.value = "";
   try {
     await run.submit({
-      query: normalizedQuestion,
-      attachments: uploadQueue.completedAssetIds.value,
+      query: snapshot.question,
+      attachments: snapshot.attachmentAssetIds.map((asset_id) => ({
+        asset_id,
+      })),
       resolver: {
-        geneId: normalizedGene,
-        speciesCode: normalizedSpecies,
+        geneId: snapshot.geneId,
+        speciesCode: snapshot.speciesCode,
       },
     });
+    pendingConfirmation.value = null;
+    retryableSnapshot.value = null;
     await clearUploads().catch(() => {
       const cleanupMessage = t("chat.upload.status.failed");
       fileError.value = cleanupMessage;
@@ -722,9 +936,44 @@ async function submitDesign(): Promise<void> {
     });
   } catch {
     formError.value = t("agents.digitalDesign.submitFailed");
+    pendingConfirmation.value = null;
+    retryableSnapshot.value = snapshot;
   } finally {
     isSubmitting.value = false;
+    submitLock = false;
   }
+}
+
+async function confirmAndSubmitDesign(): Promise<void> {
+  if (!pendingConfirmation.value) return;
+  await executeConfirmedSubmit(pendingConfirmation.value);
+}
+
+async function retryConfirmedSubmit(): Promise<void> {
+  if (!retryableSnapshot.value) return;
+  await executeConfirmedSubmit(retryableSnapshot.value);
+}
+
+async function editDesignInputs(): Promise<void> {
+  pendingConfirmation.value = null;
+  await nextTick();
+  questionInputRef.value?.focus();
+}
+
+async function switchToConsultation(): Promise<void> {
+  const snapshot = pendingConfirmation.value;
+  pendingConfirmation.value = null;
+  retryableSnapshot.value = null;
+  const draft = buildConsultationDraft({
+    question: snapshot?.question ?? question.value,
+    geneId: snapshot?.geneId ?? geneId.value,
+    speciesCode: snapshot?.speciesCode ?? speciesCode.value,
+  });
+  if (draft) {
+    stageConsultationHandoff({ query: draft, preferredMode: "instant" });
+  }
+  remoteLifecycle.dispose();
+  await router.push({ name: "chat" });
 }
 
 function cancelDesign(): void {
@@ -737,6 +986,8 @@ function resetDesign(): void {
   question.value = "";
   geneId.value = "";
   speciesCode.value = "";
+  pendingConfirmation.value = null;
+  retryableSnapshot.value = null;
   void clearUploads().catch(() => undefined);
   validationMessages.value = [];
   fileError.value = "";
@@ -965,6 +1216,58 @@ onBeforeUnmount(() => {
 .digital-design-error {
   margin: 0;
   color: var(--phy-color-danger-text, var(--phy-color-text-muted));
+  line-height: 1.5;
+}
+
+.digital-design-form-error-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--phy-space-12);
+}
+
+.digital-design-confirmation {
+  display: grid;
+  gap: var(--phy-space-16);
+  padding: var(--phy-space-20);
+  border: 1px solid var(--phy-color-border-control);
+  border-radius: var(--phy-radius-md);
+  background: var(--phy-color-bg-page);
+}
+
+.digital-design-confirmation:focus-visible {
+  outline: 2px solid var(--phy-color-focus);
+  outline-offset: 2px;
+}
+
+.digital-design-confirmation__title {
+  margin: 0;
+  color: var(--phy-color-text);
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.digital-design-confirmation__summary {
+  display: grid;
+  gap: var(--phy-space-8);
+  margin: 0;
+}
+
+.digital-design-confirmation__summary > div {
+  display: grid;
+  grid-template-columns: minmax(110px, auto) 1fr;
+  gap: var(--phy-space-8) var(--phy-space-16);
+}
+
+.digital-design-confirmation__summary dt {
+  color: var(--phy-color-text-secondary);
+  font-weight: 600;
+}
+
+.digital-design-confirmation__summary dd {
+  margin: 0;
+  color: var(--phy-color-text);
+  overflow-wrap: anywhere;
   line-height: 1.5;
 }
 
