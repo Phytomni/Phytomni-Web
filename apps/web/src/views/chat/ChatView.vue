@@ -1,5 +1,9 @@
 <script lang="ts">
-import type { Chat as ChatRecord } from "./types";
+import { normalizePositiveTaskRowId } from "@/api/task";
+import type {
+  Chat as ChatRecord,
+  ChatMessage as ChatMessageRecord,
+} from "./types";
 import type {
   ExecutionRunState as ExecutionRunRecord,
   ExecutionTargetResolution,
@@ -51,6 +55,18 @@ export function releaseDialogueUploads(
 ): void {
   if (typeof dialogueId !== "string" || dialogueId.length === 0) return;
   void cancelDialogue(dialogueId);
+}
+
+// Rendering files belong to question_agent_logs, not V2 timeline messages.
+export function deepGenomeRenderingFileId(
+  message: Pick<ChatMessageRecord, "id" | "executionId"> | null | undefined
+): string | undefined {
+  if (!message?.id || message.executionId) return undefined;
+  try {
+    return normalizePositiveTaskRowId(message.id);
+  } catch {
+    return undefined;
+  }
 }
 </script>
 <template>
@@ -648,7 +664,7 @@ export function releaseDialogueUploads(
                   ? readDeepGenomeCaseResource
                   : undefined
               "
-              :rendering-file-id="currentArtifactMessage.id"
+              :rendering-file-id="currentArtifactDeepGenomeRowId"
               :ns="artifactNamespace"
               :tab="artifactTab"
               :tabs="artifactTabs"
@@ -949,7 +965,7 @@ import {
 } from "@/utils/pending-chat";
 import { referenceListPlainText } from "@/utils/citation-presentation";
 import { buildDisplayReferences } from "@/utils/reference-renderer";
-import { chatContentToText, messagePlainText } from "./messageTypes";
+import { messagePlainText } from "./messageTypes";
 import { parentRowIdForDialogue } from "./utils/chat-parent-row";
 import { messageActionCapabilities } from "./utils/message-action-capabilities";
 import {
@@ -1943,6 +1959,9 @@ const artifactId = computed(() => {
 });
 const artifactNamespace = computed(() => `${artifactId.value}-references`);
 const deepGenomeArtifactRef = ref<DeepGenomeViewerHandle | null>(null);
+const currentArtifactDeepGenomeRowId = computed(() =>
+  deepGenomeRenderingFileId(currentArtifactMessage.value)
+);
 const currentArtifactMaterialState = computed(() => {
   const states = getChatState(currentChatId.value).materialDetailsByArtifact;
   const identity = activeArtifactIdentity.value || "none";
@@ -3086,7 +3105,7 @@ const copyMessageWithDocs = (message: ChatMessage, index: number) => {
 
 const handleMessageCopy = (message: ChatMessage, index: number) => {
   if (message.role === "user") {
-    fallbackCopyText(chatContentToText(message.content), index + 1);
+    fallbackCopyText(messagePlainText(message), index + 1);
     return;
   }
   if (message.tableHeaders) {

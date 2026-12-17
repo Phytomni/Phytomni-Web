@@ -106,7 +106,9 @@ vi.mock("vue-router", async (importOriginal) => {
 });
 
 import ChatMessageContent from "@/views/chat/components/ChatMessageContent.vue";
-import ChatIndex from "@/views/chat/ChatView.vue";
+import ChatIndex, {
+  deepGenomeRenderingFileId,
+} from "@/views/chat/ChatView.vue";
 import BotReportState from "@/components/research/BotReportState.vue";
 import CitedAnswer from "@/components/CitedAnswer.vue";
 import enUS from "@/locales/langs/en-US";
@@ -580,7 +582,7 @@ describe("Chat artifact message ownership", () => {
 
   it("keeps the existing copy action wired to complete message source", () => {
     expect(CHAT_SOURCE).toContain('@copy="handleMessageCopy(message, index)"');
-    expect(CHAT_SOURCE).toContain("chatContentToText(message.content)");
+    expect(CHAT_SOURCE).toContain("messagePlainText(message)");
     expect(CHAT_SOURCE).toContain('"\\nReferences:\\n"');
     expect(CHAT_SOURCE).not.toMatch(
       /handleMessageCopy[\s\S]{0,500}artifactPreview/
@@ -1598,7 +1600,7 @@ describe("Chat artifact shell integration", () => {
     expect(retryCurrentBlock).toContain("message.delivery = { ...delivery }");
     expect(retryCurrentBlock).not.toContain('status: "RUNNING"');
     expect(CHAT_SOURCE).toContain(
-      ':rendering-file-id="currentArtifactMessage.id"'
+      ':rendering-file-id="currentArtifactDeepGenomeRowId"'
     );
     expect(CHAT_SOURCE).toContain(
       "currentArtifactPresentation?.kind === 'deep-genome'"
@@ -1622,5 +1624,15 @@ describe("Chat artifact shell integration", () => {
     expect(CHAT_SOURCE).not.toContain('title: t("common.finished")');
     expect(CONTENT_SOURCE).toContain("<ResearchArtifactPreview");
     expect(CONTENT_SOURCE).toContain("@open=\"emit('open-artifact')\"");
+  });
+
+  it("guards workspace DeepGenome rendering-file-id against non-row or V2 execution IDs", () => {
+    expect(deepGenomeRenderingFileId({ id: "42" })).toBe("42");
+    expect(
+      deepGenomeRenderingFileId({ id: "42", executionId: "turn-abc" })
+    ).toBeUndefined();
+    expect(deepGenomeRenderingFileId({ id: "msg-v2" })).toBeUndefined();
+    expect(deepGenomeRenderingFileId({ id: "0" })).toBeUndefined();
+    expect(deepGenomeRenderingFileId(null)).toBeUndefined();
   });
 });

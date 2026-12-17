@@ -756,6 +756,17 @@ describe("ChatView lifecycle cleanup", () => {
       messages: [
         { role: "user", content: "User question.", doc_list: docList },
         {
+          role: "user",
+          content: "",
+          blocks: [
+            {
+              type: "markdown",
+              authority: "web",
+              text: "Streamed user prompt.",
+            },
+          ],
+        },
+        {
           role: "assistant",
           content: "Rendered table",
           original: "Gene\nOs01g",
@@ -768,9 +779,11 @@ describe("ChatView lifecycle cleanup", () => {
     const copyActions = wrapper.findAll('[data-testid="action-copy"]');
     await copyActions[0].trigger("click");
     await copyActions[1].trigger("click");
+    await copyActions[2].trigger("click");
     await Promise.resolve();
     expect(writeText.mock.calls.map(([text]) => text)).toEqual([
       "User question.",
+      "Streamed user prompt.",
       "Gene\nOs01g",
     ]);
     wrapper.unmount();
