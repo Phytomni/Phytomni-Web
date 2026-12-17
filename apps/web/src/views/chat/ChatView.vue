@@ -895,6 +895,7 @@ import type { UploadValidationLimits } from "./upload/validation";
 import {
   hasAttachmentChannel,
   resolveAttachmentTarget,
+  resolveUploadTargetTool,
 } from "./utils/attachment-target";
 import { useComposer } from "./composables/useComposer";
 import {
@@ -1824,6 +1825,11 @@ const uploadQueue = useResumableUploads({
   getChatState,
   uploadCapability: botCapabilities.upload,
   username: uploadUsername,
+  targetTool: () =>
+    resolveUploadTargetTool({
+      chatMode: chatMode.value,
+      selectedAgent: selectedAgent.value,
+    }),
   onValidationError: onAttachmentValidationError,
   onDuplicate: (localId, fileName) => {
     onAttachmentDuplicate(localId, fileName).catch(() => undefined);
@@ -2630,6 +2636,7 @@ watch(
           lifecycle.artifact_summary.image_count,
           lifecycle.artifact_summary.output_directory_count,
           lifecycle.artifact_summary.has_report,
+          lifecycle.terminal ? "1" : "0",
         ].join(":")
       )
       .join("|");

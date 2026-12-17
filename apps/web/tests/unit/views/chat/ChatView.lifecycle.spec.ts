@@ -10,6 +10,9 @@ const testState = vi.hoisted(() => ({
   chatStates: null as ReturnType<
     typeof import("@/views/chat/composables/useChatStates").useChatStates
   > | null,
+  uploadQueueOptions: null as
+    | import("@/views/chat/composables/useResumableUploads").ResumableUploadQueueOptions
+    | null,
 }));
 
 vi.mock("vue-element-plus-x", () => ({
@@ -38,8 +41,28 @@ vi.mock("@/api/chat", async (importOriginal) => {
     ...actual,
     getHistoryQuestionList: vi.fn(() => new Promise(() => undefined)),
     getFileDownUrlApi: vi.fn(),
+    getAnalystAgentLog: vi.fn(() => new Promise(() => undefined)),
   };
 });
+
+vi.mock(
+  "@/views/chat/composables/useResumableUploads",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/views/chat/composables/useResumableUploads")
+      >();
+    return {
+      ...actual,
+      useResumableUploads: (
+        options: import("@/views/chat/composables/useResumableUploads").ResumableUploadQueueOptions
+      ) => {
+        testState.uploadQueueOptions = options;
+        return actual.useResumableUploads(options);
+      },
+    };
+  }
+);
 
 vi.mock("@/api/task", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/api/task")>();
@@ -88,7 +111,8 @@ import { createTestAppContext } from "../../../helpers/test-app-context";
 import { initBotLifecycleState } from "@/views/chat/streaming/botLifecycleReducer";
 import { parseBotProjection } from "@/views/chat/botProjection";
 import { decodeChatHistory } from "@/api/types";
-import { getFileDownUrlApi } from "@/api/chat";
+import { getAnalystAgentLog, getFileDownUrlApi } from "@/api/chat";
+import { analystLogActivityKey } from "@/views/chat/composables/useLogView";
 import { historyAssistantMetadata } from "@/views/chat/composables/useSelectChat";
 import {
   decodeCitationDocuments,
@@ -926,5 +950,187 @@ describe("ChatView lifecycle cleanup", () => {
     expect(polledTimeout.text()).not.toContain("Failed");
 
     wrapper.unmount();
+  });
+
+  it("wires resolveUploadTargetTool into useResumableUploads across chat modes", async () => {
+    testState.uploadQueueOptions = null;
+    const context = createTestAppContext({ locale: "en-US" });
+    const wrapper = context.mount(ChatView, {
+      global: {
+        stubs: {
+          RouterLink: {
+            name: "RouterLink",
+            props: ["to"],
+            template: '<a :href="to"><slot /></a>',
+          },
+          ChatComposer: {
+            setup(
+              _props: unknown,
+              { expose }: { expose: (value: Record<string, unknown>) => void }
+            ) {
+              expose({
+                openHeader: vi.fn(),
+                closeHeader: vi.fn(),
+                popoverVisible: false,
+              });
+              return {};
+            },
+            template: "<div />",
+          },
+          ChatMessageActions: true,
+          ScientificMarkdown: true,
+          ChatSidebarNav: true,
+          ChatHistoryList: true,
+          FollowUpQuestions: true,
+          ChatActivity: true,
+          ChatAnalystLog: true,
+          StreamMessage: true,
+          TransferProgress: true,
+          ElTour: true,
+          ElTourStep: true,
+          ElBacktop: true,
+          ElDialog: true,
+        },
+      },
+    });
+    try {
+      const state = testState.chatStates;
+      if (!state) throw new Error("Chat state capture was not initialized");
+      expect(typeof testState.uploadQueueOptions?.targetTool).toBe("function");
+
+      state.currentChatId.value = "upload-target-dialogue";
+      state.chatMode.value = "expert";
+      state.selectedAgent.value = "KnowledgeAgent";
+      expect(testState.uploadQueueOptions?.targetTool?.()).toBe(
+        "KnowledgeAgent"
+      );
+
+      state.selectedAgent.value = "";
+      expect(testState.uploadQueueOptions?.targetTool?.()).toBe("");
+
+      state.chatMode.value = "instant";
+      expect(testState.uploadQueueOptions?.targetTool?.()).toBe("ChatAgent");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
+  it("refreshes legacy task log when only lifecycle.terminal flips to true", async () => {
+    vi.mocked(getAnalystAgentLog).mockReset();
+    vi.mocked(getAnalystAgentLog).mockResolvedValue({
+      code: 200,
+      msg: "ok",
+      data: {
+        state: "SUCCEEDED",
+        source: "BOT_RUN",
+        text: "Final analyst log",
+        revision: 2,
+        truncated: false,
+        can_request_legacy_refresh: false,
+        error_code: null,
+      },
+    });
+
+    const context = createTestAppContext({ locale: "en-US" });
+    const wrapper = context.mount(ChatView, {
+      global: {
+        stubs: {
+          RouterLink: {
+            name: "RouterLink",
+            props: ["to"],
+            template: '<a :href="to"><slot /></a>',
+          },
+          ChatComposer: {
+            setup(
+              _props: unknown,
+              { expose }: { expose: (value: Record<string, unknown>) => void }
+            ) {
+              expose({
+                openHeader: vi.fn(),
+                closeHeader: vi.fn(),
+                popoverVisible: false,
+              });
+              return {};
+            },
+            template: "<div />",
+          },
+          ChatMessageActions: true,
+          ScientificMarkdown: true,
+          ChatSidebarNav: true,
+          ChatHistoryList: true,
+          FollowUpQuestions: true,
+          ChatActivity: true,
+          ChatAnalystLog: true,
+          StreamMessage: true,
+          TransferProgress: true,
+          ElTour: true,
+          ElTourStep: true,
+          ElBacktop: true,
+          ElDialog: true,
+        },
+      },
+    });
+
+    try {
+      const state = testState.chatStates;
+      if (!state) throw new Error("Chat state capture was not initialized");
+      const dialogueId = "legacy-terminal-dialogue";
+      const chatState = state.getChatState(dialogueId);
+      chatState.renderedChat = {
+        dialogue_id: dialogueId,
+        messages: [
+          {
+            role: "assistant",
+            id: "91",
+            tool_name: "AnalystAgent",
+            status: "RUNNING",
+            content: "",
+          },
+        ],
+      };
+      chatState.activityExpandedByMessage[analystLogActivityKey("91")] = true;
+      chatState.logData["91"] = {
+        state: "PENDING",
+        source: "BOT_RUN",
+        text: "",
+        revision: 1,
+        truncated: false,
+        can_request_legacy_refresh: false,
+        error_code: null,
+      };
+      chatState.agentRunLifecycles["91"] = {
+        id: 91,
+        phase: "RUNNING",
+        terminal: false,
+        child_task_count: 1,
+        child_work_accepted: true,
+        report_revision: 1,
+        artifact_summary: {
+          image_count: 0,
+          output_directory_count: 0,
+          has_report: false,
+        },
+        reconciliation: "FRESH",
+        tracking_degraded: false,
+        error_code: null,
+      };
+      state.currentChatId.value = dialogueId;
+      await nextTick();
+      await flushPromises();
+
+      vi.mocked(getAnalystAgentLog).mockClear();
+
+      chatState.agentRunLifecycles["91"] = {
+        ...chatState.agentRunLifecycles["91"],
+        terminal: true,
+      };
+      await nextTick();
+      await flushPromises();
+
+      expect(getAnalystAgentLog).toHaveBeenCalledTimes(1);
+      expect(getAnalystAgentLog).toHaveBeenCalledWith({ id: "91" });
+    } finally {
+      wrapper.unmount();
+    }
   });
 });
