@@ -1212,11 +1212,19 @@ describe("useSelectChat", () => {
       },
     },
     {
-      label: "non-string message content",
+      label: "non-string user message content",
       payload: {
         id: "new_invalid_item",
         isPending: true,
         messages: [{ role: "user", content: 123 }],
+      },
+    },
+    {
+      label: "missing assistant content",
+      payload: {
+        id: "new_invalid_item",
+        isPending: true,
+        messages: [{ role: "assistant" }],
       },
     },
     {
@@ -1239,6 +1247,56 @@ describe("useSelectChat", () => {
       expect(mockGetAnswerCheck).not.toHaveBeenCalled();
       expect(stateFor(tempId).historyHydration).toBe("history-empty");
       expect(renderedFor(tempId, "rejected pending").messages).toEqual([]);
+    } finally {
+      localStorage.removeItem(`pending_chat_${tempId}`);
+    }
+  });
+
+  it("restores pending new_ drafts containing structured DataAgent table content", async () => {
+    const tempId = "new_1735819200003";
+    const tableRows = [{ gene: "Os01g0100100", fpkm: 12.4 }];
+    localStorage.setItem(
+      `pending_chat_${tempId}`,
+      JSON.stringify({
+        id: tempId,
+        title: "Show expression table",
+        isPending: true,
+        mode: "expert",
+        messages: [
+          { role: "user", content: "Show expression table" },
+          {
+            role: "assistant",
+            content: tableRows,
+            tool_name: "DataAgent",
+            tableCaption: "Expression",
+            tableHeaders: [
+              { prop: "gene", label: "Gene" },
+              { prop: "fpkm", label: "FPKM" },
+            ],
+          },
+        ],
+      })
+    );
+
+    try {
+      const { selectChat } = makeComposable();
+      await selectChat(tempId);
+
+      expect(mockGetAnswerCheck).not.toHaveBeenCalled();
+      expect(stateFor(tempId).historyHydration).toBe("ready");
+      expect(renderedFor(tempId, "structured pending draft").messages).toEqual([
+        { role: "user", content: "Show expression table" },
+        expect.objectContaining({
+          role: "assistant",
+          content: tableRows,
+          tool_name: "DataAgent",
+          tableCaption: "Expression",
+        }),
+      ]);
+      expect(stateFor(tempId).historyQuestion).toEqual([
+        { role: "user", content: "Show expression table" },
+        { role: "assistant", content: tableRows },
+      ]);
     } finally {
       localStorage.removeItem(`pending_chat_${tempId}`);
     }

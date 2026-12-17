@@ -29,7 +29,11 @@ import {
 import i18n from "@/locales";
 import { lockUnverifiedHistoryA2ui } from "../streaming/a2uiReducer";
 import { decodeA2uiOpenSurface } from "../streaming/a2uiParse";
-import { decodeAgentSteps, decodeFollowUpQuestions } from "../messageTypes";
+import {
+  decodeAgentSteps,
+  decodeChatContent,
+  decodeFollowUpQuestions,
+} from "../messageTypes";
 import {
   normalizeHistoryRows,
   resolveHistoryQuestion,
@@ -285,6 +289,18 @@ function mergeLiveA2uiMessages(
   return nextMessages;
 }
 
+function isValidLocalDraftMessage(item: unknown): boolean {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const candidate = item as { role?: unknown; content?: unknown };
+  if (candidate.role === "user") {
+    return typeof candidate.content === "string";
+  }
+  if (candidate.role === "assistant") {
+    return decodeChatContent(candidate.content) !== undefined;
+  }
+  return false;
+}
+
 function restoreLocalDraft(
   state: ChatUIState,
   dialogueId: string,
@@ -294,13 +310,7 @@ function restoreLocalDraft(
   const valid =
     isValidPendingRecord(pending) &&
     (pending.id === undefined || pending.id === dialogueId) &&
-    pending.messages.every(
-      (item) =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        (item.role === "user" || item.role === "assistant") &&
-        typeof item.content === "string"
-    );
+    pending.messages.every(isValidLocalDraftMessage);
   if (!valid) {
     state.historyErrorKind = null;
     state.historyQuestion = [];
@@ -327,7 +337,7 @@ function restoreLocalDraft(
   state.historyErrorKind = null;
   state.historyQuestion = messages.map((message) => ({
     role: message.role,
-    content: typeof message.content === "string" ? message.content : "",
+    content: message.content,
   }));
   state.renderedChat = {
     ...chat,
