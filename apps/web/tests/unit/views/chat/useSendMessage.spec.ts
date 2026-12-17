@@ -3483,4 +3483,185 @@ describe("useSendMessage", () => {
 
     expect(state.selectedAgent).toBe("KnowledgeAgent");
   });
+
+  describe("never completes a rejected or pending turn", () => {
+    function spyCompleting(state: ChatStateRecord) {
+      let current = state.completing;
+      let sawTrue = false;
+      Object.defineProperty(state, "completing", {
+        configurable: true,
+        enumerable: true,
+        get() {
+          return current;
+        },
+        set(next: boolean) {
+          if (next) sawTrue = true;
+          current = next;
+        },
+      });
+      return () => sawTrue;
+    }
+
+    it("never enters completing or waits 300ms on an HTTP 200 business-rejected envelope", async () => {
+      vi.useFakeTimers();
+      const state = stateFor("A");
+      const sawCompletingTrue = spyCompleting(state);
+      mockGetQueryAbortable.mockResolvedValueOnce(
+        invalidInput<ApiEnvelope<DecodedQueryData>>({
+          code: 500,
+          msg: "rejected",
+          data: null,
+        })
+      );
+
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(vi.fn());
+
+      try {
+        await makeComposable().sendMessage();
+
+        expect(sawCompletingTrue()).toBe(false);
+        expect(state.completing).toBe(false);
+        expect(state.isSending).toBe(false);
+        expect(lastMessageFor(state, "rejected envelope").id).toBeUndefined();
+      } finally {
+        errorSpy.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+
+    it("never enters completing or waits 300ms for a V2 admitted pending turn", async () => {
+      vi.useFakeTimers();
+      const state = stateFor("A");
+      const sawCompletingTrue = spyCompleting(state);
+      const admission = deferred<ApiEnvelope<DecodedQueryData>>();
+      mockGetQueryAbortable.mockReturnValueOnce(admission.promise);
+      const attachExecution = vi.fn().mockResolvedValue(undefined);
+
+      try {
+        const sending = makeComposable({ attachExecution }).sendMessage();
+        await vi.waitFor(() =>
+          expect(mockGetQueryAbortable).toHaveBeenCalledOnce()
+        );
+        const executionId = String(
+          queryCallAt(0, "v2 admission query")[0].get("client_turn_id")
+        );
+        admission.resolve(
+          invalidInput<ApiEnvelope<DecodedQueryData>>({
+            data: {
+              schema_version: 2,
+              execution_id: executionId,
+              user_message_id: "msg-user-admitted",
+              assistant_message_id: "msg-assistant-admitted",
+              tool_name: "ChatAgent",
+              answer: "",
+              status: "ADMITTED",
+              id: "11",
+              dialogue_id: "A",
+            },
+          })
+        );
+        await sending;
+
+        expect(sawCompletingTrue()).toBe(false);
+        expect(state.completing).toBe(false);
+        expect(lastMessageFor(state, "v2 admitted").status).toBe("ADMITTED");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never enters completing or waits 300ms for a pending INPUT_REQUIRED projection", async () => {
+      vi.useFakeTimers();
+      const state = stateFor("A");
+      state.mode = "expert";
+      const sawCompletingTrue = spyCompleting(state);
+      mockGetQueryAbortable.mockResolvedValueOnce(
+        invalidInput<ApiEnvelope<DecodedQueryData>>({
+          data: {
+            tool_name: "DigitalDesignAgent",
+            agent: "DigitalDesignAgent",
+            bot_run_id: "run-input-req",
+            answer: "Please clarify parameters",
+            status: "INPUT_REQUIRED",
+            id: "12",
+          },
+        })
+      );
+
+      try {
+        await makeComposable().sendMessage();
+
+        expect(sawCompletingTrue()).toBe(false);
+        expect(state.completing).toBe(false);
+        expect(lastMessageFor(state, "input required").status).toBe(
+          "INPUT_REQUIRED"
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never enters completing on network failure or stream interruption", async () => {
+      const state = stateFor("A");
+      const sawCompletingTrue = spyCompleting(state);
+      mockGetQueryAbortable.mockRejectedValueOnce(new Error("stream dropped"));
+      const errorSpy = vi.spyOn(console, "error").mockImplementation(vi.fn());
+
+      try {
+        await makeComposable().sendMessage();
+
+        expect(sawCompletingTrue()).toBe(false);
+        expect(state.completing).toBe(false);
+        expect(state.isSending).toBe(false);
+      } finally {
+        errorSpy.mockRestore();
+      }
+    });
+
+    it("ignores a late HTTP 200 response after cancellation or superseding request without entering completing", async () => {
+      vi.useFakeTimers();
+      const stateA = stateFor("A");
+      const stateB = stateFor("B");
+      const sawCompletingTrue = spyCompleting(stateA);
+      const pending = deferred<ApiEnvelope<DecodedQueryData>>();
+      mockGetQueryAbortable.mockReturnValueOnce(pending.promise);
+
+      try {
+        const sending = makeComposable().sendMessage();
+        await vi.waitFor(() =>
+          expect(mockGetQueryAbortable).toHaveBeenCalledOnce()
+        );
+        const initialCountA = messagesFor(stateA, "before supersede").length;
+
+        // Simulate user stopping and switching to dialogue B / starting a newer turn.
+        stateA.generationStopped = true;
+        stateA.activeRequestId = "newer-request-key";
+        currentChatId.value = "B";
+        currentChat.value = { messages: [] };
+        stateB.renderedChat = currentChat.value;
+
+        pending.resolve(
+          invalidInput<ApiEnvelope<DecodedQueryData>>({
+            data: {
+              tool_name: "ChatAgent",
+              answer: "late stale answer",
+              status: "SUCCEEDED",
+              id: "99",
+            },
+          })
+        );
+        await sending;
+
+        expect(sawCompletingTrue()).toBe(false);
+        expect(stateA.completing).toBe(false);
+        expect(stateA.activeRequestId).toBe("newer-request-key");
+        expect(messagesFor(stateA, "after late response")).toHaveLength(
+          initialCountA
+        );
+        expect(messagesFor(stateB, "dialogue B untouched")).toHaveLength(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
 });

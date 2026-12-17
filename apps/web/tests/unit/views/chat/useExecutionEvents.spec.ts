@@ -1057,4 +1057,77 @@ describe("execution history and resume", () => {
       }),
     ]);
   });
+
+  it("retains prior stages when reconnecting the same execution after a disconnect and marks stale when retries exhaust", async () => {
+    const states = useChatStates();
+    const base = {
+      schema_version: 2,
+      execution_id: "turn-reconnect",
+      parent_span_id: "root",
+      work_unit_id: null,
+      attempt: 1,
+      target: null,
+      idempotency_key: null,
+      source: "agent",
+    };
+    const firstStage = {
+      ...base,
+      event_id: "evt-stage-1",
+      span_id: "stage-1",
+      seq: 1,
+      occurred_at: "2026-08-23T09:00:01Z",
+      type: "span.started",
+      status: "running",
+      summary: { key: "phase.started", text: "Retrieving literature" },
+      public_payload: { phase: "retrieving" },
+    };
+    const secondStage = {
+      ...base,
+      event_id: "evt-stage-2",
+      span_id: "stage-2",
+      seq: 2,
+      occurred_at: "2026-08-23T09:00:02Z",
+      type: "span.started",
+      status: "running",
+      summary: { key: "phase.started", text: "Generating synthesis" },
+      public_payload: { phase: "generating" },
+    };
+    const openExecutionStream = vi
+      .fn()
+      .mockResolvedValueOnce(
+        streamResponse([
+          `id: 1\nevent: execution_event\ndata: ${JSON.stringify(firstStage)}`,
+        ])
+      )
+      .mockResolvedValueOnce(
+        streamResponse([
+          `id: 2\nevent: execution_event\ndata: ${JSON.stringify(secondStage)}`,
+        ])
+      )
+      .mockRejectedValueOnce(new Error("disconnect after second stage"));
+    const execution = useExecutionEvents({
+      getChatState: states.getChatState,
+      client: {
+        getEvents: vi.fn(),
+        getProjection: vi.fn(),
+        openExecutionStream,
+      },
+      maxReconnectAttempts: 2,
+      reconnectDelay: () => Promise.resolve(),
+    });
+
+    await execution.attachExecution("dialogue-r", "turn-reconnect");
+
+    const run =
+      states.getChatState("dialogue-r").executionRuns["turn-reconnect"];
+    expect(openExecutionStream).toHaveBeenCalledTimes(3);
+    expect(openExecutionStream.mock.calls[1][0].afterSeq).toBe(1);
+    expect(openExecutionStream.mock.calls[2][0].afterSeq).toBe(2);
+    expect(run.events.map((item) => item.eventId)).toEqual([
+      "evt-stage-1",
+      "evt-stage-2",
+    ]);
+    expect(run.terminal).toBeNull();
+    expect(run.delivery).toBe("stale");
+  });
 });

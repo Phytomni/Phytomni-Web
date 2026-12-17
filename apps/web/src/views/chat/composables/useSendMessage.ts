@@ -674,12 +674,6 @@ export function useSendMessage(opts: {
       const response = await responsePromise;
       if (chatState.activeRequestId !== requestKey) return;
 
-      // On response: first fast-animate the progress bar to 100% (CSS 300ms), then swap in the answer.
-      if (!chatState.generationStopped) {
-        chatState.completing = true;
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
-
       // The runtime interceptor returns code 200 for decoded success envelopes;
       // the shared guard preserves only the established `{ data }` shape
       // without `code` and rejects explicit non-success envelopes.
