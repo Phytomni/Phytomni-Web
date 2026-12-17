@@ -70,7 +70,14 @@ const activityStatus = computed(() =>
 );
 const pendingLabel = computed(() => {
   const key = props.run.executionStage?.pendingStatusKey;
-  if (!key || props.run.outputText || props.run.terminal) return null;
+  if (
+    !key ||
+    props.run.outputText ||
+    props.run.terminal ||
+    activityStatus.value.tone !== "running"
+  ) {
+    return null;
+  }
   const chatKey = `chat.${key}`;
   return t(chatKey);
 });

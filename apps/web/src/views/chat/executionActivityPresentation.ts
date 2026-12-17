@@ -455,10 +455,16 @@ const ACTIVE_MESSAGE_STATUSES = new Set([
   "ADMITTED",
   "QUEUED",
   "DISPATCHING",
+  "SUBMITTED",
+  "SUBMITTING",
+  "ACKNOWLEDGED",
   "PREPARING",
   "RESOLVING_INPUTS",
   "PLANNING",
   "RUNNING",
+  "WAITING",
+  "RETRY_SCHEDULED",
+  "CANCELLATION_REQUESTED",
   "FINALIZING",
   "PENDING",
 ]);
@@ -468,6 +474,11 @@ function normalizeStatusToken(status?: string | null): string {
   if (normalized === "TIMEOUT") return "TIMED_OUT";
   if (normalized === "CANCELED") return "CANCELLED";
   return normalized;
+}
+
+function isWaitingInputStatus(status?: string | null): boolean {
+  const normalized = normalizeStatusToken(status);
+  return normalized === "INPUT_REQUIRED" || normalized === "WAITING_INPUT";
 }
 
 function terminalExecutionDescriptor(
@@ -484,6 +495,25 @@ function terminalExecutionDescriptor(
       return { labelKey: "chat.execution.status.timed_out", tone: "failed" };
     case "CANCELLED":
       return { labelKey: "chat.execution.status.cancelled", tone: "cancelled" };
+    default:
+      return null;
+  }
+}
+
+function terminalMessageDescriptor(
+  status?: string | null
+): ActivityStatusDescriptor | null {
+  switch (normalizeStatusToken(status)) {
+    case "SUCCEEDED":
+      return { labelKey: "chat.activity.status.done", tone: "done" };
+    case "PARTIAL":
+      return { labelKey: "chat.activity.status.partial", tone: "warning" };
+    case "FAILED":
+      return { labelKey: "chat.lifecycle.failed", tone: "failed" };
+    case "TIMED_OUT":
+      return { labelKey: "chat.lifecycle.timed_out", tone: "failed" };
+    case "CANCELLED":
+      return { labelKey: "chat.lifecycle.cancelled", tone: "cancelled" };
     default:
       return null;
   }
@@ -510,7 +540,9 @@ export function resolveExecutionActivityStatus(
   lifecycle?: AgentTaskLifecycle | null,
   messageStatus?: string | null
 ): ActivityStatusDescriptor {
-  const terminalFromRun = terminalExecutionDescriptor(run?.terminal?.status);
+  const terminalFromRun =
+    terminalExecutionDescriptor(run?.terminal?.status) ??
+    terminalExecutionDescriptor(run?.status);
   if (terminalFromRun) return terminalFromRun;
 
   if (lifecycle?.terminal) {
@@ -521,10 +553,7 @@ export function resolveExecutionActivityStatus(
   const terminalFromMessage = terminalExecutionDescriptor(messageStatus);
   if (terminalFromMessage) return terminalFromMessage;
 
-  if (
-    run?.status === "waiting_input" ||
-    normalizeStatusToken(messageStatus) === "INPUT_REQUIRED"
-  ) {
+  if (run?.status === "waiting_input" || isWaitingInputStatus(messageStatus)) {
     return { labelKey: "chat.activity.status.waitingInput", tone: "waiting" };
   }
 
@@ -534,7 +563,19 @@ export function resolveExecutionActivityStatus(
   if (run?.delivery === "gap") {
     return { labelKey: "chat.activity.status.syncing", tone: "warning" };
   }
-  if (run?.delivery === "stale" || run?.delivery === "degraded") {
+  if (
+    run?.delivery === "stale" ||
+    run?.delivery === "degraded" ||
+    run?.status === "degraded"
+  ) {
+    return { labelKey: "chat.activity.status.paused", tone: "warning" };
+  }
+
+  const normalizedMessageStatus = normalizeStatusToken(messageStatus);
+  if (
+    normalizedMessageStatus &&
+    !ACTIVE_MESSAGE_STATUSES.has(normalizedMessageStatus)
+  ) {
     return { labelKey: "chat.activity.status.paused", tone: "warning" };
   }
 
@@ -554,43 +595,21 @@ export function resolveMessageActivityStatus(options: {
   messageStatus?: string | null;
   streamTerminalFailure?: StreamTerminalFailure;
 }): ActivityStatusDescriptor {
-  if (options.lifecycle) {
+  if (options.lifecycle?.terminal) {
     return {
       labelKey: `chat.lifecycle.${options.lifecycle.phase.toLowerCase()}`,
       tone: lifecyclePhaseTone(options.lifecycle.phase),
     };
   }
 
-  const normalized = normalizeStatusToken(options.messageStatus);
-  if (normalized) {
-    switch (normalized) {
-      case "SUCCEEDED":
-        return { labelKey: "chat.activity.status.done", tone: "done" };
-      case "PARTIAL":
-        return { labelKey: "chat.activity.status.partial", tone: "warning" };
-      case "FAILED":
-        return { labelKey: "chat.lifecycle.failed", tone: "failed" };
-      case "TIMED_OUT":
-        return { labelKey: "chat.lifecycle.timed_out", tone: "failed" };
-      case "CANCELLED":
-        return { labelKey: "chat.lifecycle.cancelled", tone: "cancelled" };
-      case "INPUT_REQUIRED":
-        return {
-          labelKey: "chat.activity.status.waitingInput",
-          tone: "waiting",
-        };
-      default:
-        if (ACTIVE_MESSAGE_STATUSES.has(normalized)) {
-          return { labelKey: "chat.activity.status.running", tone: "running" };
-        }
-        if (!options.streaming) {
-          return { labelKey: "chat.activity.status.paused", tone: "warning" };
-        }
-        return { labelKey: "chat.activity.status.running", tone: "running" };
-    }
+  const terminalFromMessage = terminalMessageDescriptor(options.messageStatus);
+  if (terminalFromMessage) return terminalFromMessage;
+
+  if (isWaitingInputStatus(options.messageStatus)) {
+    return { labelKey: "chat.activity.status.waitingInput", tone: "waiting" };
   }
 
-  if (options.streamTerminalFailure) {
+  if (!options.streaming && options.streamTerminalFailure) {
     switch (options.streamTerminalFailure) {
       case "run-error":
         return { labelKey: "chat.lifecycle.failed", tone: "failed" };
@@ -602,6 +621,24 @@ export function resolveMessageActivityStatus(options: {
           tone: "warning",
         };
     }
+  }
+
+  if (options.lifecycle) {
+    return {
+      labelKey: `chat.lifecycle.${options.lifecycle.phase.toLowerCase()}`,
+      tone: lifecyclePhaseTone(options.lifecycle.phase),
+    };
+  }
+
+  const normalized = normalizeStatusToken(options.messageStatus);
+  if (normalized) {
+    if (ACTIVE_MESSAGE_STATUSES.has(normalized)) {
+      return { labelKey: "chat.activity.status.running", tone: "running" };
+    }
+    if (!options.streaming) {
+      return { labelKey: "chat.activity.status.paused", tone: "warning" };
+    }
+    return { labelKey: "chat.activity.status.running", tone: "running" };
   }
 
   return options.streaming

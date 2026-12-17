@@ -1130,4 +1130,50 @@ describe("execution history and resume", () => {
     expect(run.terminal).toBeNull();
     expect(run.delivery).toBe("stale");
   });
+
+  it("starts a fresh execution attachment without flashing reconnecting and marks reconnecting only on retry", async () => {
+    const states = useChatStates();
+    let resolveInitialStream!: (value: Response) => void;
+    const initialStreamPromise = new Promise<Response>((resolve) => {
+      resolveInitialStream = resolve;
+    });
+    const observedDeliveriesBeforeRetry: string[] = [];
+    const openExecutionStream = vi
+      .fn()
+      .mockReturnValueOnce(initialStreamPromise)
+      .mockResolvedValueOnce(streamResponse([": heartbeat"]));
+    const execution = useExecutionEvents({
+      getChatState: states.getChatState,
+      client: {
+        getEvents: vi.fn(),
+        getProjection: vi.fn(),
+        openExecutionStream,
+      },
+      maxReconnectAttempts: 1,
+      reconnectDelay: () => {
+        observedDeliveriesBeforeRetry.push(
+          states.getChatState("dialogue-fresh").executionRuns["turn-fresh"]
+            .delivery
+        );
+        return Promise.resolve();
+      },
+    });
+
+    const attaching = execution.attachExecution("dialogue-fresh", "turn-fresh");
+    await Promise.resolve();
+
+    // Fresh attachment before first response must NOT flash "reconnecting".
+    expect(
+      states.getChatState("dialogue-fresh").executionRuns["turn-fresh"].delivery
+    ).toBe("idle");
+
+    // First stream ends non-terminally, triggering retry attempt 1.
+    resolveInitialStream(streamResponse([": heartbeat"]));
+    await attaching;
+
+    expect(observedDeliveriesBeforeRetry).toEqual(["reconnecting"]);
+    expect(
+      states.getChatState("dialogue-fresh").executionRuns["turn-fresh"].delivery
+    ).toBe("stale");
+  });
 });

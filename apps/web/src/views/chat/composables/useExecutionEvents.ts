@@ -419,7 +419,6 @@ export function useExecutionEvents(options: {
       const observedAt = new Date().toISOString();
       chatState.executionRuns[executionId] = {
         ...createExecutionRunState(executionId, 2),
-        delivery: "reconnecting",
         startedAt: observedAt,
         lastActivityAt: observedAt,
       };
@@ -447,7 +446,16 @@ export function useExecutionEvents(options: {
     let attempt = 0;
     try {
       while (!controller.signal.aborted) {
-        if (attempt > 0) await reconnectDelay(attempt - 1);
+        if (attempt > 0) {
+          const retrying = ownerState().executionRuns[executionId];
+          if (retrying && !terminal(retrying)) {
+            subscription.projectRun(subscription.dialogueId, {
+              ...retrying,
+              delivery: "reconnecting",
+            });
+          }
+          await reconnectDelay(attempt - 1);
+        }
         try {
           const currentState = ownerState();
           const before =
@@ -462,6 +470,17 @@ export function useExecutionEvents(options: {
           });
           if (!response.ok || !response.body || !isEventStream(response)) {
             throw new Error("execution stream unavailable");
+          }
+          const opened = ownerState().executionRuns[executionId];
+          if (
+            opened &&
+            !terminal(opened) &&
+            (opened.delivery === "idle" || opened.delivery === "reconnecting")
+          ) {
+            subscription.projectRun(subscription.dialogueId, {
+              ...withStreamContact(opened),
+              delivery: "connected",
+            });
           }
           const reader = response.body.getReader();
           const decoder = new TextDecoder();
@@ -478,11 +497,16 @@ export function useExecutionEvents(options: {
               const liveState = ownerState();
               if (parsed.type === "heartbeat") {
                 const current = liveState.executionRuns[executionId];
-                if (current)
+                if (current) {
+                  const contacted = withStreamContact(current);
                   subscription.projectRun(
                     subscription.dialogueId,
-                    withStreamContact(current)
+                    contacted.delivery === "idle" ||
+                      contacted.delivery === "reconnecting"
+                      ? { ...contacted, delivery: "connected" }
+                      : contacted
                   );
+                }
                 continue;
               }
               if (parsed.type === "invalid") {

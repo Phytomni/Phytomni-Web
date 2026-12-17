@@ -167,6 +167,38 @@ describe("resolveExecutionActivityStatus", () => {
       labelKey: "chat.execution.status.failed",
       tone: "failed",
     });
+    expect(
+      resolveExecutionActivityStatus(
+        { ...fresh, status: "failed", terminal: null },
+        null,
+        null
+      )
+    ).toEqual({
+      labelKey: "chat.execution.status.failed",
+      tone: "failed",
+    });
+    expect(
+      resolveExecutionActivityStatus(fresh, null, "waiting_input")
+    ).toEqual({
+      labelKey: "chat.activity.status.waitingInput",
+      tone: "waiting",
+    });
+    expect(
+      resolveExecutionActivityStatus(
+        { ...fresh, status: "degraded" },
+        null,
+        null
+      )
+    ).toEqual({
+      labelKey: "chat.activity.status.paused",
+      tone: "warning",
+    });
+    expect(
+      resolveExecutionActivityStatus(fresh, null, "UNEXPECTED_STATUS")
+    ).toEqual({
+      labelKey: "chat.activity.status.paused",
+      tone: "warning",
+    });
   });
 
   it("surfaces waiting_input and transport delivery degradation without reporting done or running", () => {
@@ -341,6 +373,93 @@ describe("resolveMessageActivityStatus", () => {
       labelKey: "chat.activity.status.done",
       tone: "done",
     });
+  });
+
+  it("prioritizes terminal messageStatus and streamTerminalFailure over stale non-terminal lifecycle or active status", () => {
+    const runningLifecycle: AgentTaskLifecycle = {
+      id: 77,
+      phase: "RUNNING",
+      terminal: false,
+      child_task_count: 0,
+      child_work_accepted: false,
+      report_revision: 0,
+      artifact_summary: {
+        image_count: 0,
+        output_directory_count: 0,
+        has_report: false,
+      },
+      reconciliation: "FRESH",
+      tracking_degraded: false,
+      error_code: null,
+    };
+
+    expect(
+      resolveMessageActivityStatus({
+        streaming: false,
+        lifecycle: runningLifecycle,
+        messageStatus: "FAILED",
+      })
+    ).toEqual({
+      labelKey: "chat.lifecycle.failed",
+      tone: "failed",
+    });
+    expect(
+      resolveMessageActivityStatus({
+        streaming: false,
+        lifecycle: runningLifecycle,
+        messageStatus: "CANCELLED",
+      })
+    ).toEqual({
+      labelKey: "chat.lifecycle.cancelled",
+      tone: "cancelled",
+    });
+    expect(
+      resolveMessageActivityStatus({
+        streaming: false,
+        messageStatus: "waiting_input",
+      })
+    ).toEqual({
+      labelKey: "chat.activity.status.waitingInput",
+      tone: "waiting",
+    });
+    expect(
+      resolveMessageActivityStatus({
+        streaming: false,
+        messageStatus: "RUNNING",
+        streamTerminalFailure: "interrupted",
+      })
+    ).toEqual({
+      labelKey: "chat.activity.status.interrupted",
+      tone: "warning",
+    });
+    expect(
+      resolveMessageActivityStatus({
+        streaming: false,
+        messageStatus: "ADMITTED",
+        streamTerminalFailure: "run-error",
+      })
+    ).toEqual({
+      labelKey: "chat.lifecycle.failed",
+      tone: "failed",
+    });
+    for (const activeStatus of [
+      "SUBMITTED",
+      "SUBMITTING",
+      "ACKNOWLEDGED",
+      "WAITING",
+      "RETRY_SCHEDULED",
+      "CANCELLATION_REQUESTED",
+    ]) {
+      expect(
+        resolveMessageActivityStatus({
+          streaming: false,
+          messageStatus: activeStatus,
+        })
+      ).toEqual({
+        labelKey: "chat.activity.status.running",
+        tone: "running",
+      });
+    }
   });
 });
 

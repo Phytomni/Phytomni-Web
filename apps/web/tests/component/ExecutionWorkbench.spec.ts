@@ -676,4 +676,69 @@ describe("ExecutionActivityPanel status badge", () => {
     expect(status.classes()).toContain("is-done");
     wrapper.unmount();
   });
+
+  it("suppresses pendingLabel running copy whenever activityStatus tone is not running", () => {
+    const stage: NonNullable<ExecutionRunState["executionStage"]> = {
+      stage: "scientific_execution",
+      childStatus: null,
+      rootStatus: "running",
+      answerAvailable: false,
+      todos: [
+        { id: "planning", status: "completed" },
+        { id: "analysis", status: "in_progress" },
+        { id: "consolidation", status: "pending" },
+        { id: "response", status: "pending" },
+      ],
+      pendingStatusKey: "execution.pending.running",
+      clocks: {
+        lastExecutionFactAt: null,
+        lastProviderContactAt: null,
+        lastStreamContactAt: null,
+      },
+    };
+
+    const running = mountWithApp(ExecutionActivityPanel, {
+      props: {
+        run: {
+          ...createExecutionRunState("run-pending-ok"),
+          delivery: "connected",
+          executionStage: stage,
+        },
+        expanded: false,
+      },
+    });
+    expect(running.find(".execution-pending").exists()).toBe(true);
+    running.unmount();
+
+    for (const props of [
+      {
+        run: {
+          ...createExecutionRunState("run-pending-wait"),
+          status: "waiting_input" as const,
+          executionStage: stage,
+        },
+        expanded: false,
+      },
+      {
+        run: {
+          ...createExecutionRunState("run-pending-stale"),
+          delivery: "stale" as const,
+          executionStage: stage,
+        },
+        expanded: false,
+      },
+      {
+        run: {
+          ...createExecutionRunState("run-pending-failed"),
+          executionStage: stage,
+        },
+        messageStatus: "FAILED",
+        expanded: false,
+      },
+    ]) {
+      const wrapper = mountWithApp(ExecutionActivityPanel, { props });
+      expect(wrapper.find(".execution-pending").exists()).toBe(false);
+      wrapper.unmount();
+    }
+  });
 });
