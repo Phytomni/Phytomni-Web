@@ -749,6 +749,80 @@ describe("useSelectChat", () => {
     }
   });
 
+  it("restores a local draft containing structured DataAgent table content", async () => {
+    const id = "new_structured_data";
+    const tableRows = [{ gene: "Os01g0100100", fpkm: 12.4 }];
+    localStorage.setItem(
+      `pending_chat_${id}`,
+      JSON.stringify({
+        id,
+        title: "Show expression table",
+        isPending: true,
+        mode: "expert",
+        messages: [
+          { role: "user", content: "Show expression table" },
+          {
+            role: "assistant",
+            content: tableRows,
+            tool_name: "DataAgent",
+            tableCaption: "Expression",
+            tableHeaders: [
+              { prop: "gene", label: "Gene" },
+              { prop: "fpkm", label: "FPKM" },
+            ],
+          },
+        ],
+      })
+    );
+    try {
+      await selectLocalChat(id);
+      expect(stateFor(id).historyHydration).toBe("ready");
+      expect(renderedFor(id, "structured local draft").messages).toEqual([
+        { role: "user", content: "Show expression table" },
+        expect.objectContaining({
+          role: "assistant",
+          content: tableRows,
+          tool_name: "DataAgent",
+          tableCaption: "Expression",
+        }),
+      ]);
+      expect(stateFor(id).historyQuestion).toEqual([
+        { role: "user", content: "Show expression table" },
+        { role: "assistant", content: tableRows },
+      ]);
+    } finally {
+      clearPendingChat(id);
+    }
+  });
+
+  it.each([
+    {
+      label: "non-string user content",
+      messages: [{ role: "user", content: 123 }],
+    },
+    {
+      label: "missing assistant content",
+      messages: [{ role: "assistant" }],
+    },
+  ])("rejects a local draft with $label", async ({ messages }) => {
+    const id = "new_invalid_content";
+    localStorage.setItem(
+      `pending_chat_${id}`,
+      JSON.stringify({
+        id,
+        isPending: true,
+        messages,
+      })
+    );
+    try {
+      await selectLocalChat(id);
+      expect(stateFor(id).historyHydration).toBe("history-empty");
+      expect(renderedFor(id, "invalid local draft").messages).toEqual([]);
+    } finally {
+      clearPendingChat(id);
+    }
+  });
+
   it("preserves a live local turn and foreground focus on background reload", async () => {
     const id = "new_running";
     currentChatId.value = "d1";

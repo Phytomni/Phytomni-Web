@@ -31,7 +31,11 @@ import {
 import i18n from "@/locales";
 import { lockUnverifiedHistoryA2ui } from "../streaming/a2uiReducer";
 import { decodeA2uiOpenSurface } from "../streaming/a2uiParse";
-import { decodeAgentSteps, decodeFollowUpQuestions } from "../messageTypes";
+import {
+  decodeAgentSteps,
+  decodeChatContent,
+  decodeFollowUpQuestions,
+} from "../messageTypes";
 import {
   normalizeHistoryRows,
   resolveHistoryQuestion,
@@ -60,6 +64,18 @@ import {
 
 export type ChatReloadResult = "applied" | "failed" | "superseded";
 
+function isValidLocalDraftMessage(item: unknown): boolean {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+  const candidate = item as { role?: unknown; content?: unknown };
+  if (candidate.role === "user") {
+    return typeof candidate.content === "string";
+  }
+  if (candidate.role === "assistant") {
+    return decodeChatContent(candidate.content) !== undefined;
+  }
+  return false;
+}
+
 function restoreLocalDraft(
   state: ChatUIState,
   dialogueId: string,
@@ -69,11 +85,7 @@ function restoreLocalDraft(
   const pending =
     isValidPendingRecord(record) &&
     (record.id === undefined || record.id === dialogueId) &&
-    record.messages.every(
-      (item) =>
-        (item?.role === "user" || item?.role === "assistant") &&
-        typeof item.content === "string"
-    )
+    record.messages.every(isValidLocalDraftMessage)
       ? record
       : null;
   const messages = pending?.messages ?? [];
