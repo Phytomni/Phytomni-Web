@@ -127,8 +127,8 @@ func allocateConversationTurnV2(
 		if errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
 			var legacy model.QuestionAgentLog
 			if err := tx.WithContext(ctx).Where(
-				"id = ? AND user_name = ? AND dialogue_id = ? AND delete_at IS NULL AND status = ?",
-				in.RefreshId, username, target.dialogueID, statusSucceeded,
+				"id = ? AND user_name = ? AND dialogue_id = ? AND delete_at IS NULL AND status IN ?",
+				in.RefreshId, username, target.dialogueID, []string{statusSucceeded, "FAILED"},
 			).Take(&legacy).Error; err != nil {
 				return nil, err
 			}
@@ -140,7 +140,7 @@ func allocateConversationTurnV2(
 			}
 		} else if lookup.Error != nil {
 			return nil, lookup.Error
-		} else if !conversationStatusSucceeded(current.Status) {
+		} else if !conversationStatusReplaceable(current.Status) {
 			return nil, gorm.ErrRecordNotFound
 		}
 		current.ExecutionID = in.ClientTurnID
@@ -194,6 +194,10 @@ func allocateConversationTurnV2(
 
 func conversationStatusSucceeded(value string) bool {
 	return strings.EqualFold(strings.TrimSpace(value), statusSucceeded) || strings.EqualFold(strings.TrimSpace(value), "succeeded")
+}
+
+func conversationStatusReplaceable(value string) bool {
+	return conversationStatusSucceeded(value) || strings.EqualFold(strings.TrimSpace(value), "FAILED")
 }
 
 func (ps *Service) resolveExecutionSubmissionTarget(
