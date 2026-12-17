@@ -949,6 +949,10 @@ import {
   routeDemoKey,
 } from "./composables/useChatDemoCase";
 import {
+  applyConsultationHandoff,
+  consumeConsultationHandoff,
+} from "./utils/consultation-handoff";
+import {
   isDemoDialogueId,
   type AgentCaseDemoEmptyCopy,
   type AgentCaseDemoKey,
@@ -1229,6 +1233,13 @@ onMounted(async () => {
     } else {
       // If there are no chat records, create a new chat state
       startNewChat();
+      const handoff = consumeConsultationHandoff();
+      if (handoff && currentChatId.value) {
+        applyConsultationHandoff(getChatState(currentChatId.value), handoff, {
+          instantModeEnabled: instantModeEnabled.value,
+          expertModeEnabled: expertModeEnabled.value,
+        });
+      }
     }
   });
 
