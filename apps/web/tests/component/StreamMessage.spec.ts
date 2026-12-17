@@ -405,4 +405,70 @@ describe("StreamMessage", () => {
       true,
     ]);
   });
+
+  it.each([
+    [
+      "messageStatus FAILED",
+      { messageStatus: "FAILED" },
+      "Failed",
+      "is-failed",
+    ],
+    [
+      "messageStatus CANCELLED",
+      { messageStatus: "CANCELLED" },
+      "Cancelled",
+      "is-cancelled",
+    ],
+    [
+      "messageStatus INPUT_REQUIRED",
+      { messageStatus: "INPUT_REQUIRED" },
+      "Waiting for input",
+      "is-waiting",
+    ],
+    [
+      "streamTerminalFailure interrupted",
+      { streamTerminalFailure: "interrupted" as const },
+      "Interrupted",
+      "is-warning",
+    ],
+    [
+      "streamTerminalFailure run-error",
+      { streamTerminalFailure: "run-error" as const },
+      "Failed",
+      "is-failed",
+    ],
+    [
+      "streamTerminalFailure cancelled",
+      { streamTerminalFailure: "cancelled" as const },
+      "Cancelled",
+      "is-cancelled",
+    ],
+    [
+      "unknown non-terminal messageStatus",
+      { messageStatus: "UNEXPECTED_STATUS" },
+      "Updates paused",
+      "is-warning",
+    ],
+  ])(
+    "never renders Done on activity header for %s when streaming stops",
+    (_caseName, statusProps, expectedLabel, expectedClass) => {
+      const blocks: ContentBlock[] = [
+        { type: "tool", authority: "web", toolName: "knowledge_search" },
+      ];
+      const w = mountWithApp(StreamMessage, {
+        props: {
+          blocks,
+          streamPresentationKey: "req-status",
+          activityExpandedByMessage: {},
+          streaming: false,
+          ...statusProps,
+        },
+      });
+      const status = w.get(".chat-activity__status");
+      expect(status.text()).toBe(expectedLabel);
+      expect(status.classes()).toContain(expectedClass);
+      expect(status.classes()).not.toContain("is-done");
+      expect(status.text()).not.toBe("Done");
+    }
+  );
 });

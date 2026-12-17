@@ -20,6 +20,8 @@
       )
     "
     :lifecycle="lifecycle ?? undefined"
+    :status-label="t(activityStatus.labelKey)"
+    :status-tone="activityStatus.tone"
     @update:expanded="emit('update:expanded', $event)"
   >
     <ExecutionTimeline
@@ -36,7 +38,10 @@ import { useI18n } from "vue-i18n";
 import type { AgentTaskLifecycle } from "@/api/types";
 import ChatActivity from "./ChatActivity.vue";
 import ExecutionTimeline from "./ExecutionTimeline.vue";
-import { executionActivityIsStreaming } from "../executionActivityPresentation";
+import {
+  executionActivityIsStreaming,
+  resolveExecutionActivityStatus,
+} from "../executionActivityPresentation";
 import type {
   ExecutionRunState,
   ExecutionTarget,
@@ -56,6 +61,13 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const activityStatus = computed(() =>
+  resolveExecutionActivityStatus(
+    props.run,
+    props.lifecycle,
+    props.messageStatus
+  )
+);
 const pendingLabel = computed(() => {
   const key = props.run.executionStage?.pendingStatusKey;
   if (!key || props.run.outputText || props.run.terminal) return null;

@@ -46,10 +46,10 @@
         }}</span>
         <span
           class="chat-activity__status"
-          :class="isActive ? 'is-running' : 'is-done'"
+          :class="statusToneClass"
           aria-live="polite"
         >
-          {{ statusLabel }}
+          {{ resolvedStatusLabel }}
         </span>
         <span
           class="chat-activity__chevron"
@@ -103,6 +103,10 @@ import type { AgentTaskLifecycle } from "@/api/types";
 import MarkdownBlock from "./blocks/MarkdownBlock.vue";
 import ReasoningBlock from "./blocks/ReasoningBlock.vue";
 import type { ScientificCitationActivation } from "@/utils/scientific-markdown/types";
+import {
+  resolveMessageActivityStatus,
+  type ActivityStatusTone,
+} from "../executionActivityPresentation";
 import { resolveBlockRenderer } from "../streaming/blockRegistry";
 import { activityRegionDomId } from "../streaming/presentation";
 
@@ -121,6 +125,10 @@ const props = withDefaults(
     hideCount?: boolean;
     /** Sanitized async-agent lifecycle, when this disclosure owns a task row. */
     lifecycle?: AgentTaskLifecycle;
+    /** Explicit localized status badge label derived from authoritative state. */
+    statusLabel?: string;
+    /** Semantic visual tone for the status indicator dot. */
+    statusTone?: ActivityStatusTone;
   }>(),
   {
     blocks: () => [],
@@ -146,23 +154,17 @@ const regionId = computed(() =>
 
 const displayLabel = computed(() => props.label || t("chat.activity.label"));
 
-const lifecycleStatusKey = computed(() =>
-  props.lifecycle
-    ? `chat.lifecycle.${props.lifecycle.phase.toLowerCase()}`
-    : null
+const fallbackStatus = computed(() =>
+  resolveMessageActivityStatus({
+    streaming: props.streaming,
+    lifecycle: props.lifecycle,
+  })
 );
-const statusLabel = computed(() =>
-  lifecycleStatusKey.value
-    ? t(lifecycleStatusKey.value)
-    : props.streaming
-      ? t("chat.activity.status.running")
-      : t("chat.activity.status.done")
+const resolvedStatusLabel = computed(
+  () => props.statusLabel ?? t(fallbackStatus.value.labelKey)
 );
-const isActive = computed(
-  () =>
-    props.lifecycle?.phase === "PREPARING" ||
-    props.lifecycle?.phase === "RUNNING" ||
-    (props.lifecycle?.terminal !== true && props.streaming)
+const statusToneClass = computed(
+  () => `is-${props.statusTone ?? fallbackStatus.value.tone}`
 );
 
 const renderer = (type: string) => resolveBlockRenderer(type);
@@ -241,6 +243,22 @@ const onToggle = () => {
   &.is-running::before {
     background: var(--phy-color-accent);
     opacity: 0.9;
+  }
+
+  &.is-waiting::before,
+  &.is-warning::before {
+    background: var(--el-color-warning);
+    opacity: 0.9;
+  }
+
+  &.is-failed::before {
+    background: var(--el-color-danger);
+    opacity: 0.9;
+  }
+
+  &.is-cancelled::before {
+    background: var(--phy-color-text-muted);
+    opacity: 0.75;
   }
 }
 

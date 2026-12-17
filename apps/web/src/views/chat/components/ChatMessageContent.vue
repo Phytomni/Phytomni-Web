@@ -66,6 +66,8 @@
       :stream-presentation-key="message.streamPresentationKey"
       :activity-expanded-by-message="activityExpandedByMessage"
       :streaming="!!message.streaming"
+      :message-status="message.status"
+      :stream-terminal-failure="message.streamTerminalFailure"
       @update:activity-expanded="onActivityExpanded"
       @a2ui-action="(event) => emit('a2ui-action', event)"
       @a2ui-retry="(surfaceId) => emit('a2ui-retry', surfaceId)"

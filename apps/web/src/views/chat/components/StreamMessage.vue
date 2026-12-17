@@ -7,6 +7,8 @@
         :state-key="activityStateKeyFor(item.startIndex)"
         :expanded="isActivityExpanded(item.startIndex)"
         :streaming="streaming"
+        :status-label="t(activityStatus.labelKey)"
+        :status-tone="activityStatus.tone"
         :ns="citationNs"
         :reference-count="references?.length ?? 0"
         @update:expanded="(v) => onActivityExpanded(item.startIndex, v)"
@@ -55,11 +57,13 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import CitationReferenceList from "@/components/CitationReferenceList.vue";
 import ChatActivity from "./ChatActivity.vue";
 import MarkdownBlock from "./blocks/MarkdownBlock.vue";
 import ReasoningBlock from "./blocks/ReasoningBlock.vue";
-import type { ContentBlock } from "../types";
+import type { ContentBlock, StreamTerminalFailure } from "../types";
+import { resolveMessageActivityStatus } from "../executionActivityPresentation";
 import type { A2uiActionIntent } from "../streaming/a2uiContract";
 import type { A2uiSurfaceActionEvent } from "../composables/useA2uiInteraction";
 import type { ScientificCitationActivation } from "@/utils/scientific-markdown/types";
@@ -85,11 +89,24 @@ const props = withDefaults(
     activityExpandedByMessage?: Record<string, boolean>;
     /** True while the AG-UI stream is still in flight. */
     streaming?: boolean;
+    /** Optional authoritative message status for terminal/waiting headers. */
+    messageStatus?: string | null;
+    /** Runtime-only stream failure reason when a stream stops abnormally. */
+    streamTerminalFailure?: StreamTerminalFailure;
   }>(),
   {
     activityExpandedByMessage: () => ({}),
     streaming: false,
   }
+);
+
+const { t } = useI18n();
+const activityStatus = computed(() =>
+  resolveMessageActivityStatus({
+    streaming: props.streaming,
+    messageStatus: props.messageStatus,
+    streamTerminalFailure: props.streamTerminalFailure,
+  })
 );
 
 const emit = defineEmits<{

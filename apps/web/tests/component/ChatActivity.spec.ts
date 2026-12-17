@@ -9,6 +9,8 @@ import type { ContentBlock } from "@/views/chat/types";
 import type { AgentTaskLifecycle } from "@/api/types";
 import { activityDisclosureStateKey } from "@/views/chat/streaming/presentation";
 
+import type { ActivityStatusTone } from "@/views/chat/executionActivityPresentation";
+
 const ACTIVITY_SOURCE = readFileSync(
   resolve(__dirname, "../../src/views/chat/components/ChatActivity.vue"),
   "utf8"
@@ -20,9 +22,12 @@ type ChatActivityProps = {
   expanded?: boolean;
   streaming?: boolean;
   ns?: string;
+  referenceCount?: number;
   label?: string;
   hideCount?: boolean;
   lifecycle?: AgentTaskLifecycle;
+  statusLabel?: string;
+  statusTone?: ActivityStatusTone;
 };
 
 function mountActivity(props: ChatActivityProps) {
@@ -244,13 +249,13 @@ describe("ChatActivity", () => {
   });
 
   it.each([
-    ["SUCCEEDED", "Succeeded"],
-    ["FAILED", "Failed"],
-    ["TIMED_OUT", "Timed out"],
-    ["CANCELLED", "Cancelled"],
+    ["SUCCEEDED", "Succeeded", "is-done"],
+    ["FAILED", "Failed", "is-failed"],
+    ["TIMED_OUT", "Timed out", "is-failed"],
+    ["CANCELLED", "Cancelled", "is-cancelled"],
   ] as const)(
-    "lets %s override a stale streaming hint",
-    async (phase, label) => {
+    "lets %s override a stale streaming hint with semantic tone %s",
+    async (phase, label, toneClass) => {
       const wrapper = mountActivity({
         stateKey,
         streaming: true,
@@ -261,16 +266,46 @@ describe("ChatActivity", () => {
 
       await wrapper.setProps({ lifecycle: lifecycle(phase) });
       expect(status.text()).toBe(label);
-      expect(status.classes()).toContain("is-done");
+      expect(status.classes()).toContain(toneClass);
       expect(status.classes()).not.toContain("is-running");
+      if (toneClass !== "is-done") {
+        expect(status.classes()).not.toContain("is-done");
+      }
     }
   );
+
+  it("renders explicit statusLabel and semantic statusTone classes over binary streaming fallback", () => {
+    for (const [statusLabel, statusTone, expectedClass] of [
+      ["Waiting for input", "waiting", "is-waiting"],
+      ["Updates paused", "warning", "is-warning"],
+      ["Execution failed", "failed", "is-failed"],
+      ["Execution cancelled", "cancelled", "is-cancelled"],
+      ["Execution completed", "done", "is-done"],
+    ] as const) {
+      const wrapper = mountActivity({
+        blocks,
+        stateKey,
+        streaming: false,
+        statusLabel,
+        statusTone,
+      });
+      const status = wrapper.get(".chat-activity__status");
+      expect(status.text()).toBe(statusLabel);
+      expect(status.classes()).toContain(expectedClass);
+      if (expectedClass !== "is-done") {
+        expect(status.classes()).not.toContain("is-done");
+      }
+    }
+  });
 
   it("uses semantic tokens for a compact timeline instead of nested cards", () => {
     const styles = ACTIVITY_SOURCE.slice(ACTIVITY_SOURCE.indexOf("<style"));
     expect(styles).toContain("max-width: min(100%, 42rem)");
     expect(styles).toContain("var(--phy-color-accent)");
     expect(styles).toContain("var(--phy-color-brand-blue)");
+    expect(styles).toContain("var(--el-color-warning)");
+    expect(styles).toContain("var(--el-color-danger)");
+    expect(styles).toContain("var(--phy-color-text-muted)");
     expect(styles).toContain(":deep(.tool-block)");
     expect(styles).toContain(":deep(.step-block)");
     expect(styles).toContain(":deep(.reasoning-body)");

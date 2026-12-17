@@ -387,6 +387,12 @@ export function deepGenomeRenderingFileId(
                           :label="$t('chat.log.activityLabel')"
                           :hide-count="true"
                           :lifecycle="agentRunLifecycleForMessage(message)"
+                          :status-label="
+                            $t(legacyActivityStatusForMessage(message).labelKey)
+                          "
+                          :status-tone="
+                            legacyActivityStatusForMessage(message).tone
+                          "
                           @update:expanded="
                             (open) => setLogExpanded(message, open)
                           "
@@ -849,6 +855,7 @@ import {
 } from "./composables/useSidebarResponsive";
 import TransferProgress from "@/components/TransferProgress.vue";
 import ExecutionActivityPanel from "./components/ExecutionActivityPanel.vue";
+import { resolveMessageActivityStatus } from "./executionActivityPresentation";
 import ChatComposer from "./components/ChatComposer.vue";
 import ChatCases from "./components/ChatCases.vue";
 import ChatDemoAskCta from "./components/ChatDemoAskCta.vue";
@@ -2607,6 +2614,14 @@ async function selectArtifactPanelTab(tab: ArtifactTab): Promise<void> {
 function analystLogStateKey(message: ChatMessage): string | null {
   const rowId = deriveAnalystLogRowId(message);
   return rowId ? analystLogActivityKey(rowId) : null;
+}
+
+function legacyActivityStatusForMessage(message: ChatMessage) {
+  return resolveMessageActivityStatus({
+    streaming: false,
+    lifecycle: agentRunLifecycleForMessage(message),
+    messageStatus: message.status,
+  });
 }
 
 function isAnalystLogExpanded(message: ChatMessage): boolean {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { mountWithApp } from "../helpers/test-app-context";
+import ExecutionActivityPanel from "@/views/chat/components/ExecutionActivityPanel.vue";
 import ExecutionRail from "@/views/chat/components/ExecutionRail.vue";
 import ExecutionTimeline from "@/views/chat/components/ExecutionTimeline.vue";
 import ExecutionWorkspace from "@/views/chat/components/ExecutionWorkspace.vue";
@@ -568,5 +569,111 @@ describe("Execution workbench", () => {
     expect(
       wrapper.findAll(".execution-work-trace__feed details")[0].attributes()
     ).toHaveProperty("open");
+  });
+});
+
+describe("ExecutionActivityPanel status badge", () => {
+  it.each([
+    [
+      "failed",
+      {
+        ...createExecutionRunState("run-fail"),
+        status: "failed" as const,
+        terminal: { status: "failed" as const, eventId: "evt-fail" },
+      },
+      "Execution failed",
+      "is-failed",
+    ],
+    [
+      "cancelled",
+      {
+        ...createExecutionRunState("run-cancel"),
+        status: "cancelled" as const,
+        terminal: { status: "cancelled" as const, eventId: "evt-cancel" },
+      },
+      "Execution cancelled",
+      "is-cancelled",
+    ],
+    [
+      "timed_out",
+      {
+        ...createExecutionRunState("run-timeout"),
+        status: "timed_out" as const,
+        terminal: { status: "timed_out" as const, eventId: "evt-timeout" },
+      },
+      "Execution timed out",
+      "is-failed",
+    ],
+    [
+      "partial",
+      {
+        ...createExecutionRunState("run-partial"),
+        status: "partial" as const,
+        terminal: { status: "partial" as const, eventId: "evt-partial" },
+      },
+      "Partial results",
+      "is-warning",
+    ],
+    [
+      "waiting_input",
+      {
+        ...createExecutionRunState("run-wait"),
+        status: "waiting_input" as const,
+      },
+      "Waiting for input",
+      "is-waiting",
+    ],
+    [
+      "reconnecting",
+      {
+        ...createExecutionRunState("run-reconnect"),
+        delivery: "reconnecting" as const,
+      },
+      "Reconnecting",
+      "is-warning",
+    ],
+    [
+      "stale after reconnect exhaustion",
+      {
+        ...createExecutionRunState("run-stale"),
+        delivery: "stale" as const,
+      },
+      "Updates paused",
+      "is-warning",
+    ],
+  ])(
+    "renders truthful non-done status for %s without legacy lifecycle",
+    (_caseName, run, expectedLabel, expectedClass) => {
+      const wrapper = mountWithApp(ExecutionActivityPanel, {
+        props: {
+          run,
+          expanded: false,
+        },
+      });
+      const status = wrapper.get(".chat-activity__status");
+      expect(status.text()).toBe(expectedLabel);
+      expect(status.classes()).toContain(expectedClass);
+      expect(status.classes()).not.toContain("is-done");
+      expect(status.text()).not.toBe("Done");
+      wrapper.unmount();
+    }
+  );
+
+  it("renders completed done status only when run terminal outcome is succeeded", () => {
+    const run: ExecutionRunState = {
+      ...createExecutionRunState("run-ok"),
+      status: "succeeded",
+      terminal: { status: "succeeded", eventId: "evt-ok" },
+    };
+    const wrapper = mountWithApp(ExecutionActivityPanel, {
+      props: {
+        run,
+        expanded: false,
+      },
+    });
+    const status = wrapper.get(".chat-activity__status");
+    expect(status.text()).toBe("Execution completed");
+    expect(status.classes()).toContain("is-done");
+    wrapper.unmount();
   });
 });
