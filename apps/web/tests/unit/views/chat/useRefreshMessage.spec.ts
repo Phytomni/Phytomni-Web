@@ -69,7 +69,7 @@ describe("useRefreshMessage", () => {
       buildChatMessage({
         role: "assistant",
         content: "Old answer",
-        id: "msg-1",
+        id: "101",
         tool_name: "ChatAgent",
       }),
     ];
@@ -80,7 +80,7 @@ describe("useRefreshMessage", () => {
         buildChatMessage({
           role: "assistant",
           content: "B answer",
-          id: "msg-b",
+          id: "202",
         }),
       ],
     };
@@ -183,9 +183,13 @@ describe("useRefreshMessage", () => {
     expect(rebuilt.instantMessage).toBe(true);
 
     const refreshCall = mustGet(mockGetQuery.mock.calls[0], "refresh call");
+    expect((refreshCall[0] as FormData).get("id")).toBe("7");
+    expect((refreshCall[0] as FormData).get("refresh_id")).toBe("101");
+    expect((refreshCall[0] as FormData).get("tool")).toBe("");
     expect((refreshCall[0] as FormData).get("client_turn_id")).toMatch(
       /^turn-[A-Za-z0-9-]{16,64}$/
     );
+    expect(refreshCall[1]).toEqual({ suppressErrorToast: true });
     expect(stateFor("A").refreshTurnIds).toEqual({});
 
     // The reaction is hydrated into A's chatState (string "1" → number 1)
@@ -194,8 +198,8 @@ describe("useRefreshMessage", () => {
     // isSending is reset to false in finally
     expect(stateFor("A").isSending).toBe(false);
 
-    // The old refreshKey is cleaned up (1_msg-1)
-    expect(stateFor("A").refreshingMessages["1_msg-1"]).toBeUndefined();
+    // The old refreshKey is cleaned up (1_101)
+    expect(stateFor("A").refreshingMessages["1_101"]).toBeUndefined();
     expect(stateFor("A").agentRunLifecycles).toEqual({});
 
     // getHistoryQuestionData is called in finally
@@ -296,7 +300,7 @@ describe("useRefreshMessage", () => {
 
     // At this point the refresh is in-flight on A: isSending=true, refreshKey truthy
     expect(stateFor("A").isSending).toBe(true);
-    expect(stateFor("A").refreshingMessages["1_msg-1"]).toBe(true);
+    expect(stateFor("A").refreshingMessages["1_101"]).toBe(true);
 
     // User switches to dialogue B
     currentChatId.value = "B";
@@ -314,7 +318,7 @@ describe("useRefreshMessage", () => {
 
     // Cleanup lands on the captured dialogue A: isSending reset, refreshKey cleared
     expect(stateFor("A").isSending).toBe(false);
-    expect(stateFor("A").refreshingMessages["1_msg-1"]).toBeUndefined();
+    expect(stateFor("A").refreshingMessages["1_101"]).toBeUndefined();
 
     // A's captured array was updated; B's messages/DOM side effects untouched
     expect(messagesFor("A", "A after refresh")).toBe(messagesA);
@@ -362,7 +366,7 @@ describe("useRefreshMessage", () => {
     expect(stateFor("A").isSending).toBe(false);
 
     // The old refreshKey is cleaned up in finally
-    expect(stateFor("A").refreshingMessages["1_msg-1"]).toBeUndefined();
+    expect(stateFor("A").refreshingMessages["1_101"]).toBeUndefined();
 
     // The finally history fetch still runs
     expect(getHistoryQuestionData).toHaveBeenCalledTimes(1);
@@ -373,7 +377,7 @@ describe("useRefreshMessage", () => {
     await makeComposable().refreshMessage(1);
 
     const firstTurnId = mustGet(
-      stateFor("A").refreshTurnIds["msg-1"],
+      stateFor("A").refreshTurnIds["101"],
       "pending refresh turn ID"
     );
     expect(firstTurnId).toMatch(/^turn-[A-Za-z0-9-]{16,64}$/);
@@ -410,26 +414,30 @@ describe("useRefreshMessage", () => {
       name: "instant",
       mode: "instant" as const,
       selectedAgent: "DataAgent",
+      messageTool: "ChatAgent",
       expectedTool: "",
     },
     {
-      name: "expert autonomous",
+      name: "expert empty picker",
       mode: "expert" as const,
       selectedAgent: "",
-      expectedTool: "",
+      messageTool: "KnowledgeAgent",
+      expectedTool: "KnowledgeAgent",
     },
     {
-      name: "expert forced",
+      name: "expert picker differs from assistant",
       mode: "expert" as const,
       selectedAgent: "DataAgent",
-      expectedTool: "DataAgent",
+      messageTool: "KnowledgeAgent",
+      expectedTool: "KnowledgeAgent",
     },
   ])(
-    "refresh derives the exact $name routing payload from state instead of the previous response tool",
-    async ({ mode, selectedAgent, expectedTool }) => {
+    "refresh derives the $name tool from the assistant message rather than the composer picker",
+    async ({ mode, selectedAgent, messageTool, expectedTool }) => {
       const state = stateFor("A");
       state.mode = mode;
       state.selectedAgent = selectedAgent;
+      messageAt("A", 1, `${mode} assistant`).tool_name = messageTool;
       mockGetQuery.mockResolvedValueOnce(queryResponse());
 
       const { refreshMessage } = makeComposable();
@@ -439,9 +447,81 @@ describe("useRefreshMessage", () => {
       const formData = call[0] as FormData;
       expect(formData.get("mode")).toBe(mode);
       expect(formData.get("tool")).toBe(expectedTool);
+      expect(formData.get("id")).toBe("7");
+      expect(formData.get("refresh_id")).toBe("101");
       expect(formData.get("query")).toBe("Original question");
     }
   );
+
+  it.each(["", "   ", undefined])(
+    "does not POST an expert refresh when assistant tool_name is missing or blank (%j)",
+    async (toolName) => {
+      const state = stateFor("A");
+      state.mode = "expert";
+      state.selectedAgent = "KnowledgeAgent";
+      messageAt("A", 1, "tool-less expert assistant").tool_name = toolName;
+
+      await makeComposable().refreshMessage(1);
+
+      expect(mockGetQuery).not.toHaveBeenCalled();
+      expect(elMessageErrorSpy).toHaveBeenCalledWith(
+        "Refresh failed, please try again"
+      );
+      expect(stateFor("A").isSending).toBe(false);
+      expect(stateFor("A").refreshTurnIds).toEqual({});
+    }
+  );
+
+  it.each([null, 0, "new_1"])(
+    "does not POST when the parent dialogue row id is missing or invalid (%j)",
+    async (parentId) => {
+      getDialogueIdFromChatId.mockReturnValueOnce(parentId);
+
+      await makeComposable().refreshMessage(1);
+
+      expect(mockGetQuery).not.toHaveBeenCalled();
+      expect(elMessageErrorSpy).toHaveBeenCalledWith(
+        "This conversation is no longer available. Open it again from the sidebar."
+      );
+      expect(stateFor("A").isSending).toBe(false);
+      expect(stateFor("A").refreshTurnIds).toEqual({});
+    }
+  );
+
+  it.each(["msg-v2", "0"])(
+    "does not POST when the assistant id is not a durable row id (%j)",
+    async (nonDurableId) => {
+      messageAt("A", 1, "non-durable assistant").id = nonDurableId;
+
+      await makeComposable().refreshMessage(1);
+
+      expect(mockGetQuery).not.toHaveBeenCalled();
+      expect(elMessageErrorSpy).toHaveBeenCalledWith(
+        "Refresh failed, please try again"
+      );
+      expect(stateFor("A").isSending).toBe(false);
+      expect(stateFor("A").refreshTurnIds).toEqual({});
+    }
+  );
+
+  it("shows conversation-gone toast when getQuery rejects with 404 conversation not found", async () => {
+    mockGetQuery.mockRejectedValueOnce({
+      response: {
+        status: 404,
+        data: {
+          message: "conversation not found",
+        },
+      },
+    });
+
+    await makeComposable().refreshMessage(1);
+
+    expect(elMessageErrorSpy).toHaveBeenCalledTimes(1);
+    expect(elMessageErrorSpy).toHaveBeenCalledWith(
+      "This conversation is no longer available. Open it again from the sidebar."
+    );
+    expect(stateFor("A").isSending).toBe(false);
+  });
 
   it("reuses accepted structured attachments without sending a File or upload progress", async () => {
     stateFor("A").renderedChat = {
@@ -461,7 +541,7 @@ describe("useRefreshMessage", () => {
         buildChatMessage({
           role: "assistant",
           content: "Old answer",
-          id: "msg-structured",
+          id: "104",
           tool_name: "ChatAgent",
         }),
       ],
@@ -477,7 +557,7 @@ describe("useRefreshMessage", () => {
       JSON.stringify([{ asset_id: "file_reads" }])
     );
     expect(formData.getAll("files")).toEqual([]);
-    expect(call).toHaveLength(1);
+    expect(call[1]).toEqual({ suppressErrorToast: true });
   });
 
   it("blocks refresh when an explicitly selected replacement upload is incomplete", async () => {
