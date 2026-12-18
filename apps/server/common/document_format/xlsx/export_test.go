@@ -130,3 +130,50 @@ func TestExportTableTruncatesLongRows(t *testing.T) {
 		t.Fatalf("B2 = %q, want truncated-away cell", b2)
 	}
 }
+
+func TestExportTablePreservesDuplicateHeadersEmptyAndMultilineCells(t *testing.T) {
+	out, err := ExportTable(TableInput{
+		Headers: []string{"Gene ID", "Gene ID", "Notes"},
+		Rows: [][]string{
+			{"Os01g0101000", "LOC_Os01g01010", "line1\nline2"},
+			{"", "LOC_Os02g02020"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExportTable: %v", err)
+	}
+	f, err := excelize.OpenReader(bytes.NewReader(out))
+	if err != nil {
+		t.Fatalf("OpenReader: %v", err)
+	}
+	defer f.Close()
+
+	rows, err := f.GetRows("Sheet1")
+	if err != nil {
+		t.Fatalf("GetRows: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("rows len = %d, want 3 (%#v)", len(rows), rows)
+	}
+	if got := rows[0]; len(got) != 3 || got[0] != "Gene ID" || got[1] != "Gene ID" || got[2] != "Notes" {
+		t.Errorf("header round-trip = %#v", got)
+	}
+	if a2, _ := f.GetCellValue("Sheet1", "A2"); a2 != "Os01g0101000" {
+		t.Errorf("A2 = %q", a2)
+	}
+	if b2, _ := f.GetCellValue("Sheet1", "B2"); b2 != "LOC_Os01g01010" {
+		t.Errorf("B2 = %q", b2)
+	}
+	if c2, _ := f.GetCellValue("Sheet1", "C2"); c2 != "line1\nline2" {
+		t.Errorf("C2 = %q", c2)
+	}
+	if a3, _ := f.GetCellValue("Sheet1", "A3"); a3 != "" {
+		t.Errorf("A3 = %q, want empty", a3)
+	}
+	if b3, _ := f.GetCellValue("Sheet1", "B3"); b3 != "LOC_Os02g02020" {
+		t.Errorf("B3 = %q", b3)
+	}
+	if c3, _ := f.GetCellValue("Sheet1", "C3"); c3 != "" {
+		t.Errorf("C3 = %q, want empty", c3)
+	}
+}
