@@ -19,6 +19,23 @@ export interface CitationPresentation {
   links: CitationLink[];
 }
 
+export type ClaimRelation = "supports" | "conflicts" | "related" | "unlocated";
+
+export interface ClaimEvidenceItem {
+  claim_id: string;
+  text: string;
+  doc_id: string;
+  version?: string;
+  locator: string;
+  relation: ClaimRelation;
+  evidence_excerpt?: string;
+  excerpt_redacted?: boolean;
+  ref_index?: number;
+}
+
+export type ClaimEvidenceDecodeResult =
+  { ok: true; value: ClaimEvidenceItem[] | undefined } | { ok: false };
+
 export type CitationReferenceDecodeResult =
   | {
       ok: true;
@@ -192,6 +209,351 @@ export function decodeJournalCitationReferences(
     references.push(decoded);
   }
   return { ok: true, value: references };
+}
+
+const MAX_CLAIM_EVIDENCE_ITEMS = 64;
+const MAX_CLAIM_EVIDENCE_SHORT_CHARS = 512;
+const MAX_CLAIM_EVIDENCE_LONG_CHARS = 4096;
+
+const CLAIM_EVIDENCE_FIELDS = new Set([
+  "claim_id",
+  "text",
+  "claim_text",
+  "doc_id",
+  "version",
+  "locator",
+  "relation",
+  "evidence_excerpt",
+  "excerpt_redacted",
+  "ref_index",
+]);
+
+const CLAIM_RELATIONS = new Set<ClaimRelation>([
+  "supports",
+  "conflicts",
+  "related",
+  "unlocated",
+]);
+
+const FORBIDDEN_CLAIM_VALUE_PATTERNS = [
+  /https?:\/\//i,
+  /\bbearer\s+[a-z0-9._~+/=-]+/i,
+  /\b(password|passwd|api[_-]?key|secret|token)\s*[:=]/i,
+  /\b[a-z]:[\\/]/i,
+  /(^|[^a-z0-9._-])\/(?:[a-z0-9._-]+\/)+[a-z0-9._-]+/i,
+  /\b(?:javascript|vbscript|data|file):/i,
+];
+
+function hasForbiddenClaimValue(value: string): boolean {
+  return (
+    value.includes("\u0000") ||
+    FORBIDDEN_CLAIM_VALUE_PATTERNS.some((pattern) => pattern.test(value))
+  );
+}
+
+export function isUnknownClaimDocId(docId: string): boolean {
+  const trimmed = docId.trim();
+  return trimmed === "" || trimmed.toLowerCase() === "unknown";
+}
+
+/** Normalize claim-evidence relation; empty locators and unknown tokens become "unlocated". */
+export function normalizeClaimRelation(
+  relation: unknown,
+  locator: string
+): ClaimRelation {
+  if (locator.trim() === "") {
+    return "unlocated";
+  }
+  if (typeof relation !== "string") {
+    return "unlocated";
+  }
+  const normalized = relation.trim().toLowerCase() as ClaimRelation;
+  return CLAIM_RELATIONS.has(normalized) ? normalized : "unlocated";
+}
+
+function normalizeSingleClaimEvidence(
+  item: ClaimEvidenceItem
+): ClaimEvidenceItem {
+  const claim_id = item.claim_id.trim();
+  const text = item.text.trim();
+  const doc_id = item.doc_id.trim();
+  const version = item.version?.trim();
+  const locator = item.locator.trim();
+  const relation = normalizeClaimRelation(item.relation, locator);
+  const excerptRedacted = item.excerpt_redacted;
+  const rawExcerpt = item.evidence_excerpt?.trim();
+  const evidence_excerpt =
+    excerptRedacted === true || !rawExcerpt ? undefined : rawExcerpt;
+  const ref_index =
+    !isUnknownClaimDocId(doc_id) &&
+    typeof item.ref_index === "number" &&
+    Number.isSafeInteger(item.ref_index) &&
+    item.ref_index >= 1
+      ? item.ref_index
+      : undefined;
+
+  return {
+    claim_id,
+    text,
+    doc_id,
+    ...(version ? { version } : {}),
+    locator,
+    relation,
+    ...(evidence_excerpt !== undefined ? { evidence_excerpt } : {}),
+    ...(excerptRedacted !== undefined
+      ? { excerpt_redacted: excerptRedacted }
+      : {}),
+    ...(ref_index !== undefined ? { ref_index } : {}),
+  };
+}
+
+/** Deduplicate claim evidence by composite key (claim_id, doc_id, version, locator). */
+export function deduplicateClaimEvidence(
+  items: readonly ClaimEvidenceItem[]
+): ClaimEvidenceItem[] {
+  const out: ClaimEvidenceItem[] = [];
+  const indexByKey = new Map<string, number>();
+
+  for (const rawItem of items) {
+    const normalized = normalizeSingleClaimEvidence(rawItem);
+    const key = `${normalized.claim_id}\0${normalized.doc_id}\0${normalized.version ?? ""}\0${normalized.locator}`;
+    const existingIdx = indexByKey.get(key);
+    if (existingIdx !== undefined) {
+      const existing = out[existingIdx];
+      if (normalized.excerpt_redacted === true) {
+        existing.excerpt_redacted = true;
+        delete existing.evidence_excerpt;
+      } else if (
+        existing.excerpt_redacted !== true &&
+        !existing.evidence_excerpt &&
+        normalized.evidence_excerpt
+      ) {
+        existing.evidence_excerpt = normalized.evidence_excerpt;
+      }
+      if (
+        existing.ref_index === undefined &&
+        normalized.ref_index !== undefined
+      ) {
+        existing.ref_index = normalized.ref_index;
+      }
+      if (
+        existing.relation === "unlocated" &&
+        normalized.relation !== "unlocated"
+      ) {
+        existing.relation = normalized.relation;
+      }
+      continue;
+    }
+    indexByKey.set(key, out.length);
+    out.push(normalized);
+  }
+
+  return out;
+}
+
+function readOptionalClaimString(
+  record: Record<string, unknown>,
+  key: string,
+  maxLength: number
+): { ok: true; value: string } | { ok: false } {
+  if (!Object.prototype.hasOwnProperty.call(record, key)) {
+    return { ok: true, value: "" };
+  }
+  const raw = record[key];
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: "" };
+  }
+  if (
+    typeof raw !== "string" ||
+    [...raw].length > maxLength ||
+    hasForbiddenClaimValue(raw)
+  ) {
+    return { ok: false };
+  }
+  return { ok: true, value: raw.trim() };
+}
+
+function decodeSingleClaimEvidence(
+  raw: unknown,
+  strictKeys: boolean
+): { ok: true; value: ClaimEvidenceItem } | { ok: false } {
+  if (!isRecord(raw)) return { ok: false };
+  if (
+    strictKeys &&
+    Object.keys(raw).some((key) => !CLAIM_EVIDENCE_FIELDS.has(key))
+  ) {
+    return { ok: false };
+  }
+
+  const claimId = readOptionalClaimString(
+    raw,
+    "claim_id",
+    MAX_CLAIM_EVIDENCE_SHORT_CHARS
+  );
+  const textField = readOptionalClaimString(
+    raw,
+    "text",
+    MAX_CLAIM_EVIDENCE_LONG_CHARS
+  );
+  const claimTextField = readOptionalClaimString(
+    raw,
+    "claim_text",
+    MAX_CLAIM_EVIDENCE_LONG_CHARS
+  );
+  const docId = readOptionalClaimString(
+    raw,
+    "doc_id",
+    MAX_CLAIM_EVIDENCE_SHORT_CHARS
+  );
+  const version = readOptionalClaimString(
+    raw,
+    "version",
+    MAX_CLAIM_EVIDENCE_SHORT_CHARS
+  );
+  const locator = readOptionalClaimString(
+    raw,
+    "locator",
+    MAX_CLAIM_EVIDENCE_SHORT_CHARS
+  );
+  const relation = readOptionalClaimString(
+    raw,
+    "relation",
+    MAX_CLAIM_EVIDENCE_SHORT_CHARS
+  );
+  const excerpt = readOptionalClaimString(
+    raw,
+    "evidence_excerpt",
+    MAX_CLAIM_EVIDENCE_LONG_CHARS
+  );
+
+  if (
+    !claimId.ok ||
+    !textField.ok ||
+    !claimTextField.ok ||
+    !docId.ok ||
+    !version.ok ||
+    !locator.ok ||
+    !relation.ok ||
+    !excerpt.ok
+  ) {
+    return { ok: false };
+  }
+
+  const text = textField.value || claimTextField.value;
+  if (!claimId.value || !text) {
+    return { ok: false };
+  }
+
+  let excerptRedacted: boolean | undefined;
+  if (
+    Object.prototype.hasOwnProperty.call(raw, "excerpt_redacted") &&
+    raw.excerpt_redacted !== undefined &&
+    raw.excerpt_redacted !== null
+  ) {
+    if (typeof raw.excerpt_redacted !== "boolean") {
+      return { ok: false };
+    }
+    excerptRedacted = raw.excerpt_redacted;
+  }
+
+  let refIndex: number | undefined;
+  if (
+    Object.prototype.hasOwnProperty.call(raw, "ref_index") &&
+    raw.ref_index !== undefined &&
+    raw.ref_index !== null
+  ) {
+    if (
+      typeof raw.ref_index !== "number" ||
+      !Number.isSafeInteger(raw.ref_index) ||
+      raw.ref_index < 1
+    ) {
+      return { ok: false };
+    }
+    refIndex = raw.ref_index;
+  }
+
+  return {
+    ok: true,
+    value: normalizeSingleClaimEvidence({
+      claim_id: claimId.value,
+      text,
+      doc_id: docId.value,
+      ...(version.value ? { version: version.value } : {}),
+      locator: locator.value,
+      relation: normalizeClaimRelation(relation.value, locator.value),
+      ...(excerptRedacted === true || !excerpt.value
+        ? {}
+        : { evidence_excerpt: excerpt.value }),
+      ...(excerptRedacted !== undefined
+        ? { excerpt_redacted: excerptRedacted }
+        : {}),
+      ...(refIndex !== undefined ? { ref_index: refIndex } : {}),
+    }),
+  };
+}
+
+/**
+ * Strict trust-boundary decoder for V2 execution events and ordered history.
+ * Unknown keys, unsafe URLs/schemes, and malformed fields fail closed.
+ */
+export function decodeClaimEvidenceStrict(
+  raw: unknown
+): ClaimEvidenceDecodeResult {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: undefined };
+  }
+  if (!Array.isArray(raw) || raw.length > MAX_CLAIM_EVIDENCE_ITEMS) {
+    return { ok: false };
+  }
+  const items: ClaimEvidenceItem[] = [];
+  for (const entry of raw) {
+    const decoded = decodeSingleClaimEvidence(entry, true);
+    if (!decoded.ok) return { ok: false };
+    items.push(decoded.value);
+  }
+  return { ok: true, value: deduplicateClaimEvidence(items) };
+}
+
+/**
+ * Decode claim_evidence arrays across blocking, AG-UI, and history boundaries.
+ * Strips unknown keys, normalizes relations, blanks redacted excerpts, and
+ * deduplicates by (claim_id, doc_id, version, locator).
+ */
+export function decodeClaimEvidenceList(
+  raw: unknown
+): ClaimEvidenceItem[] | undefined {
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const items: ClaimEvidenceItem[] = [];
+  for (const entry of raw.slice(0, MAX_CLAIM_EVIDENCE_ITEMS)) {
+    const decoded = decodeSingleClaimEvidence(entry, false);
+    if (decoded.ok) {
+      items.push(decoded.value);
+    }
+  }
+  return deduplicateClaimEvidence(items);
+}
+
+/**
+ * Resolve a safe 1-based reference index only when doc_id is known and the
+ * target doc_list contains that position.
+ */
+export function resolveClaimEvidenceRefIndex(
+  item: Pick<ClaimEvidenceItem, "doc_id" | "ref_index">,
+  docListLength: number
+): number | undefined {
+  if (
+    isUnknownClaimDocId(item.doc_id) ||
+    typeof item.ref_index !== "number" ||
+    !Number.isSafeInteger(item.ref_index) ||
+    item.ref_index < 1 ||
+    !Number.isSafeInteger(docListLength) ||
+    item.ref_index > docListLength
+  ) {
+    return undefined;
+  }
+  return item.ref_index;
 }
 
 /** The canonical sentence excludes numbering and the separate link line. */

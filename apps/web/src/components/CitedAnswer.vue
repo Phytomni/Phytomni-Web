@@ -21,11 +21,21 @@
       @citation-activate="handleCitationActivate"
       @resource-activate="emit('resource-activate', $event)"
     />
+    <ClaimEvidencePanel
+      v-if="claimEvidence && claimEvidence.length > 0"
+      ref="claimEvidencePanelRef"
+      :claim-evidence="claimEvidence"
+      :references-count="references?.length ?? 0"
+      :ns="ns"
+      @focus-reference="handleFocusReference"
+    />
     <CitationReferenceList
       v-if="referencePresentation === 'inline'"
       ref="referenceListRef"
       :references="references"
+      :claim-evidence="claimEvidence"
       :ns="ns"
+      @focus-claim="handleFocusClaim"
     />
   </div>
 </template>
@@ -35,6 +45,8 @@ import { ref } from "vue";
 import ScientificMarkdown from "@/components/ScientificMarkdown.vue";
 import ScientificMarkdownTypewriter from "@/components/ScientificMarkdownTypewriter.vue";
 import CitationReferenceList from "@/components/CitationReferenceList.vue";
+import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
+import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
 import type {
   AuthorizedScientificResource,
   MarkdownSurface,
@@ -50,6 +62,7 @@ const props = withDefaults(
   defineProps<{
     content: string;
     references?: readonly unknown[];
+    claimEvidence?: readonly ClaimEvidenceItem[];
     resources?: readonly AuthorizedScientificResource[];
     instantMessage?: boolean;
     ns: string;
@@ -73,6 +86,9 @@ const emit = defineEmits<{
 const referenceListRef = ref<{
   focusReferences(indices: readonly number[]): boolean;
 } | null>(null);
+const claimEvidencePanelRef = ref<{
+  focusClaimByAnchorId(anchorId: string): boolean;
+} | null>(null);
 
 function handleCitationActivate(
   activation: ScientificCitationActivation
@@ -83,6 +99,20 @@ function handleCitationActivate(
     return;
   }
   emit("citation-activate", activation);
+}
+
+function handleFocusReference(refIndex: number): void {
+  if (props.referencePresentation === "inline") {
+    referenceListRef.value?.focusReferences([refIndex]);
+    return;
+  }
+  if (props.ns) {
+    emit("citation-activate", { namespace: props.ns, indices: [refIndex] });
+  }
+}
+
+function handleFocusClaim(anchorId: string): void {
+  claimEvidencePanelRef.value?.focusClaimByAnchorId(anchorId);
 }
 </script>
 

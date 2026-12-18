@@ -14,6 +14,7 @@ import type {
   AgentStep,
   ChatContent,
   CitationDocument,
+  ClaimEvidenceItem,
   StreamContentBlock,
 } from "./messageTypes";
 import type { AgentTaskLifecycle } from "@/api/types";
@@ -35,6 +36,8 @@ export type {
   AgentStep,
   ChatContent,
   CitationDocument,
+  ClaimEvidenceItem,
+  ClaimRelation,
   AgentSurfaceContentBlock,
   MarkdownContentBlock,
   ReasoningContentBlock,
@@ -90,6 +93,7 @@ export interface ChatMessage {
   id?: string;
   steps?: readonly AgentStep[];
   doc_list?: readonly CitationDocument[];
+  claim_evidence?: readonly ClaimEvidenceItem[];
   tableHeaders?: Array<{
     prop: string;
     label: string;
@@ -232,6 +236,7 @@ export interface ChatResponse extends ConversationContextNotice {
   artifacts?: ConversationArtifactLink[];
   result_archive_v1?: boolean;
   delivery?: AgentResultDelivery;
+  claim_evidence?: readonly ClaimEvidenceItem[];
   attachments?: AssetAttachmentRef[];
   schema_version?: number;
   execution_id?: string;

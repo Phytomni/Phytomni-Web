@@ -492,6 +492,150 @@ describe("execution run reducer", () => {
     expect(state.outputCompleted).toBe(true);
   });
 
+  it("validates claim_evidence on message.snapshot and message.completed without triggering FORBIDDEN_KEYS", () => {
+    const longClaimText = "A".repeat(600);
+    const longExcerpt = "B".repeat(600);
+    const base = {
+      schema_version: 2,
+      execution_id: "turn-claim-evidence",
+      occurred_at: "2026-08-21T00:00:00Z",
+      source: "message",
+      span_id: "root",
+      parent_span_id: null,
+      work_unit_id: null,
+      attempt: 1,
+      target: null,
+      idempotency_key: null,
+    };
+    const snapshot = decodeExecutionEvent({
+      ...base,
+      event_id: "event-claim-1",
+      seq: 1,
+      type: "message.snapshot",
+      status: "running",
+      summary: { key: "message.snapshot", text: "Snapshot" },
+      public_payload: {
+        output_revision: 1,
+        message_id: "msg-claim",
+        source_message_id: "msg-claim",
+        base_offset: 0,
+        offset: 5,
+        total_length: 10,
+        chunk_index: 0,
+        chunk_count: 2,
+        content_sha256: "b".repeat(64),
+        text: "hello",
+        claim_evidence: [
+          {
+            claim_id: "c1",
+            claim_text: longClaimText,
+            doc_id: "doc-1",
+            version: "v1",
+            locator: "sec. 1",
+            relation: "supports",
+            evidence_excerpt: longExcerpt,
+            ref_index: 1,
+          },
+        ],
+      },
+    });
+    const completed = decodeExecutionEvent({
+      ...base,
+      event_id: "event-claim-2",
+      seq: 2,
+      type: "message.completed",
+      status: "succeeded",
+      summary: { key: "message.completed", text: "Completed" },
+      public_payload: {
+        output_revision: 1,
+        message_id: "msg-claim",
+        source_message_id: "msg-claim",
+        base_offset: 5,
+        offset: 10,
+        total_length: 10,
+        chunk_index: 1,
+        chunk_count: 2,
+        content_sha256: "b".repeat(64),
+        text: "world",
+        claim_evidence: [
+          {
+            claim_id: "c1",
+            text: longClaimText,
+            doc_id: "doc-1",
+            version: "v1",
+            locator: "sec. 2",
+            relation: "conflicts",
+            evidence_excerpt: "hidden secret excerpt",
+            excerpt_redacted: true,
+          },
+        ],
+      },
+    });
+    expect(snapshot.ok).toBe(true);
+    expect(completed.ok).toBe(true);
+    if (!snapshot.ok || !completed.ok) return;
+
+    let state = createExecutionRunState("turn-claim-evidence", 2);
+    state = applyExecutionEvent(state, snapshot.value);
+    state = applyExecutionEvent(state, completed.value);
+    expect(state.delivery).toBe("connected");
+    expect(state.claimEvidence).toEqual([
+      {
+        claim_id: "c1",
+        text: longClaimText,
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        evidence_excerpt: longExcerpt,
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: longClaimText,
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "conflicts",
+        excerpt_redacted: true,
+      },
+    ]);
+    expect(state.claimEvidence?.[1]).not.toHaveProperty("evidence_excerpt");
+
+    expect(
+      decodeExecutionEvent({
+        ...base,
+        event_id: "event-claim-bad",
+        seq: 3,
+        type: "message.completed",
+        status: "succeeded",
+        summary: { key: "message.completed", text: "Bad" },
+        public_payload: {
+          output_revision: 1,
+          message_id: "msg-claim",
+          source_message_id: "msg-claim",
+          base_offset: 0,
+          offset: 5,
+          total_length: 5,
+          chunk_index: 0,
+          chunk_count: 1,
+          content_sha256: "b".repeat(64),
+          text: "hello",
+          claim_evidence: [
+            {
+              claim_id: "c1",
+              text: "Unsafe",
+              doc_id: "doc-1",
+              locator: "sec. 1",
+              relation: "supports",
+              provider_payload: "forbidden",
+            },
+          ],
+        },
+      })
+    ).toMatchObject({ ok: false, reason: "invalid_public_payload" });
+  });
+
   it("deduplicates sequences, replaces Todo atomically and orders results", () => {
     let state = createExecutionRunState("run-fixture");
     const todo1 = fixtureEvent({

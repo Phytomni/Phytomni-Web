@@ -4,7 +4,12 @@ import {
   MAX_BOT_REPORT_WARNINGS,
   type BotReportWarningCode,
 } from "../botProjection";
-import { decodeJournalCitationReferences } from "@/utils/citation-presentation";
+import {
+  decodeClaimEvidenceStrict,
+  decodeJournalCitationReferences,
+  deduplicateClaimEvidence,
+  type ClaimEvidenceItem,
+} from "@/utils/citation-presentation";
 
 export const EXECUTION_EVENT_KINDS = [
   "execution.admitted",
@@ -388,6 +393,7 @@ export interface ExecutionProjection {
   operations: ExecutionOperationRecord[];
   executionStage: ExecutionStageState | null;
   reportWarningCodes?: BotReportWarningCode[];
+  claimEvidence?: ClaimEvidenceItem[];
 }
 
 export interface ExecutionEventPage {
@@ -505,6 +511,7 @@ export interface ExecutionRunState {
   operations: ExecutionOperationRecord[];
   executionStage: ExecutionStageState | null;
   reportWarningCodes?: BotReportWarningCode[];
+  claimEvidence?: ClaimEvidenceItem[];
 }
 
 export interface ExecutionWorkspaceTab {
@@ -605,6 +612,7 @@ type DurableMessageChunk = {
   digest: string;
   text: string;
   references?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  claimEvidence?: ClaimEvidenceItem[];
 };
 
 function decodeDurableMessageChunk(
@@ -622,14 +630,20 @@ function decodeDurableMessageChunk(
     "content_sha256",
     "text",
   ]);
-  const allowedFields = new Set([...requiredFields, "references"]);
+  const allowedFields = new Set([
+    ...requiredFields,
+    "references",
+    "claim_evidence",
+  ]);
   const references = decodeJournalCitationReferences(value.references);
+  const claimEvidence = decodeClaimEvidenceStrict(value.claim_evidence);
   if (
     Object.keys(value).length < requiredFields.size ||
     Object.keys(value).length > allowedFields.size ||
     [...requiredFields].some((key) => !(key in value)) ||
     Object.keys(value).some((key) => !allowedFields.has(key)) ||
-    !references.ok
+    !references.ok ||
+    !claimEvidence.ok
   ) {
     return null;
   }
@@ -675,6 +689,9 @@ function decodeDurableMessageChunk(
     digest,
     text,
     ...(references.value === undefined ? {} : { references: references.value }),
+    ...(claimEvidence.value === undefined
+      ? {}
+      : { claimEvidence: claimEvidence.value }),
   };
 }
 
@@ -779,9 +796,13 @@ export function decodeExecutionEvent(
       return { ok: false, reason: "invalid_public_payload" };
     }
     const forbiddenPayload = { ...value.public_payload };
-    // Canonical citation links are the only validated URL-bearing values in a
-    // message event. Scan every other field with the generic secret/URL guard.
-    if (durableMessage) delete forbiddenPayload.references;
+    // Canonical citation links and claim_evidence have already passed their
+    // dedicated strict schema boundary. Scan every other field with the generic
+    // secret/URL guard.
+    if (durableMessage) {
+      delete forbiddenPayload.references;
+      delete forbiddenPayload.claim_evidence;
+    }
     if (containsForbiddenValue(forbiddenPayload)) {
       return { ok: false, reason: "forbidden_public_payload" };
     }
@@ -827,6 +848,9 @@ export function decodeExecutionEvent(
               ...(durableMessage.references === undefined
                 ? {}
                 : { references: durableMessage.references }),
+              ...(durableMessage.claimEvidence === undefined
+                ? {}
+                : { claim_evidence: durableMessage.claimEvidence }),
             }
           : value.public_payload,
         source,
@@ -3099,6 +3123,19 @@ export function applyExecutionEvent(
         next.outputOffset === chunk.totalLength
       ) {
         next.outputCompleted = true;
+      }
+      if (
+        chunk.claimEvidence !== undefined &&
+        chunk.revision >= state.outputRevision
+      ) {
+        if (chunk.claimEvidence.length > 0) {
+          next.claimEvidence = deduplicateClaimEvidence([
+            ...(state.claimEvidence ?? []),
+            ...chunk.claimEvidence,
+          ]);
+        } else if (!state.claimEvidence) {
+          next.claimEvidence = [];
+        }
       }
     }
   }

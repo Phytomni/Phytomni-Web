@@ -185,4 +185,48 @@ describe("CitationReferenceList", () => {
 
     root.remove();
   });
+
+  it("renders claim locator badges on matched reference rows and emits focus-claim", async () => {
+    const wrapper = mountList({
+      references: [{ title: "First source" }, { title: "Second source" }],
+      ns: "m7",
+      claimEvidence: [
+        {
+          claim_id: "c1",
+          text: "First assertion",
+          doc_id: "doc-1",
+          locator: "Section 2",
+          relation: "supports",
+          ref_index: 1,
+        },
+        {
+          claim_id: "c2",
+          text: "Second assertion",
+          doc_id: "doc-1",
+          locator: "Table 1",
+          relation: "conflicts",
+          ref_index: 1,
+        },
+      ],
+    });
+    const badges = wrapper.findAll(".citation-reference-row__claim-badge");
+    expect(badges).toHaveLength(2);
+    expect(badges[0].text()).toContain("c1");
+    expect(badges[0].text()).toContain("Section 2");
+    expect(badges[1].text()).toContain("c2");
+    expect(badges[1].text()).toContain("Table 1");
+
+    await badges[1].trigger("click");
+    expect(wrapper.emitted("focus-claim")).toEqual([["evidence-m7-1-c2"]]);
+  });
+
+  it("renders no claim badges when claimEvidence is omitted", () => {
+    const wrapper = mountList({
+      references: [{ title: "Legacy source" }],
+      ns: "m8",
+    });
+    expect(
+      wrapper.find('[data-testid="citation-reference-claims"]').exists()
+    ).toBe(false);
+  });
 });

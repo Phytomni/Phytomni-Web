@@ -1,5 +1,11 @@
 import type { A2uiSurfaceRuntime } from "./streaming/a2uiContract";
-import type { CitationPresentation } from "@/utils/citation-presentation";
+import type {
+  CitationPresentation,
+  ClaimEvidenceItem,
+  ClaimRelation,
+} from "@/utils/citation-presentation";
+
+export type { ClaimEvidenceItem, ClaimRelation };
 
 /** JSON-shaped content accepted by the blocking and streamed chat surfaces. */
 export type ChatContent =

@@ -16,14 +16,30 @@
       tabindex="-1"
       :aria-current="currentReferenceId === ref.id ? 'true' : undefined"
     >
-      <CitationReferenceRow :index="ref.index" :citation="ref.citation" />
+      <CitationReferenceRow
+        :index="ref.index"
+        :citation="ref.citation"
+        :claim-badges="claimBadgesByRefIndex.get(ref.index)"
+        @focus-claim="emit('focus-claim', $event)"
+      />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import CitationReferenceRow from "@/components/CitationReferenceRow.vue";
+import CitationReferenceRow, {
+  type CitationClaimBadge,
+} from "@/components/CitationReferenceRow.vue";
+import {
+  buildClaimEvidenceAnchorId,
+  buildClaimEvidenceEntryKey,
+} from "@/components/ClaimEvidencePanel.vue";
+import {
+  decodeClaimEvidenceList,
+  resolveClaimEvidenceRefIndex,
+  type ClaimEvidenceItem,
+} from "@/utils/citation-presentation";
 import { buildDisplayReferences } from "@/utils/reference-renderer";
 import { focusReferenceRows } from "@/utils/scientific-markdown/reference-focus";
 
@@ -32,11 +48,36 @@ const props = defineProps<{
   references?: readonly unknown[];
   /** Developer-owned page namespace (e.g. m<index>); never agent text. */
   ns: string;
+  claimEvidence?: readonly ClaimEvidenceItem[];
+}>();
+
+const emit = defineEmits<{
+  "focus-claim": [anchorId: string];
 }>();
 
 const displayReferences = computed(() =>
   buildDisplayReferences(props.references ?? [], props.ns)
 );
+const claimBadgesByRefIndex = computed(() => {
+  const map = new Map<number, CitationClaimBadge[]>();
+  const decoded = decodeClaimEvidenceList(props.claimEvidence) ?? [];
+  const docLength = displayReferences.value.length;
+  decoded.forEach((item, index) => {
+    const refIndex = resolveClaimEvidenceRefIndex(item, docLength);
+    if (refIndex === undefined) return;
+    const badge: CitationClaimBadge = {
+      key: buildClaimEvidenceEntryKey(item, index),
+      claimId: item.claim_id,
+      relation: item.relation,
+      locator: item.locator,
+      anchorId: buildClaimEvidenceAnchorId(props.ns, index, item.claim_id),
+    };
+    const list = map.get(refIndex);
+    if (list) list.push(badge);
+    else map.set(refIndex, [badge]);
+  });
+  return map;
+});
 const listRef = ref<HTMLElement | null>(null);
 const activeReferenceIds = ref<ReadonlySet<string>>(new Set());
 const currentReferenceId = ref<string>();

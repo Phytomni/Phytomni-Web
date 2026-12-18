@@ -190,6 +190,94 @@ describe("ordered conversation history v2 decoding", () => {
       ).toThrow("Invalid conversation history v2");
     }
   });
+
+  it("decodes canonical claim_evidence on V2 history and rejects malformed claim_evidence", () => {
+    const decoded = decodeConversationHistoryV2({
+      schema_version: 2,
+      conversation_id: "dialogue-1",
+      messages: [
+        {
+          message_id: "msg-assistant-1",
+          conversation_id: "dialogue-1",
+          message_index: 1,
+          execution_id: "turn-1",
+          source_message_id: "msg-assistant-1",
+          type: "assistant",
+          role: "assistant",
+          visibility: "user",
+          content_revision: 1,
+          content_offset: 6,
+          content_length: 6,
+          content_sha256: "a".repeat(64),
+          content: "answer",
+          claim_evidence: [
+            {
+              claim_id: "c1",
+              claim_text: "Claim 1",
+              doc_id: "doc-1",
+              version: "v1",
+              locator: "sec. 1",
+              relation: "supports",
+              evidence_excerpt: "hidden",
+              excerpt_redacted: true,
+              ref_index: 1,
+            },
+          ],
+          status: "succeeded",
+          occurred_at: "2026-08-21T00:00:01Z",
+        },
+      ],
+      executions: [],
+    });
+    expect(decoded.messages[0]?.claim_evidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "Claim 1",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+    ]);
+    expect(() =>
+      decodeConversationHistoryV2({
+        schema_version: 2,
+        conversation_id: "dialogue-1",
+        messages: [
+          {
+            message_id: "msg-assistant-1",
+            conversation_id: "dialogue-1",
+            message_index: 1,
+            execution_id: "turn-1",
+            source_message_id: "msg-assistant-1",
+            type: "assistant",
+            role: "assistant",
+            visibility: "user",
+            content_revision: 1,
+            content_offset: 6,
+            content_length: 6,
+            content_sha256: "a".repeat(64),
+            content: "answer",
+            claim_evidence: [
+              {
+                claim_id: "c1",
+                text: "Claim 1",
+                doc_id: "doc-1",
+                locator: "sec. 1",
+                relation: "supports",
+                provider_payload: "forbidden",
+              },
+            ],
+            status: "succeeded",
+            occurred_at: "2026-08-21T00:00:01Z",
+          },
+        ],
+        executions: [],
+      })
+    ).toThrow("Invalid conversation history v2");
+  });
 });
 
 describe("chat attachment reference decoding", () => {

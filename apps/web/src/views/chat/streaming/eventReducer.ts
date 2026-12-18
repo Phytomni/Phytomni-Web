@@ -2,6 +2,7 @@ import {
   normalizeChatContextNotice,
   type ChatContextNotice,
   type CitationDocument,
+  type ClaimEvidenceItem,
   type ContentBlock,
 } from "../types";
 import type { AguiEvent } from "./aguiEvents";
@@ -13,6 +14,10 @@ import {
   type ExecutionRunState,
 } from "./executionEvents";
 import { decodeCitationDocuments } from "../utils/format";
+import {
+  decodeClaimEvidenceList,
+  deduplicateClaimEvidence,
+} from "@/utils/citation-presentation";
 
 // ReducerState folds the AG-UI event stream into ordered content blocks plus
 // the fields the message needs to finalize (run id, follow-ups, done/error).
@@ -21,6 +26,7 @@ export interface ReducerState {
   runId: string;
   followUp: string[];
   references: CitationDocument[]; // phyto.references doc_list (P1 cited streaming)
+  claimEvidence: ClaimEvidenceItem[]; // phyto.claim_evidence normalized items
   contextNotice?: ChatContextNotice;
   /** Durable public execution facts, separate from transcript blocks. */
   executionRun?: ExecutionRunState;
@@ -35,6 +41,7 @@ export function initReducerState(): ReducerState {
     runId: "",
     followUp: [],
     references: [],
+    claimEvidence: [],
     done: false,
   };
 }
@@ -116,6 +123,14 @@ export function reduceAGUIEvent(
         // the ns-aware cited render path engages (citation ns invariant).
         const references = decodeCitationDocuments(value.doc_list);
         if (references?.length) next.references = references;
+      } else if (name === "phyto.claim_evidence" && isRecord(value)) {
+        const claimEvidence = decodeClaimEvidenceList(value.claim_evidence);
+        if (claimEvidence?.length) {
+          next.claimEvidence = deduplicateClaimEvidence([
+            ...next.claimEvidence,
+            ...claimEvidence,
+          ]);
+        }
       } else if (name === "phyto.context_staged") {
         const contextNotice = decodeContextStagedValue(value);
         if (!contextNotice) break;

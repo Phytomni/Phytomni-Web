@@ -615,4 +615,104 @@ describe("reduceAGUIEvent", () => {
     const block = mustGet(s.blocks[0], "input-required A2UI block");
     expect(block.a2ui?.state).toEqual({ status: "ready", round: 1 });
   });
+
+  it("accumulates and deduplicates phyto.claim_evidence across out-of-order and duplicate frames", () => {
+    let s = initReducerState();
+    s = reduceAGUIEvent(s, {
+      type: "Custom",
+      data: {
+        name: "phyto.claim_evidence",
+        value: {
+          claim_evidence: [
+            {
+              claim_id: "c1",
+              claim_text: "Claim 1",
+              doc_id: "doc-1",
+              version: "v1",
+              locator: "sec. 2",
+              relation: "conflicts",
+              evidence_excerpt: "Excerpt 2",
+            },
+            {
+              claim_id: "c2",
+              text: "Claim 2",
+              doc_id: "doc-1",
+              version: "v1",
+              locator: "sec. 1",
+              relation: "related",
+            },
+          ],
+        },
+      },
+    });
+    // Out-of-order arrival of c1/sec.1 plus duplicate c1/sec.2 marked redacted
+    s = reduceAGUIEvent(s, {
+      type: "Custom",
+      data: {
+        name: "phyto.claim_evidence",
+        value: {
+          claim_evidence: [
+            {
+              claim_id: "c1",
+              text: "Claim 1",
+              doc_id: "doc-1",
+              version: "v1",
+              locator: "sec. 2",
+              relation: "conflicts",
+              excerpt_redacted: true,
+              evidence_excerpt: "must be stripped",
+            },
+            {
+              claim_id: "c1",
+              text: "Claim 1",
+              doc_id: "doc-1",
+              version: "v1",
+              locator: "sec. 1",
+              relation: "supports",
+              ref_index: 1,
+            },
+          ],
+        },
+      },
+    });
+    // Empty/malformed follow-up frames do not wipe prior valid claim_evidence
+    s = reduceAGUIEvent(s, {
+      type: "Custom",
+      data: { name: "phyto.claim_evidence", value: { claim_evidence: [] } },
+    });
+    s = reduceAGUIEvent(s, {
+      type: "Custom",
+      data: { name: "phyto.claim_evidence", value: "malformed" },
+    });
+
+    expect(s.claimEvidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "Claim 1",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "conflicts",
+        excerpt_redacted: true,
+      },
+      {
+        claim_id: "c2",
+        text: "Claim 2",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "related",
+      },
+      {
+        claim_id: "c1",
+        text: "Claim 1",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        ref_index: 1,
+      },
+    ]);
+    expect(s.claimEvidence[0]).not.toHaveProperty("evidence_excerpt");
+  });
 });

@@ -8,9 +8,13 @@ import {
   citationPlainText,
   citationMarkdown,
   decodeCitationPresentation,
+  decodeClaimEvidenceList,
+  decodeClaimEvidenceStrict,
   decodeJournalCitationReferences,
+  deduplicateClaimEvidence,
   referenceListPlainText,
   referenceListMarkdown,
+  resolveClaimEvidenceRefIndex,
 } from "@/utils/citation-presentation";
 import { decodeCitationDocuments } from "@/views/chat/utils/format";
 import { transformScientificCitations } from "@/utils/scientific-markdown/citations";
@@ -549,5 +553,252 @@ describe("canonical citation presentation", () => {
       "https://example.org/a(b)?x=1&y=2"
     );
     wrapper.unmount();
+  });
+});
+
+describe("claim_evidence decoding and deduplication", () => {
+  it("normalizes claim_text alias, unrecognized/empty-locator relations, and strips redacted excerpts", () => {
+    const decoded = decodeClaimEvidenceList([
+      {
+        claim_id: "c1",
+        claim_text: "Drought tolerance rises under ABA.",
+        doc_id: "doc-1",
+        version: "v2",
+        locator: "Section 2.1",
+        relation: "SUPPORTS",
+        evidence_excerpt: "Secret raw excerpt that must be stripped",
+        excerpt_redacted: true,
+        ref_index: 1,
+        provider_payload: "must_be_stripped",
+      },
+      {
+        claim_id: "c2",
+        text: "Unlocated claim",
+        doc_id: "doc-1",
+        locator: "   ",
+        relation: "supports",
+      },
+      {
+        claim_id: "c3",
+        text: "Unknown relation claim",
+        doc_id: "doc-2",
+        locator: "Table 1",
+        relation: "contradicts_custom",
+        evidence_excerpt: "Public excerpt",
+      },
+    ]);
+
+    expect(decoded).toEqual([
+      {
+        claim_id: "c1",
+        text: "Drought tolerance rises under ABA.",
+        doc_id: "doc-1",
+        version: "v2",
+        locator: "Section 2.1",
+        relation: "supports",
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+      {
+        claim_id: "c2",
+        text: "Unlocated claim",
+        doc_id: "doc-1",
+        locator: "",
+        relation: "unlocated",
+      },
+      {
+        claim_id: "c3",
+        text: "Unknown relation claim",
+        doc_id: "doc-2",
+        locator: "Table 1",
+        relation: "unlocated",
+        evidence_excerpt: "Public excerpt",
+      },
+    ]);
+    expect(decoded?.[0]).not.toHaveProperty("evidence_excerpt");
+    expect(decoded?.[0]).not.toHaveProperty("provider_payload");
+  });
+
+  it("keeps 2 assertions and 2 distinct locators on the same doc_id while deduplicating exact composite keys", () => {
+    const items = deduplicateClaimEvidence([
+      {
+        claim_id: "c1",
+        text: "First assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        evidence_excerpt: "Excerpt A",
+      },
+      {
+        claim_id: "c1",
+        text: "First assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "conflicts",
+        evidence_excerpt: "Excerpt B",
+      },
+      {
+        claim_id: "c2",
+        text: "Second assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "related",
+      },
+      {
+        claim_id: "c1",
+        text: "First assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        excerpt_redacted: true,
+        evidence_excerpt: "Should be blanked on merge",
+        ref_index: 1,
+      },
+    ]);
+
+    expect(items).toEqual([
+      {
+        claim_id: "c1",
+        text: "First assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "First assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "conflicts",
+        evidence_excerpt: "Excerpt B",
+      },
+      {
+        claim_id: "c2",
+        text: "Second assertion",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "related",
+      },
+    ]);
+    expect(items[0]).not.toHaveProperty("evidence_excerpt");
+  });
+
+  it("prevents linking when doc_id is unknown/empty or doc_list is missing/out-of-range", () => {
+    const decoded = decodeClaimEvidenceList([
+      {
+        claim_id: "c1",
+        text: "Unknown doc",
+        doc_id: "unknown",
+        locator: "p.1",
+        relation: "related",
+        ref_index: 1,
+      },
+      {
+        claim_id: "c2",
+        text: "Empty doc",
+        doc_id: "",
+        locator: "p.2",
+        relation: "related",
+        ref_index: 1,
+      },
+      {
+        claim_id: "c3",
+        text: "Valid doc out of doc_list range",
+        doc_id: "doc-3",
+        locator: "p.3",
+        relation: "supports",
+        ref_index: 3,
+      },
+    ]);
+
+    expect(decoded).toEqual([
+      {
+        claim_id: "c1",
+        text: "Unknown doc",
+        doc_id: "unknown",
+        locator: "p.1",
+        relation: "related",
+      },
+      {
+        claim_id: "c2",
+        text: "Empty doc",
+        doc_id: "",
+        locator: "p.2",
+        relation: "related",
+      },
+      {
+        claim_id: "c3",
+        text: "Valid doc out of doc_list range",
+        doc_id: "doc-3",
+        locator: "p.3",
+        relation: "supports",
+        ref_index: 3,
+      },
+    ]);
+    if (!decoded) return;
+    expect(resolveClaimEvidenceRefIndex(decoded[0], 5)).toBeUndefined();
+    expect(resolveClaimEvidenceRefIndex(decoded[1], 5)).toBeUndefined();
+    expect(resolveClaimEvidenceRefIndex(decoded[2], 0)).toBeUndefined();
+    expect(resolveClaimEvidenceRefIndex(decoded[2], 2)).toBeUndefined();
+    expect(resolveClaimEvidenceRefIndex(decoded[2], 3)).toBe(3);
+  });
+
+  it("rejects unknown fields, unsafe schemes, and malformed values in strict mode", () => {
+    expect(decodeClaimEvidenceStrict(undefined)).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    expect(decodeClaimEvidenceStrict("bad")).toEqual({ ok: false });
+    for (const invalidItem of [
+      {
+        claim_id: "c1",
+        text: "Valid",
+        doc_id: "d1",
+        locator: "p.1",
+        relation: "supports",
+        provider_payload: "secret",
+      },
+      {
+        claim_id: "c1",
+        text: "javascript:alert(1)",
+        doc_id: "d1",
+        locator: "p.1",
+        relation: "supports",
+      },
+      {
+        claim_id: "c1",
+        text: "Valid",
+        doc_id: "d1",
+        locator: "p.1",
+        relation: "supports",
+        evidence_excerpt: "https://evil.example/leak",
+      },
+      {
+        claim_id: "c1",
+        text: "Valid",
+        doc_id: "d1",
+        locator: "p.1",
+        relation: "supports",
+        ref_index: 0,
+      },
+      {
+        claim_id: "",
+        text: "Valid",
+        doc_id: "d1",
+        locator: "p.1",
+        relation: "supports",
+      },
+    ]) {
+      expect(decodeClaimEvidenceStrict([invalidItem])).toEqual({ ok: false });
+    }
   });
 });

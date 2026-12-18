@@ -335,4 +335,89 @@ describe("CitedAnswer", () => {
       [{ namespace: "external-cited", indices: [1, 2] }],
     ]);
   });
+
+  it("navigates between claim evidence items and matching inline reference rows without leaking redacted excerpts", async () => {
+    const wrapper = mountCited({
+      content: "Evidence [1]",
+      references: [{ title: "First source" }, { title: "Second source" }],
+      ns: "cited-claim",
+      claimEvidence: [
+        {
+          claim_id: "c1",
+          text: "Gene OsDREB1A improves cold tolerance.",
+          doc_id: "doc-1",
+          version: "v1",
+          locator: "Section 2.1",
+          relation: "supports",
+          excerpt_redacted: true,
+          evidence_excerpt: "SHOULD_NOT_BE_VISIBLE",
+          ref_index: 2,
+        },
+        {
+          claim_id: "c2",
+          text: "No effect observed in mutant background.",
+          doc_id: "doc-1",
+          locator: "Figure 4B",
+          relation: "conflicts",
+          evidence_excerpt: "Mutant phenotype matched WT.",
+          ref_index: 1,
+        },
+      ],
+    });
+
+    expect(wrapper.find('[data-testid="claim-evidence-panel"]').exists()).toBe(
+      true
+    );
+    expect(wrapper.html()).not.toContain("SHOULD_NOT_BE_VISIBLE");
+    expect(wrapper.text()).toContain("chat.claimEvidence.excerptRedacted");
+
+    const rows = wrapper.findAll(".doc-list-item");
+    const fragments = wrapper.findAll(
+      '[data-testid="claim-evidence-fragment"]'
+    );
+    expect(fragments.map((f) => f.attributes("id"))).toEqual([
+      "evidence-cited-claim-0-c1",
+      "evidence-cited-claim-1-c2",
+    ]);
+
+    const triggers = wrapper.findAll('[data-testid="claim-evidence-trigger"]');
+    await triggers[0].trigger("click");
+    expect(fragments[0].classes()).toContain("is-evidence-target");
+    expect(fragments[1].classes()).not.toContain("is-evidence-target");
+    expect(rows[1].classes()).toContain("is-citation-target");
+    expect(rows[0].classes()).not.toContain("is-citation-target");
+
+    const refClaimBadges = wrapper.findAll(
+      ".citation-reference-row__claim-badge"
+    );
+    await refClaimBadges[0].trigger("click");
+    expect(fragments[1].classes()).toContain("is-evidence-target");
+    expect(fragments[0].classes()).not.toContain("is-evidence-target");
+  });
+
+  it("emits citation-activate from claim evidence jump when references are external", async () => {
+    const wrapper = mountCited({
+      content: "External body [1]",
+      references: [{ title: "External source" }],
+      ns: "external-claim",
+      referencePresentation: "external",
+      claimEvidence: [
+        {
+          claim_id: "c1",
+          text: "External claim",
+          doc_id: "doc-ext",
+          locator: "p.3",
+          relation: "related",
+          ref_index: 1,
+        },
+      ],
+    });
+
+    await wrapper
+      .get('[data-testid="claim-evidence-trigger"]')
+      .trigger("click");
+    expect(wrapper.emitted("citation-activate")).toEqual([
+      [{ namespace: "external-claim", indices: [1] }],
+    ]);
+  });
 });

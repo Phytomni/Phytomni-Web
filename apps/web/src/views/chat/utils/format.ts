@@ -1,4 +1,4 @@
-import type { CitationDocument } from "../messageTypes";
+import type { ChatContent, CitationDocument } from "../messageTypes";
 import { decodeCitationPresentation } from "@/utils/citation-presentation";
 
 // Check whether a string is valid JSON
@@ -106,9 +106,15 @@ export interface TableDataInput {
   rows: readonly unknown[][];
 }
 
+export interface TableHeader {
+  prop: string;
+  label: string;
+}
+
 export interface TableMessagePresentation {
   content: Array<Record<string, unknown>>;
-  tableHeaders: Array<{ prop: string; label: string }>;
+  tableHeaders: TableHeader[];
+  tableCaption?: string;
   original: string;
 }
 
@@ -117,6 +123,11 @@ const MAX_VISIBLE_TABLE_HEADERS = 256;
 const MAX_VISIBLE_TABLE_ROWS = 100_000;
 const MAX_VISIBLE_TABLE_HEADER_CHARS = 512;
 const MAX_VISIBLE_TABLE_CELL_CHARS = 8192;
+const UNSAFE_TABLE_PROP_NAMES = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 function isVisibleTableCell(value: unknown): boolean {
   return (
@@ -128,6 +139,62 @@ function isVisibleTableCell(value: unknown): boolean {
     (typeof value === "string" &&
       [...value].length <= MAX_VISIBLE_TABLE_CELL_CHARS)
   );
+}
+
+/** Build deterministic, collision-free column props while keeping display labels intact. */
+export function buildTableHeaders(headers: readonly string[]): TableHeader[] {
+  const seen = new Set<string>();
+  return headers.map((header, index) => {
+    const rawBase = header
+      .trim()
+      .replace(/[\s.[\]]+/g, "_")
+      .toLowerCase();
+    const base =
+      rawBase === "" || UNSAFE_TABLE_PROP_NAMES.has(rawBase)
+        ? `col_${index}`
+        : rawBase;
+    let prop = base;
+    if (seen.has(prop)) {
+      let suffix = index;
+      prop = `${base}__${suffix}`;
+      while (seen.has(prop)) {
+        suffix += 1;
+        prop = `${base}__${suffix}`;
+      }
+    }
+    seen.add(prop);
+    return { prop, label: header };
+  });
+}
+
+function normalizeTableCell(value: unknown): string | number | boolean {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : "";
+  if (typeof value === "string") return value;
+  return "";
+}
+
+/** Build normalized table rows and collision-free headers from a decoded table input. */
+export function tablePresentationFromInput(
+  data: TableDataInput,
+  original: string
+): TableMessagePresentation {
+  const tableHeaders = buildTableHeaders(data.headers);
+  const content = data.rows.map((row) => {
+    const obj: Record<string, unknown> = {};
+    tableHeaders.forEach((header, index) => {
+      obj[header.prop] = normalizeTableCell(row[index]);
+    });
+    return obj;
+  });
+  const title = data.title?.trim();
+  return {
+    content,
+    tableHeaders,
+    ...(title ? { tableCaption: title } : {}),
+    original,
+  };
 }
 
 /** Decode the complete DataAgent display document from V2 message content. */
@@ -171,15 +238,15 @@ export function decodeTableMessagePresentation(
   ) {
     return undefined;
   }
-  const table = { headers, rows } satisfies TableDataInput;
-  return {
-    content: convertToTableData(table),
-    tableHeaders: headers.map((header) => ({
-      prop: header.replace(/\s+/g, "_").toLowerCase(),
-      label: header,
-    })),
-    original: value,
-  };
+  const title = optionalStringValue(parsed, "title")?.trim();
+  return tablePresentationFromInput(
+    {
+      ...(title ? { title } : {}),
+      headers,
+      rows,
+    },
+    value
+  );
 }
 
 /** Decode the table shape before it reaches Element Plus table rendering. */
@@ -205,16 +272,96 @@ export function decodeTableDataInput(value: unknown): TableDataInput {
 export const convertToTableData = (
   data: TableDataInput
 ): Array<Record<string, unknown>> => {
-  return data.rows.map((row) => {
-    const obj: Record<string, unknown> = {};
-    data.headers.forEach((header, index) => {
-      // replace spaces with underscores to avoid spaces in property names
-      const key = header.replace(/\s+/g, "_").toLowerCase();
-      obj[key] = row[index];
-    });
-    return obj;
-  });
+  return tablePresentationFromInput(data, "").content;
 };
+
+function escapeTSVCell(value: unknown): string {
+  const raw =
+    value === null || value === undefined
+      ? ""
+      : typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : "";
+  const normalized = raw.replace(/\r\n|\r/g, "\n");
+  if (/[\t\n"]/.test(normalized)) {
+    return `"${normalized.replace(/"/g, '""')}"`;
+  }
+  return normalized;
+}
+
+/** Format a DataAgent table as RFC-4180 escaped TSV in displayed column order. */
+export function formatTableAsTSV(
+  headers: readonly TableHeader[] | undefined,
+  rows: ChatContent | readonly Record<string, unknown>[] | undefined,
+  fallbackOriginal?: string
+): string {
+  let effectiveHeaders = headers && headers.length > 0 ? headers : undefined;
+  let effectiveRows = Array.isArray(rows) ? rows.filter(isRecord) : undefined;
+
+  const trimmedFallback =
+    typeof fallbackOriginal === "string" ? fallbackOriginal.trim() : "";
+  const parsedFallback =
+    trimmedFallback !== "" ? parseAgentAnswer(trimmedFallback) : undefined;
+  const hasJsonHeadersField =
+    parsedFallback !== undefined &&
+    Object.prototype.hasOwnProperty.call(parsedFallback, "headers") &&
+    Array.isArray(parsedFallback.headers);
+
+  if (
+    hasJsonHeadersField &&
+    (parsedFallback.headers as unknown[]).length === 0
+  ) {
+    return "";
+  }
+
+  if (
+    (!effectiveHeaders || effectiveRows === undefined) &&
+    parsedFallback !== undefined
+  ) {
+    const fallbackInput = decodeTableDataInput(parsedFallback);
+    if (fallbackInput.headers.length > 0) {
+      const presentation = tablePresentationFromInput(
+        fallbackInput,
+        fallbackOriginal ?? ""
+      );
+      effectiveHeaders = effectiveHeaders ?? presentation.tableHeaders;
+      effectiveRows = effectiveRows ?? presentation.content;
+    }
+  }
+
+  if (effectiveRows === undefined) {
+    if (
+      !hasJsonHeadersField &&
+      typeof fallbackOriginal === "string" &&
+      trimmedFallback !== ""
+    ) {
+      return fallbackOriginal;
+    }
+  }
+
+  if (!effectiveHeaders || effectiveHeaders.length === 0) {
+    return hasJsonHeadersField ? "" : (fallbackOriginal ?? "");
+  }
+
+  const rowRecords = effectiveRows ?? [];
+  const headerLine = effectiveHeaders
+    .map((header) => escapeTSVCell(header.label))
+    .join("\t");
+  const dataLines = rowRecords.map((row) =>
+    effectiveHeaders
+      .map((header) =>
+        escapeTSVCell(
+          Object.prototype.hasOwnProperty.call(row, header.prop)
+            ? row[header.prop]
+            : ""
+        )
+      )
+      .join("\t")
+  );
+  return [headerLine, ...dataLines].join("\n");
+}
 
 const TABLE_HEADER_ACRONYMS = new Set([
   "aa",

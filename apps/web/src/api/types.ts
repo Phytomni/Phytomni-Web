@@ -20,7 +20,9 @@ import type { DeepGenomeReferenceMaterial } from "@/components/research/deep-gen
 import type { AuthorizedScientificResource } from "@/utils/scientific-markdown/types";
 import {
   decodeCitationPresentation,
+  decodeClaimEvidenceStrict,
   decodeJournalCitationReferences,
+  type ClaimEvidenceItem,
 } from "@/utils/citation-presentation";
 import { indexScientificResources } from "@/utils/scientific-markdown/resources";
 
@@ -205,6 +207,7 @@ export interface QueryData extends ConversationContextNotice {
   attachments?: AssetAttachmentRef[];
   result_archive_v1?: boolean;
   delivery?: AgentResultDelivery;
+  claim_evidence?: ClaimEvidenceItem[];
   route_reason_code?: string;
   schema_version?: number;
   execution_id?: string;
@@ -249,6 +252,7 @@ export interface ConversationTimelineItemV2 {
   content_sha256?: string;
   content: string;
   references?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  claim_evidence?: ClaimEvidenceItem[];
   status: string;
   occurred_at: string;
 }
@@ -257,6 +261,14 @@ function decodeConversationCitationReferences(
   value: unknown
 ): ReadonlyArray<Readonly<Record<string, unknown>>> | undefined {
   const decoded = decodeJournalCitationReferences(value);
+  if (!decoded.ok) invalid("conversation history v2");
+  return decoded.value;
+}
+
+function decodeConversationClaimEvidence(
+  value: unknown
+): ClaimEvidenceItem[] | undefined {
+  const decoded = decodeClaimEvidenceStrict(value);
   if (!decoded.ok) invalid("conversation history v2");
   return decoded.value;
 }
@@ -1367,6 +1379,13 @@ export function decodeQueryData(value: unknown): DecodedQueryData {
   if (hasOwn(value, "attachments")) {
     result.attachments = decodeAssetAttachments(value.attachments);
   }
+  if (hasOwn(value, "claim_evidence")) {
+    const claimEvidence = decodeClaimEvidenceStrict(value.claim_evidence);
+    if (!claimEvidence.ok) invalid("chat response");
+    if (claimEvidence.value !== undefined) {
+      result.claim_evidence = claimEvidence.value;
+    }
+  }
   const contextNotice = decodeConversationContextNotice(value);
   if (contextNotice) {
     if (contextNotice.context_rebuilt !== undefined) {
@@ -1596,6 +1615,8 @@ function decodeConversationTimelineItemV2(
   if (legacyMessageId !== undefined) item.legacy_message_id = legacyMessageId;
   const references = decodeConversationCitationReferences(value.references);
   if (references !== undefined) item.references = references;
+  const claimEvidence = decodeConversationClaimEvidence(value.claim_evidence);
+  if (claimEvidence !== undefined) item.claim_evidence = claimEvidence;
   return item;
 }
 
