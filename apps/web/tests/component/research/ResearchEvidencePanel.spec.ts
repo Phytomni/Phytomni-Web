@@ -378,4 +378,114 @@ describe("ResearchEvidencePanel", () => {
     expect(SOURCE).toMatch(/overflow-wrap:\s*anywhere/);
     expect(SOURCE).toMatch(/max-width:\s*100%/);
   });
+
+  it("links claims in external CitedAnswer to ResearchEvidencePanel badges bidirectionally", async () => {
+    const tab = ref<"content" | "evidence">("content");
+    const panelRef = ref<{
+      focusReferences(indices: readonly number[]): boolean;
+    } | null>(null);
+    const citedRef = ref<{
+      focusClaimByAnchorId(anchorId: string): boolean;
+    } | null>(null);
+    const references = [
+      { citation: { runs: [{ text: "Drought Paper" }], links: [] } },
+    ];
+    const claimEvidence = [
+      {
+        claim_id: "c1",
+        text: "OsDREB2A enhances drought survival.",
+        doc_id: "doc-rice-1",
+        version: "v2",
+        locator: "Section 2.1, p.4",
+        relation: "supports" as const,
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "OsDREB2A enhances drought survival.",
+        doc_id: "doc-rice-1",
+        version: "v2",
+        locator: "Table 3, p.9",
+        relation: "conflicts" as const,
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+    ];
+    const handleActivate = async (activation: {
+      indices: readonly number[];
+    }) => {
+      tab.value = "evidence";
+      await nextTick();
+      panelRef.value?.focusReferences(activation.indices);
+    };
+    const handleFocusClaim = async (anchorId: string) => {
+      tab.value = "content";
+      await nextTick();
+      citedRef.value?.focusClaimByAnchorId(anchorId);
+    };
+    const Harness = defineComponent({
+      components: { CitedAnswer, ResearchArtifactShell, ResearchEvidencePanel },
+      setup: () => ({
+        tab,
+        panelRef,
+        citedRef,
+        references,
+        claimEvidence,
+        handleActivate,
+        handleFocusClaim,
+      }),
+      template: `
+        <ResearchArtifactShell
+          title="Bidirectional claim harness"
+          :tab="tab"
+          :tabs="['content', 'evidence']"
+          artifact-id="artifact-claim-shell"
+          back-label="Back"
+          close-label="Close"
+          action-label="Actions"
+        >
+          <template #content>
+            <CitedAnswer
+              ref="citedRef"
+              content="OsDREB2A enhances drought survival [1]."
+              :references="references"
+              :claim-evidence="claimEvidence"
+              ns="artifact_claim"
+              surface="artifact"
+              reference-presentation="external"
+              @citation-activate="handleActivate"
+            />
+          </template>
+          <template #evidence>
+            <ResearchEvidencePanel
+              ref="panelRef"
+              :references="references"
+              :claim-evidence="claimEvidence"
+              ns="artifact_claim"
+              @focus-claim="handleFocusClaim"
+            />
+          </template>
+        </ResearchArtifactShell>
+      `,
+    });
+    const wrapper = mountWithApp(Harness, { global });
+    await wrapper
+      .get('[data-testid="claim-evidence-ref-jump"]')
+      .trigger("click");
+    await nextTick();
+    await nextTick();
+    expect(tab.value).toBe("evidence");
+    const badges = wrapper.findAll(".citation-reference-row__claim-badge");
+    expect(badges).toHaveLength(2);
+    await badges[1].trigger("click");
+    await nextTick();
+    await nextTick();
+    expect(tab.value).toBe("content");
+    const fragments = wrapper.findAll(
+      '[data-testid="claim-evidence-fragment"]'
+    );
+    expect(fragments[1].attributes("aria-current")).toBe("true");
+    expect(fragments[1].classes()).toContain("is-evidence-target");
+  });
 });

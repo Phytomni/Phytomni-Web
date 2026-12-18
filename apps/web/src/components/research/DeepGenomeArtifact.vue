@@ -54,15 +54,25 @@
             @citation-activate="activateEvidence"
             @resource-activate="activateResource"
           />
+          <ClaimEvidencePanel
+            v-if="claimEvidence && claimEvidence.length > 0"
+            ref="claimEvidencePanelRef"
+            :claim-evidence="claimEvidence"
+            :references-count="references?.length ?? 0"
+            :ns="ns"
+            @focus-reference="handleFocusReference"
+          />
         </template>
 
         <template #evidence>
           <ResearchEvidencePanel
             ref="evidencePanelRef"
             :references="references"
+            :claim-evidence="claimEvidence"
             :ns="ns"
             :reference-materials="referenceMaterials"
             @material-activate="openMaterial"
+            @focus-claim="activateClaim"
           />
         </template>
 
@@ -78,6 +88,8 @@ import { computed, nextTick, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { saveAs } from "file-saver";
 import DeepGenomeResultViewer from "@/components/DeepGenomeResultViewer.vue";
+import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
+import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
 import type {
   DeepGenomeDownloadFormat,
   DeepGenomeViewerHandle,
@@ -111,6 +123,7 @@ const props = withDefaults(
   defineProps<{
     markdown?: string;
     references?: readonly unknown[];
+    claimEvidence?: readonly ClaimEvidenceItem[];
     resources?: readonly AuthorizedScientificResource[];
     referenceMaterials?: readonly DeepGenomeReferenceMaterial[];
     detailState?: DeepGenomeMaterialDetailState;
@@ -252,6 +265,9 @@ const evidencePanelRef = ref<{
   $el?: HTMLElement;
   focusReferences(indices: readonly number[]): boolean;
 } | null>(null);
+const claimEvidencePanelRef = ref<{
+  focusClaimByAnchorId(anchorId: string): boolean;
+} | null>(null);
 const visibleTabs = computed<readonly ArtifactTab[]>(() => {
   if (props.tabs && props.tabs.length > 0) return props.tabs;
   return artifactChrome({
@@ -284,6 +300,16 @@ async function activateEvidence(
   handleTab("evidence");
   await nextTick();
   evidencePanelRef.value?.focusReferences(activation.indices);
+}
+
+async function handleFocusReference(refIndex: number): Promise<void> {
+  await activateEvidence({ namespace: props.ns, indices: [refIndex] });
+}
+
+async function activateClaim(anchorId: string): Promise<void> {
+  handleTab("content");
+  await nextTick();
+  claimEvidencePanelRef.value?.focusClaimByAnchorId(anchorId);
 }
 
 async function delegateDownload(

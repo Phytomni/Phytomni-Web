@@ -714,6 +714,7 @@ export function formatMessageWithDocsForCopy(
                   : ''
               "
               :references="currentArtifactMessage.doc_list"
+              :claim-evidence="currentArtifactMessage.claim_evidence"
               :resources="currentArtifactResources"
               :reference-materials="currentArtifactMessage.referenceMaterials"
               :detail-state="currentArtifactMaterialState"
@@ -764,35 +765,51 @@ export function formatMessageWithDocsForCopy(
               @tab="selectArtifactPanelTab"
             >
               <template #content>
-                <BotReportState
-                  v-if="currentArtifactLifecycle"
-                  :state="currentArtifactLifecycle"
-                  :agent-name="currentArtifactMessage.tool_name || ''"
-                  :report="
-                    currentArtifactPresentation?.kind === 'research'
-                      ? currentArtifactPresentation.report
-                      : null
-                  "
-                  :report-source="currentArtifactPresentation?.source"
-                  :progress="currentArtifactProjection?.progress"
-                  :updated-at="currentArtifactProjection?.reportUpdatedAt"
-                  :labels="currentArtifactBotReportLabels"
-                  :empty-report-label="currentArtifactEmptyReportLabel"
-                  :ns="artifactNamespace"
-                  :reference-count="
-                    currentArtifactMessage.doc_list?.length ?? 0
-                  "
-                  :resources="currentArtifactResources"
-                  @citation-activate="activateEvidence"
-                  @resource-activate="activateArtifactResource"
-                />
+                <template v-if="currentArtifactLifecycle">
+                  <BotReportState
+                    :state="currentArtifactLifecycle"
+                    :agent-name="currentArtifactMessage.tool_name || ''"
+                    :report="
+                      currentArtifactPresentation?.kind === 'research'
+                        ? currentArtifactPresentation.report
+                        : null
+                    "
+                    :report-source="currentArtifactPresentation?.source"
+                    :progress="currentArtifactProjection?.progress"
+                    :updated-at="currentArtifactProjection?.reportUpdatedAt"
+                    :labels="currentArtifactBotReportLabels"
+                    :empty-report-label="currentArtifactEmptyReportLabel"
+                    :ns="artifactNamespace"
+                    :reference-count="
+                      currentArtifactMessage.doc_list?.length ?? 0
+                    "
+                    :resources="currentArtifactResources"
+                    @citation-activate="activateEvidence"
+                    @resource-activate="activateArtifactResource"
+                  />
+                  <ClaimEvidencePanel
+                    v-if="
+                      currentArtifactMessage.claim_evidence &&
+                      currentArtifactMessage.claim_evidence.length > 0
+                    "
+                    ref="artifactClaimEvidencePanelRef"
+                    :claim-evidence="currentArtifactMessage.claim_evidence"
+                    :references-count="
+                      currentArtifactMessage.doc_list?.length ?? 0
+                    "
+                    :ns="artifactNamespace"
+                    @focus-reference="handleArtifactFocusReference"
+                  />
+                </template>
                 <CitedAnswer
                   v-else
+                  ref="artifactCitedAnswerRef"
                   :content="
                     currentArtifactPresentation?.report ??
                     String(currentArtifactMessage.content)
                   "
                   :references="currentArtifactMessage.doc_list"
+                  :claim-evidence="currentArtifactMessage.claim_evidence"
                   :resources="currentArtifactResources"
                   :ns="artifactNamespace"
                   surface="artifact"
@@ -805,7 +822,9 @@ export function formatMessageWithDocsForCopy(
                 <ResearchEvidencePanel
                   ref="evidencePanelRef"
                   :references="currentArtifactMessage.doc_list"
+                  :claim-evidence="currentArtifactMessage.claim_evidence"
                   :ns="artifactNamespace"
+                  @focus-claim="activateArtifactClaim"
                 />
               </template>
               <template #activity>
@@ -932,6 +951,7 @@ import BotArtifactList from "@/components/research/BotArtifactList.vue";
 import BotReportState from "@/components/research/BotReportState.vue";
 import ResultArchiveDelivery from "@/components/research/ResultArchiveDelivery.vue";
 import CitedAnswer from "@/components/CitedAnswer.vue";
+import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
 import { Download, List, Menu, Top } from "@element-plus/icons-vue";
 import {
   getConversationArtifactDownloadURL,
@@ -2071,6 +2091,12 @@ async function readDeepGenomeCaseResource(
 const evidencePanelRef = ref<{
   focusReferences(indices: readonly number[]): boolean;
 } | null>(null);
+const artifactCitedAnswerRef = ref<{
+  focusClaimByAnchorId(anchorId: string): boolean;
+} | null>(null);
+const artifactClaimEvidencePanelRef = ref<{
+  focusClaimByAnchorId(anchorId: string): boolean;
+} | null>(null);
 const artifactTabLabels = computed(() => ({
   content: t("common.view"),
   evidence: t("agents.deepGenome.references"),
@@ -2099,6 +2125,23 @@ async function activateEvidence(
   await selectArtifactPanelTab("evidence");
   await nextTick();
   evidencePanelRef.value?.focusReferences(activation.indices);
+}
+
+async function handleArtifactFocusReference(refIndex: number): Promise<void> {
+  await activateEvidence({
+    namespace: artifactNamespace.value,
+    indices: [refIndex],
+  });
+}
+
+async function activateArtifactClaim(anchorId: string): Promise<void> {
+  await selectArtifactPanelTab("content");
+  await nextTick();
+  const focused =
+    artifactCitedAnswerRef.value?.focusClaimByAnchorId(anchorId) ?? false;
+  if (!focused) {
+    artifactClaimEvidencePanelRef.value?.focusClaimByAnchorId(anchorId);
+  }
 }
 
 function activateArtifactResource(

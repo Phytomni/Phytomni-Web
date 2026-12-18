@@ -111,9 +111,13 @@ function handleFocusReference(refIndex: number): void {
   }
 }
 
-function handleFocusClaim(anchorId: string): void {
-  claimEvidencePanelRef.value?.focusClaimByAnchorId(anchorId);
+function handleFocusClaim(anchorId: string): boolean {
+  return claimEvidencePanelRef.value?.focusClaimByAnchorId(anchorId) ?? false;
 }
+
+defineExpose({
+  focusClaimByAnchorId: handleFocusClaim,
+});
 </script>
 
 <style scoped>
