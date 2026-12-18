@@ -7,24 +7,39 @@ import (
 	"phytomni-server/common/document_format/mdoc"
 )
 
-// NormalizeCitedAnswer normalizes references and separates their exactly owned body section.
-// Plain Markdown and unrelated answer envelopes pass through unchanged.
+// NormalizeCitedAnswer normalizes references and claim_evidence and separates
+// their exactly owned body section. Plain Markdown and unrelated answer envelopes
+// pass through unchanged.
 func NormalizeCitedAnswer(answer string) (string, error) {
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal([]byte(answer), &envelope) != nil || envelope == nil {
 		return answer, nil
 	}
-	references, exists := envelope["doc_list"]
-	if !exists {
+	references, hasRefs := envelope["doc_list"]
+	claimEvidence, hasClaims := envelope["claim_evidence"]
+	if !hasRefs && !hasClaims {
 		return answer, nil
 	}
-	normalized, err := citation.NormalizeRows(references)
-	if err != nil {
-		return "", err
+	if hasRefs {
+		normalized, err := citation.NormalizeRows(references)
+		if err != nil {
+			return "", err
+		}
+		envelope["doc_list"] = normalized
+		if err := separateCitedBody(envelope, "content", references); err != nil {
+			return "", err
+		}
 	}
-	envelope["doc_list"] = normalized
-	if err := separateCitedBody(envelope, "content", references); err != nil {
-		return "", err
+	if hasClaims {
+		normalizedClaims, err := citation.NormalizeClaimEvidenceRows(claimEvidence)
+		if err != nil {
+			return "", err
+		}
+		encodedClaims, err := json.Marshal(normalizedClaims)
+		if err != nil {
+			return "", citation.ErrInvalidClaimEvidence
+		}
+		envelope["claim_evidence"] = encodedClaims
 	}
 	encoded, err := json.Marshal(envelope)
 	if err != nil {

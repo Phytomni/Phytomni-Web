@@ -27,3 +27,22 @@ type Presentation struct {
 type Source struct {
 	Title, AU, TI, SO, VL, BP, EP, AR, PY, DI, DL, PM, Formatted string
 }
+
+const (
+	ClaimRelationSupports  = "supports"
+	ClaimRelationConflicts = "conflicts"
+	ClaimRelationRelated   = "related"
+	ClaimRelationUnlocated = "unlocated"
+)
+
+type ClaimEvidenceItem struct {
+	ClaimID         string `json:"claim_id"`
+	Text            string `json:"text"`
+	DocID           string `json:"doc_id"`
+	Version         string `json:"version,omitempty"`
+	Locator         string `json:"locator"`
+	Relation        string `json:"relation"`
+	EvidenceExcerpt string `json:"evidence_excerpt,omitempty"`
+	ExcerptRedacted bool   `json:"excerpt_redacted,omitempty"`
+	RefIndex        *int   `json:"ref_index,omitempty"`
+}

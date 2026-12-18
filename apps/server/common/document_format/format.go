@@ -16,10 +16,12 @@ type FileDownloader interface {
 }
 
 // AgentOptions carries server-owned per-download resources. A nil FetchImage
-// leaves Markdown images as alt text; FontDir is read only for cited PDFs.
+// leaves Markdown images as alt text; FontDir is read only for cited PDFs;
+// nil CanViewSourceExcerpt fails closed and redacts claim evidence excerpts.
 type AgentOptions struct {
-	FetchImage mdoc.ImageFetcher
-	FontDir    string
+	FetchImage           mdoc.ImageFetcher
+	FontDir              string
+	CanViewSourceExcerpt func(docID string) bool
 }
 
 type citedEnvelope struct {
@@ -27,13 +29,26 @@ type citedEnvelope struct {
 	DocList json.RawMessage `json:"doc_list"`
 }
 
-func decodeCitedAnswer(answer string) (string, []citation.Row, error) {
-	var envelope citedEnvelope
+type citedAnswerPayload struct {
+	Content       string          `json:"content"`
+	DocList       json.RawMessage `json:"doc_list"`
+	ClaimEvidence json.RawMessage `json:"claim_evidence"`
+}
+
+func decodeCitedAnswerWithClaims(answer string) (string, []citation.Row, []citation.ClaimEvidenceItem, error) {
+	var envelope citedAnswerPayload
 	if err := json.Unmarshal([]byte(answer), &envelope); err != nil {
-		return answer, nil, nil
+		return answer, nil, nil, nil
 	}
 	rows, err := citation.DecodeRows(envelope.DocList)
-	return envelope.Content, rows, err
+	if err != nil {
+		return "", nil, nil, err
+	}
+	claims, err := citation.NormalizeClaimEvidenceRows(envelope.ClaimEvidence)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return envelope.Content, rows, claims, nil
 }
 
 func NewAgent(toolName string) (FileDownloader, error) {
@@ -125,9 +140,12 @@ func (a *citedAgent) Download(format string, answer string) ([]byte, string, err
 	default:
 		return nil, "", fmt.Errorf("unsupported format: %s", format)
 	}
-	source, rows, err := decodeCitedAnswer(answer)
+	source, rows, claims, err := decodeCitedAnswerWithClaims(answer)
 	if err != nil {
 		return nil, "", err
+	}
+	if len(claims) > 0 {
+		claims = citation.RedactClaimEvidence(claims, a.opts.CanViewSourceExcerpt)
 	}
 	timestamp := time.Now().Unix()
 	filename := fmt.Sprintf("%s_%d", a.filePrefix, timestamp)
@@ -135,7 +153,7 @@ func (a *citedAgent) Download(format string, answer string) ([]byte, string, err
 	switch format {
 	case "Word":
 		filename += ".docx"
-		document, err := mdoc.BuildCited(source, rows, mdoc.Options{FetchImage: a.opts.FetchImage})
+		document, err := mdoc.BuildCitedWithClaims(source, rows, claims, mdoc.Options{FetchImage: a.opts.FetchImage})
 		if err != nil {
 			return nil, filename, err
 		}
@@ -143,7 +161,7 @@ func (a *citedAgent) Download(format string, answer string) ([]byte, string, err
 		return content, filename, err
 	case "PDF":
 		filename += ".pdf"
-		document, err := mdoc.BuildCited(source, rows, mdoc.Options{FetchImage: a.opts.FetchImage})
+		document, err := mdoc.BuildCitedWithClaims(source, rows, claims, mdoc.Options{FetchImage: a.opts.FetchImage})
 		if err != nil {
 			return nil, filename, err
 		}
@@ -152,7 +170,7 @@ func (a *citedAgent) Download(format string, answer string) ([]byte, string, err
 		return content, filename, err
 	case "Markdown":
 		filename += ".md"
-		content, err := mdoc.CitedMarkdown(source, rows)
+		content, err := mdoc.CitedMarkdownWithClaims(source, rows, claims)
 		if err != nil {
 			return nil, filename, err
 		}

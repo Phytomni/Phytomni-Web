@@ -174,32 +174,34 @@ func (ConversationTurnSequenceV2) TableName() string {
 // legacy question_agent_logs row is retained only as a bounded compatibility
 // alias while existing reactions, collections, and history consumers migrate.
 type ConversationMessageV2 struct {
-	MessageID       string                            `gorm:"column:message_id;type:varchar(128);primaryKey" json:"message_id"`
-	UserName        string                            `gorm:"column:user_name;type:varchar(255);not null;uniqueIndex:uniq_conversation_message_owner_index,priority:1;uniqueIndex:uniq_conversation_message_source_event,priority:1;index:idx_conversation_message_execution,priority:1" json:"-"`
-	DialogueID      string                            `gorm:"column:dialogue_id;type:varchar(255);not null;uniqueIndex:uniq_conversation_message_owner_index,priority:2;index:idx_conversation_message_dialogue" json:"conversation_id"`
-	MessageIndex    int64                             `gorm:"column:message_index;type:bigint;not null;uniqueIndex:uniq_conversation_message_owner_index,priority:3" json:"message_index"`
-	ExecutionID     string                            `gorm:"column:execution_id;type:varchar(128);not null;uniqueIndex:uniq_conversation_message_source_event,priority:2;index:idx_conversation_message_execution,priority:2" json:"execution_id"`
-	TurnID          *int64                            `gorm:"column:turn_id;type:bigint;index:idx_conversation_message_turn" json:"turn_id,omitempty"`
-	LegacyMessageID *int64                            `gorm:"column:legacy_message_id;type:bigint;index:idx_conversation_message_legacy" json:"legacy_message_id,omitempty"`
-	SourceMessageID string                            `gorm:"column:source_message_id;type:varchar(128);not null" json:"source_message_id"`
-	ParentMessageID *string                           `gorm:"column:parent_message_id;type:varchar(128)" json:"parent_message_id,omitempty"`
-	MessageType     string                            `gorm:"column:message_type;type:varchar(32);not null" json:"type"`
-	Role            string                            `gorm:"column:role;type:varchar(32);not null" json:"role"`
-	Visibility      string                            `gorm:"column:visibility;type:varchar(32);not null;default:'user'" json:"visibility"`
-	SourceEventID   *string                           `gorm:"column:source_event_id;type:varchar(128);uniqueIndex:uniq_conversation_message_source_event,priority:3" json:"source_event_id,omitempty"`
-	ToolCallID      *string                           `gorm:"column:tool_call_id;type:varchar(128)" json:"tool_call_id,omitempty"`
-	ContentRevision int64                             `gorm:"column:content_revision;type:bigint;not null;default:0" json:"content_revision"`
-	ContentOffset   int64                             `gorm:"column:content_offset;type:bigint;not null;default:0" json:"content_offset"`
-	ContentLength   int64                             `gorm:"column:content_length;type:bigint;not null;default:0" json:"content_length"`
-	ContentSHA256   string                            `gorm:"column:content_sha256;type:char(64);not null;default:''" json:"content_sha256,omitempty"`
-	Content         string                            `gorm:"column:content;type:mediumtext;not null" json:"content"`
-	References      []ConversationCitationReferenceV2 `gorm:"column:references_json;type:longtext;serializer:json" json:"references,omitempty"`
-	TargetJSON      string                            `gorm:"column:target_json;type:longtext" json:"-"`
-	Status          string                            `gorm:"column:status;type:varchar(32);not null" json:"status"`
-	OccurredAt      time.Time                         `gorm:"column:occurred_at;type:datetime;not null" json:"occurred_at"`
-	CreatedAt       time.Time                         `gorm:"column:created_at;type:datetime;not null" json:"created_at"`
-	UpdatedAt       time.Time                         `gorm:"column:updated_at;type:datetime;not null" json:"updated_at"`
-	DeleteAt        *time.Time                        `gorm:"column:delete_at;type:datetime;index:idx_conversation_message_retention" json:"-"`
+	MessageID         string                            `gorm:"column:message_id;type:varchar(128);primaryKey" json:"message_id"`
+	UserName          string                            `gorm:"column:user_name;type:varchar(255);not null;uniqueIndex:uniq_conversation_message_owner_index,priority:1;uniqueIndex:uniq_conversation_message_source_event,priority:1;index:idx_conversation_message_execution,priority:1" json:"-"`
+	DialogueID        string                            `gorm:"column:dialogue_id;type:varchar(255);not null;uniqueIndex:uniq_conversation_message_owner_index,priority:2;index:idx_conversation_message_dialogue" json:"conversation_id"`
+	MessageIndex      int64                             `gorm:"column:message_index;type:bigint;not null;uniqueIndex:uniq_conversation_message_owner_index,priority:3" json:"message_index"`
+	ExecutionID       string                            `gorm:"column:execution_id;type:varchar(128);not null;uniqueIndex:uniq_conversation_message_source_event,priority:2;index:idx_conversation_message_execution,priority:2" json:"execution_id"`
+	TurnID            *int64                            `gorm:"column:turn_id;type:bigint;index:idx_conversation_message_turn" json:"turn_id,omitempty"`
+	LegacyMessageID   *int64                            `gorm:"column:legacy_message_id;type:bigint;index:idx_conversation_message_legacy" json:"legacy_message_id,omitempty"`
+	SourceMessageID   string                            `gorm:"column:source_message_id;type:varchar(128);not null" json:"source_message_id"`
+	ParentMessageID   *string                           `gorm:"column:parent_message_id;type:varchar(128)" json:"parent_message_id,omitempty"`
+	MessageType       string                            `gorm:"column:message_type;type:varchar(32);not null" json:"type"`
+	Role              string                            `gorm:"column:role;type:varchar(32);not null" json:"role"`
+	Visibility        string                            `gorm:"column:visibility;type:varchar(32);not null;default:'user'" json:"visibility"`
+	SourceEventID     *string                           `gorm:"column:source_event_id;type:varchar(128);uniqueIndex:uniq_conversation_message_source_event,priority:3" json:"source_event_id,omitempty"`
+	ToolCallID        *string                           `gorm:"column:tool_call_id;type:varchar(128)" json:"tool_call_id,omitempty"`
+	ContentRevision   int64                             `gorm:"column:content_revision;type:bigint;not null;default:0" json:"content_revision"`
+	ContentOffset     int64                             `gorm:"column:content_offset;type:bigint;not null;default:0" json:"content_offset"`
+	ContentLength     int64                             `gorm:"column:content_length;type:bigint;not null;default:0" json:"content_length"`
+	ContentSHA256     string                            `gorm:"column:content_sha256;type:char(64);not null;default:''" json:"content_sha256,omitempty"`
+	Content           string                            `gorm:"column:content;type:mediumtext;not null" json:"content"`
+	References        []ConversationCitationReferenceV2 `gorm:"column:references_json;type:longtext;serializer:json" json:"references,omitempty"`
+	ClaimEvidence     []citation.ClaimEvidenceItem      `gorm:"-" json:"claim_evidence,omitempty"`
+	ClaimEvidenceJSON string                            `gorm:"column:claim_evidence_json;type:longtext" json:"-"`
+	TargetJSON        string                            `gorm:"column:target_json;type:longtext" json:"-"`
+	Status            string                            `gorm:"column:status;type:varchar(32);not null" json:"status"`
+	OccurredAt        time.Time                         `gorm:"column:occurred_at;type:datetime;not null" json:"occurred_at"`
+	CreatedAt         time.Time                         `gorm:"column:created_at;type:datetime;not null" json:"created_at"`
+	UpdatedAt         time.Time                         `gorm:"column:updated_at;type:datetime;not null" json:"updated_at"`
+	DeleteAt          *time.Time                        `gorm:"column:delete_at;type:datetime;index:idx_conversation_message_retention" json:"-"`
 }
 
 // ConversationCitationReferenceV2 is the finite bibliography persisted with

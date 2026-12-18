@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"phytomni-server/common/citation"
 )
 
 func TestExecutionRuntimeV2TargetDeliveryUsesServiceScopedContent(t *testing.T) {
@@ -365,5 +367,103 @@ func TestExecutionRuntimeV2AcceptsBoundedReconstructibleMessageChunk(t *testing.
 	event.PublicPayload["total_length"] = float64(8193)
 	if err := validateExecutionEventV2(event, event.ExecutionID); err == nil {
 		t.Fatal("oversized message chunk accepted")
+	}
+}
+
+func TestExecutionRuntimeV2AcceptsAndValidatesClaimEvidence(t *testing.T) {
+	text := "Answer with claims"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	longClaim := strings.Repeat("a", 650)
+	baseEvent := func(claims any) ExecutionEventV2 {
+		return ExecutionEventV2{
+			SchemaVersion: 2,
+			EventID:       "event-claim-1",
+			ExecutionID:   "turn-1",
+			Seq:           2,
+			Type:          "message.completed",
+			Status:        "succeeded",
+			OccurredAt:    time.Now().UTC().Format(time.RFC3339Nano),
+			Source:        "message",
+			SpanID:        "root",
+			Attempt:       1,
+			Summary:       ExecutionSafeSummaryV2{Key: "message.completed", Text: "Answer completed"},
+			PublicPayload: map[string]any{
+				"output_revision": float64(1), "message_id": "msg-assistant-1", "source_message_id": "msg-assistant-1",
+				"base_offset": float64(0), "offset": float64(len([]rune(text))), "total_length": float64(len([]rune(text))),
+				"chunk_index": float64(0), "chunk_count": float64(1), "content_sha256": digest, "text": text,
+				"claim_evidence": claims,
+			},
+		}
+	}
+
+	valid := baseEvent([]any{
+		map[string]any{
+			"claim_id": "c1", "claim_text": longClaim, "doc_id": "doc-1", "version": "v1",
+			"locator": "sec. 1", "relation": "supports", "ref_index": 1,
+		},
+		map[string]any{
+			"claim_id": "c1", "text": longClaim, "doc_id": "doc-1", "version": "v1",
+			"locator": "sec. 2", "relation": "conflicts",
+		},
+	})
+	if err := validateExecutionEventV2(valid, valid.ExecutionID); err != nil {
+		t.Fatalf("valid >512-char claim_evidence rejected: %v", err)
+	}
+	items, ok := valid.PublicPayload["claim_evidence"].([]citation.ClaimEvidenceItem)
+	if !ok || len(items) != 2 || items[0].Text != longClaim || items[1].Locator != "sec. 2" {
+		t.Fatalf("normalized claim_evidence = %#v", valid.PublicPayload["claim_evidence"])
+	}
+
+	for _, bad := range []any{
+		"not-an-array",
+		[]any{map[string]any{"claim_id": "c1", "text": "t", "doc_id": "d1", "locator": "p1", "relation": "supports", "file_id": "secret"}},
+		[]any{map[string]any{"claim_id": "c1", "text": "t", "doc_id": "d1", "locator": "p1", "relation": "supports", "url": "https://evil.example"}},
+		[]any{map[string]any{"claim_id": "c1", "text": "See https://evil.example", "doc_id": "d1", "locator": "p1", "relation": "supports"}},
+		[]any{map[string]any{"claim_id": "c1", "text": "javascript:alert(1)", "doc_id": "d1", "locator": "p1", "relation": "supports"}},
+		[]any{map[string]any{"claim_id": "c1", "text": "t", "doc_id": "d1", "locator": "p1", "relation": "supports", "ref_index": 0}},
+		[]any{map[string]any{"claim_id": "c1", "text": strings.Repeat("x", DefaultExecutionEventLimits.MaxEventBytes+1), "doc_id": "d1", "locator": "p1", "relation": "supports"}},
+	} {
+		candidate := baseEvent(bad)
+		if err := validateExecutionEventV2(candidate, candidate.ExecutionID); err == nil {
+			t.Fatalf("unsafe/oversized claim_evidence accepted: %#v", bad)
+		}
+	}
+
+	// Combined text (~8KB) + claim_evidence (~10KB) exceeds 16KB MaxEventBytes even
+	// though each field individually fits within its own ceiling.
+	largeText := strings.Repeat("a", 8192)
+	largeDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(largeText)))
+	combinedClaims := make([]any, 0, 10)
+	for i := 0; i < 10; i++ {
+		combinedClaims = append(combinedClaims, map[string]any{
+			"claim_id": fmt.Sprintf("c-%d", i),
+			"text":     strings.Repeat("b", 1000),
+			"doc_id":   "doc-1",
+			"version":  "v1",
+			"locator":  fmt.Sprintf("sec. %d", i+1),
+			"relation": "supports",
+		})
+	}
+	oversizedCombined := ExecutionEventV2{
+		SchemaVersion: 2,
+		EventID:       "event-claim-combined",
+		ExecutionID:   "turn-1",
+		Seq:           3,
+		Type:          "message.completed",
+		Status:        "succeeded",
+		OccurredAt:    time.Now().UTC().Format(time.RFC3339Nano),
+		Source:        "message",
+		SpanID:        "root",
+		Attempt:       1,
+		Summary:       ExecutionSafeSummaryV2{Key: "message.completed", Text: "Answer completed"},
+		PublicPayload: map[string]any{
+			"output_revision": float64(1), "message_id": "msg-assistant-1", "source_message_id": "msg-assistant-1",
+			"base_offset": float64(0), "offset": float64(len([]rune(largeText))), "total_length": float64(len([]rune(largeText))),
+			"chunk_index": float64(0), "chunk_count": float64(1), "content_sha256": largeDigest, "text": largeText,
+			"claim_evidence": combinedClaims,
+		},
+	}
+	if err := validateExecutionEventV2(oversizedCombined, oversizedCombined.ExecutionID); err == nil {
+		t.Fatal("combined text + claim_evidence exceeding MaxEventBytes was accepted")
 	}
 }

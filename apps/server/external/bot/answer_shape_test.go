@@ -2,8 +2,11 @@ package bot
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"phytomni-server/common/citation"
 )
 
 func TestShapeAnswer_Cited(t *testing.T) {
@@ -335,5 +338,150 @@ func TestParseRunArtifacts_NoneOrMalformed(t *testing.T) {
 	}
 	if _, _, ok := ParseRunArtifacts(nil); ok {
 		t.Error("expected ok=false for nil")
+	}
+}
+
+func TestShapeAnswer_DataNormalizesRaggedDuplicateAndScalarRows(t *testing.T) {
+	t.Run("array rows ragged null and duplicate headers", func(t *testing.T) {
+		f := &Formatted{Tabular: json.RawMessage(`{
+			"headers": ["Gene ID", "Gene ID", "Score", "Confirmed"],
+			"rows": [
+				["Os01g0101000"],
+				["Os02g0202000", null, 12.5, false, "extra_ignored"],
+				null,
+				["", "LOC_Os03g03030", 0, true]
+			]
+		}`)}
+		got, err := ShapeAnswer("data", "4 rows", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			Headers []string        `json:"headers"`
+			Rows    [][]interface{} `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+			t.Fatalf("invalid JSON: %v (%s)", err, got)
+		}
+		if len(parsed.Headers) != 4 || parsed.Headers[0] != "Gene ID" || parsed.Headers[1] != "Gene ID" {
+			t.Fatalf("headers = %#v", parsed.Headers)
+		}
+		if len(parsed.Rows) != 4 {
+			t.Fatalf("rows len = %d, want 4 (%s)", len(parsed.Rows), got)
+		}
+		for i, row := range parsed.Rows {
+			if row == nil || len(row) != 4 {
+				t.Fatalf("row[%d] = %#v, want non-nil len 4", i, row)
+			}
+		}
+		if parsed.Rows[0][0] != "Os01g0101000" || parsed.Rows[0][1] != "" || parsed.Rows[0][2] != "" || parsed.Rows[0][3] != "" {
+			t.Errorf("short row not padded with empty string: %#v", parsed.Rows[0])
+		}
+		if parsed.Rows[1][0] != "Os02g0202000" || parsed.Rows[1][1] != nil || parsed.Rows[1][2] != 12.5 || parsed.Rows[1][3] != false {
+			t.Errorf("mixed scalar/nil row altered: %#v", parsed.Rows[1])
+		}
+		if parsed.Rows[2][0] != "" || parsed.Rows[2][1] != "" || parsed.Rows[2][2] != "" || parsed.Rows[2][3] != "" {
+			t.Errorf("null row not normalized to empty cells: %#v", parsed.Rows[2])
+		}
+		if parsed.Rows[3][0] != "" || parsed.Rows[3][1] != "LOC_Os03g03030" || parsed.Rows[3][2] != float64(0) || parsed.Rows[3][3] != true {
+			t.Errorf("empty/zero/bool cells altered: %#v", parsed.Rows[3])
+		}
+	})
+
+	t.Run("object rows missing keys and duplicate headers", func(t *testing.T) {
+		f := &Formatted{Tabular: json.RawMessage(`{
+			"headers": ["Gene ID", "Gene ID", "Confirmed", "Note"],
+			"rows": [
+				{"Gene ID": "Os01g0101000", "Confirmed": false},
+				{"Gene ID": "Os02g0202000", "Note": null}
+			]
+		}`)}
+		got, err := ShapeAnswer("data", "2 rows", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed struct {
+			Rows [][]interface{} `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+			t.Fatalf("invalid JSON: %v (%s)", err, got)
+		}
+		if len(parsed.Rows) != 2 || len(parsed.Rows[0]) != 4 || len(parsed.Rows[1]) != 4 {
+			t.Fatalf("unexpected rows: %#v", parsed.Rows)
+		}
+		if parsed.Rows[0][0] != "Os01g0101000" || parsed.Rows[0][1] != "Os01g0101000" || parsed.Rows[0][2] != false || parsed.Rows[0][3] != "" {
+			t.Errorf("object row[0] = %#v", parsed.Rows[0])
+		}
+		if parsed.Rows[1][0] != "Os02g0202000" || parsed.Rows[1][1] != "Os02g0202000" || parsed.Rows[1][2] != "" || parsed.Rows[1][3] != nil {
+			t.Errorf("object row[1] = %#v", parsed.Rows[1])
+		}
+	})
+
+	t.Run("null rows becomes empty array", func(t *testing.T) {
+		f := &Formatted{Tabular: json.RawMessage(`{"headers":["gene"],"rows":null}`)}
+		got, err := ShapeAnswer("data", "0 rows", f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got, `"rows":[]`) {
+			t.Errorf("expected rows:[], got %s", got)
+		}
+	})
+}
+
+func TestShapeAnswer_CitedWithClaimEvidence(t *testing.T) {
+	f := &Formatted{
+		References: json.RawMessage(`[{"title":"Study A","di":"10.1000/a"}]`),
+		ClaimEvidence: json.RawMessage(`[
+			{"claim_id":"c1","claim_text":"Assertion 1","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"supports","ref_index":1},
+			{"claim_id":"c1","text":"Assertion 1","doc_id":"doc-1","version":"v1","locator":"table 2","relation":"conflicts","ref_index":1},
+			{"claim_id":"c1","text":"Assertion 1","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"supports","ref_index":1},
+			{"claim_id":"c2","text":"Unmatched","doc_id":"","locator":"p. 4","relation":"related","ref_index":1},
+			{"claim_id":"c3","text":"No loc","doc_id":"doc-1","locator":"","relation":"supports"}
+		]`),
+	}
+	got, err := ShapeAnswer("knowledge", "Body [1].", f)
+	if err != nil {
+		t.Fatalf("ShapeAnswer failed: %v", err)
+	}
+	var parsed struct {
+		Content       string                       `json:"content"`
+		DocList       []map[string]any             `json:"doc_list"`
+		ClaimEvidence []citation.ClaimEvidenceItem `json:"claim_evidence"`
+	}
+	if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+		t.Fatalf("invalid JSON: %v (%s)", err, got)
+	}
+	if parsed.Content != "Body [1]." || len(parsed.DocList) != 1 {
+		t.Fatalf("unexpected content/doc_list: %#v", parsed)
+	}
+	if len(parsed.ClaimEvidence) != 4 {
+		t.Fatalf("claim_evidence len = %d, want 4: %#v", len(parsed.ClaimEvidence), parsed.ClaimEvidence)
+	}
+	if parsed.ClaimEvidence[0].Text != "Assertion 1" || parsed.ClaimEvidence[0].Locator != "sec. 1" || parsed.ClaimEvidence[0].Relation != citation.ClaimRelationSupports {
+		t.Fatalf("claim[0] = %#v", parsed.ClaimEvidence[0])
+	}
+	if parsed.ClaimEvidence[1].Locator != "table 2" || parsed.ClaimEvidence[1].Relation != citation.ClaimRelationConflicts {
+		t.Fatalf("claim[1] = %#v", parsed.ClaimEvidence[1])
+	}
+	if parsed.ClaimEvidence[2].RefIndex != nil {
+		t.Fatalf("unknown doc_id must not link first doc_list entry: %#v", parsed.ClaimEvidence[2])
+	}
+	if parsed.ClaimEvidence[3].Relation != citation.ClaimRelationUnlocated {
+		t.Fatalf("empty locator relation = %q, want unlocated", parsed.ClaimEvidence[3].Relation)
+	}
+
+	// Legacy doc_list-only remains free of claim_evidence key.
+	legacy, err := ShapeAnswer("knowledge", "Legacy [1].", &Formatted{References: f.References})
+	if err != nil {
+		t.Fatalf("legacy ShapeAnswer failed: %v", err)
+	}
+	if strings.Contains(legacy, "claim_evidence") {
+		t.Fatalf("legacy doc_list-only envelope unexpectedly emitted claim_evidence: %s", legacy)
+	}
+
+	// Malformed claim_evidence fails closed.
+	if _, err := ShapeAnswer("review", "Body", &Formatted{ClaimEvidence: json.RawMessage(`{"bad":true}`)}); !errors.Is(err, citation.ErrInvalidClaimEvidence) {
+		t.Fatalf("expected ErrInvalidClaimEvidence, got %v", err)
 	}
 }

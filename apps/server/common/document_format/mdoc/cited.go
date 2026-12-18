@@ -171,6 +171,10 @@ func decodedMarkdown(src string) string {
 }
 
 func BuildCited(src string, rows []citation.Row, opts Options) (Document, error) {
+	return BuildCitedWithClaims(src, rows, nil, opts)
+}
+
+func BuildCitedWithClaims(src string, rows []citation.Row, claims []citation.ClaimEvidenceItem, opts Options) (Document, error) {
 	body, _, err := SplitOwnedReferences(src, rows)
 	if err != nil {
 		return Document{}, err
@@ -188,8 +192,21 @@ func BuildCited(src string, rows []citation.Row, opts Options) (Document, error)
 	decodeCitedText(tree, raw)
 	blocks := collectBlocks(tree, raw, opts.FetchImage, &imageBudget{})
 	assignRoles(blocks, selectedTitle(tree, blocks) != nil)
+	normalizedClaims := normalizeExportClaims(claims)
+	if len(normalizedClaims) > 0 {
+		blocks = append(blocks, block{
+			kind:      blockHeading,
+			role:      roleSection,
+			level:     2,
+			synthetic: true,
+			inlines:   []inline{{kind: inlineText, text: "Claims & Evidence Verification"}},
+		})
+		for i, claim := range normalizedClaims {
+			blocks = append(blocks, buildClaimBlocks(i+1, claim, len(rows))...)
+		}
+	}
 	if len(rows) > 0 {
-		blocks = append(blocks, block{kind: blockHeading, role: roleSection, level: 2, inlines: []inline{{kind: inlineText, text: "References"}}})
+		blocks = append(blocks, block{kind: blockHeading, role: roleSection, level: 2, synthetic: true, inlines: []inline{{kind: inlineText, text: "References"}}})
 		for i, row := range rows {
 			entry := block{kind: blockParagraph, role: roleReference, referenceIndex: i + 1}
 			for _, run := range row.Citation.Runs {
@@ -213,6 +230,12 @@ func BuildCited(src string, rows []citation.Row, opts Options) (Document, error)
 
 // CitedMarkdown uses the same ownership/title decision as the semantic document.
 func CitedMarkdown(src string, rows []citation.Row) (string, error) {
+	return CitedMarkdownWithClaims(src, rows, nil)
+}
+
+// CitedMarkdownWithClaims renders the cited Markdown report with an optional
+// Claims & Evidence Verification section ahead of References.
+func CitedMarkdownWithClaims(src string, rows []citation.Row, claims []citation.ClaimEvidenceItem) (string, error) {
 	body, _, err := SplitOwnedReferences(src, rows)
 	if err != nil {
 		return "", err
@@ -233,29 +256,168 @@ func CitedMarkdown(src string, rows []citation.Row) (string, error) {
 			body = body[:segment.Start] + body[end:]
 		}
 	}
-	if len(rows) == 0 {
+	normalizedClaims := normalizeExportClaims(claims)
+	if len(rows) == 0 && len(normalizedClaims) == 0 {
 		return body, nil
 	}
 	var out strings.Builder
 	out.WriteString(body)
-	if !strings.HasSuffix(body, "\n\n") {
-		if !strings.HasSuffix(body, "\n") {
+	ensureParagraphGap(&out)
+	if len(normalizedClaims) > 0 {
+		out.WriteString("## Claims & Evidence Verification\n\n")
+		for i, claim := range normalizedClaims {
+			out.WriteString(fmt.Sprintf("%d. ", i+1))
+			if claim.ClaimID != "" {
+				out.WriteString(fmt.Sprintf("**[%s]** ", inlineMarkdownField(claim.ClaimID)))
+			}
+			out.WriteString(inlineMarkdownField(claim.Text))
+			if idx, ok := validClaimRefIndex(claim, len(rows)); ok {
+				out.WriteString(fmt.Sprintf(" [%d]", idx))
+			}
 			out.WriteByte('\n')
+			out.WriteString(fmt.Sprintf("   - Relation: %s | Source: %s | Locator: %s",
+				claim.Relation,
+				inlineMarkdownField(formatClaimSource(claim, len(rows))),
+				inlineMarkdownField(formatClaimLocator(claim)),
+			))
+			if excerpt := formatClaimExcerpt(claim); excerpt != "" {
+				out.WriteString(fmt.Sprintf(" | Excerpt: %s", inlineMarkdownField(excerpt)))
+			}
+			out.WriteString("\n\n")
 		}
-		out.WriteByte('\n')
 	}
-	out.WriteString("## References\n\n")
-	for i, row := range rows {
-		lines := strings.Split(citation.Markdown(row.Citation), "\n")
-		prefix := fmt.Sprintf("%d. ", i+1)
-		out.WriteString(prefix + lines[0] + "\n")
-		for _, line := range lines[1:] {
-			if line != "" {
-				out.WriteString(strings.Repeat(" ", len(prefix)) + line)
+	if len(rows) > 0 {
+		out.WriteString("## References\n\n")
+		for i, row := range rows {
+			lines := strings.Split(citation.Markdown(row.Citation), "\n")
+			prefix := fmt.Sprintf("%d. ", i+1)
+			out.WriteString(prefix + lines[0] + "\n")
+			for _, line := range lines[1:] {
+				if line != "" {
+					out.WriteString(strings.Repeat(" ", len(prefix)) + line)
+				}
+				out.WriteByte('\n')
 			}
 			out.WriteByte('\n')
 		}
-		out.WriteByte('\n')
 	}
 	return out.String(), nil
+}
+
+func ensureParagraphGap(out *strings.Builder) {
+	current := out.String()
+	if !strings.HasSuffix(current, "\n\n") {
+		if !strings.HasSuffix(current, "\n") {
+			out.WriteByte('\n')
+		}
+		out.WriteByte('\n')
+	}
+}
+
+func normalizeExportClaims(claims []citation.ClaimEvidenceItem) []citation.ClaimEvidenceItem {
+	if len(claims) == 0 {
+		return nil
+	}
+	deduped := citation.DeduplicateClaimEvidence(claims)
+	out := make([]citation.ClaimEvidenceItem, 0, len(deduped))
+	for _, item := range deduped {
+		if item.ClaimID == "" && item.Text == "" {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func isUnknownClaimDocID(docID string) bool {
+	trimmed := strings.TrimSpace(docID)
+	return trimmed == "" || strings.EqualFold(trimmed, "unknown")
+}
+
+func validClaimRefIndex(claim citation.ClaimEvidenceItem, refCount int) (int, bool) {
+	if isUnknownClaimDocID(claim.DocID) || claim.RefIndex == nil {
+		return 0, false
+	}
+	if *claim.RefIndex < 1 || *claim.RefIndex > refCount {
+		return 0, false
+	}
+	return *claim.RefIndex, true
+}
+
+func formatClaimSource(claim citation.ClaimEvidenceItem, refCount int) string {
+	if isUnknownClaimDocID(claim.DocID) {
+		return "unknown"
+	}
+	source := claim.DocID
+	if claim.Version != "" {
+		source += fmt.Sprintf(" (version %s)", claim.Version)
+	}
+	if idx, ok := validClaimRefIndex(claim, refCount); ok {
+		source += fmt.Sprintf(" (Ref [%d])", idx)
+	}
+	return source
+}
+
+func formatClaimLocator(claim citation.ClaimEvidenceItem) string {
+	if claim.Relation == citation.ClaimRelationUnlocated || claim.Locator == "" {
+		return "Unlocated (no verifiable source passage)"
+	}
+	return claim.Locator
+}
+
+func formatClaimExcerpt(claim citation.ClaimEvidenceItem) string {
+	if claim.ExcerptRedacted {
+		return "[Redacted — source excerpt access restricted]"
+	}
+	return claim.EvidenceExcerpt
+}
+
+func inlineMarkdownField(value string) string {
+	value = strings.ReplaceAll(value, "\r\n", " ")
+	value = strings.ReplaceAll(value, "\r", " ")
+	value = strings.ReplaceAll(value, "\n", " ")
+	return strings.TrimSpace(value)
+}
+
+func buildClaimBlocks(index int, claim citation.ClaimEvidenceItem, refCount int) []block {
+	headline := block{
+		kind: blockParagraph,
+		role: roleLead,
+		inlines: []inline{
+			{kind: inlineText, text: fmt.Sprintf("%d. ", index), style: style{bold: true}},
+		},
+	}
+	if claim.ClaimID != "" {
+		headline.inlines = append(headline.inlines, inline{
+			kind:  inlineText,
+			text:  fmt.Sprintf("[%s] ", claim.ClaimID),
+			style: style{bold: true},
+		})
+	}
+	headline.inlines = append(headline.inlines, inline{kind: inlineText, text: claim.Text})
+	if idx, ok := validClaimRefIndex(claim, refCount); ok {
+		headline.inlines = append(headline.inlines,
+			inline{kind: inlineText, text: " "},
+			inline{
+				kind:     inlineText,
+				text:     fmt.Sprintf("[%d]", idx),
+				citation: &citationMark{text: fmt.Sprintf("[%d]", idx), indices: []int{idx}, active: true},
+			},
+		)
+	}
+
+	detailsParts := []string{
+		fmt.Sprintf("Relation: %s", claim.Relation),
+		fmt.Sprintf("Source: %s", formatClaimSource(claim, refCount)),
+		fmt.Sprintf("Locator: %s", formatClaimLocator(claim)),
+	}
+	if excerpt := formatClaimExcerpt(claim); excerpt != "" {
+		detailsParts = append(detailsParts, fmt.Sprintf("Excerpt: %s", excerpt))
+	}
+	details := block{
+		kind:    blockParagraph,
+		role:    roleReferenceLinks,
+		inlines: []inline{{kind: inlineText, text: strings.Join(detailsParts, " | ")}},
+	}
+	return []block{headline, details}
 }

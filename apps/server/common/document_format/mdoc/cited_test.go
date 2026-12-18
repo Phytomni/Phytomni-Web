@@ -202,3 +202,148 @@ func TestCitedCanonicalRunsAndMarkdown(t *testing.T) {
 		t.Fatal("table alignments lost")
 	}
 }
+
+func TestBuildCitedWithClaimsWordPDFAndMarkdown(t *testing.T) {
+	rows := citedRows(t, `[{"title":"Rice drought study","di":"10.1000/rice.1"},{"title":"Secondary review"}]`)
+	refOne := 1
+	refTwo := 2
+	claims := []citation.ClaimEvidenceItem{
+		{
+			ClaimID:         "c1",
+			Text:            "OsDREB2A enhances drought tolerance.",
+			DocID:           "doc-rice-1",
+			Version:         "v2",
+			Locator:         "sec. 2",
+			Relation:        citation.ClaimRelationSupports,
+			EvidenceExcerpt: "Authorized snippet alpha",
+			ExcerptRedacted: false,
+			RefIndex:        &refOne,
+		},
+		{
+			ClaimID:         "c1",
+			Text:            "OsDREB2A enhances drought tolerance.",
+			DocID:           "doc-rice-1",
+			Version:         "v2",
+			Locator:         "table 1",
+			Relation:        citation.ClaimRelationConflicts,
+			EvidenceExcerpt: "SECRET_REDACTED_EXCERPT",
+			ExcerptRedacted: true,
+			RefIndex:        &refOne,
+		},
+		{
+			ClaimID:  "c2",
+			Text:     "Root biomass correlates with expression.",
+			DocID:    "doc-rice-2",
+			Locator:  "fig. 3",
+			Relation: citation.ClaimRelationRelated,
+			RefIndex: &refTwo,
+		},
+		{
+			ClaimID:  "c3",
+			Text:     "Unlocated background claim.",
+			DocID:    "unknown",
+			Locator:  "",
+			Relation: citation.ClaimRelationSupports,
+			RefIndex: &refOne,
+		},
+	}
+
+	src := "# Title: Drought Report\n\n### Abstract\n\nSummary [1].\n\n#### Subdetail\n\nMore.\n"
+	md, err := CitedMarkdownWithClaims(src, rows, claims)
+	if err != nil {
+		t.Fatalf("CitedMarkdownWithClaims: %v", err)
+	}
+	for _, want := range []string{
+		"## Claims & Evidence Verification",
+		"**[c1]** OsDREB2A enhances drought tolerance. [1]",
+		"Relation: supports | Source: doc-rice-1 (version v2) (Ref [1]) | Locator: sec. 2 | Excerpt: Authorized snippet alpha",
+		"Relation: conflicts | Source: doc-rice-1 (version v2) (Ref [1]) | Locator: table 1 | Excerpt: [Redacted",
+		"**[c2]** Root biomass correlates with expression. [2]",
+		"Relation: related | Source: doc-rice-2 (Ref [2]) | Locator: fig. 3",
+		"**[c3]** Unlocated background claim.\n",
+		"Relation: unlocated | Source: unknown | Locator: Unlocated",
+		"## References",
+	} {
+		if !strings.Contains(md, want) {
+			t.Fatalf("Markdown missing %q:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "SECRET_REDACTED_EXCERPT") {
+		t.Fatalf("Markdown leaked redacted excerpt:\n%s", md)
+	}
+	if strings.Contains(md, "Unlocated background claim. [1]") {
+		t.Fatalf("Markdown linked unknown doc_id to first reference:\n%s", md)
+	}
+
+	doc, err := BuildCitedWithClaims(src, rows, claims, Options{})
+	if err != nil {
+		t.Fatalf("BuildCitedWithClaims: %v", err)
+	}
+	for _, b := range doc.blocks {
+		if b.kind == blockHeading && strings.Contains(plainText(b.inlines), "Subdetail") {
+			if b.role != roleSubsection {
+				t.Fatalf("authored subsection role = %v, want roleSubsection", b.role)
+			}
+		}
+		if b.role == roleLead && strings.Contains(plainText(b.inlines), "Unlocated background claim.") {
+			for _, in := range b.inlines {
+				if in.citation != nil {
+					t.Fatal("unknown doc_id claim unexpectedly received a citation mark")
+				}
+			}
+		}
+	}
+
+	wordBytes, err := RenderCitedWord(doc)
+	if err != nil {
+		t.Fatalf("RenderCitedWord: %v", err)
+	}
+	wordXML := wordDocumentXML(t, wordBytes)
+	for _, want := range []string{
+		"Claims &amp; Evidence Verification",
+		"sec. 2",
+		"table 1",
+		"conflicts",
+		"related",
+		"unlocated",
+		"Authorized snippet alpha",
+		"Redacted",
+		"Unlocated (no verifiable source passage)",
+	} {
+		if !strings.Contains(wordXML, want) {
+			t.Fatalf("Word XML missing %q", want)
+		}
+	}
+	if strings.Contains(wordXML, "SECRET_REDACTED_EXCERPT") {
+		t.Fatal("Word XML leaked redacted excerpt")
+	}
+
+	pdfBytes, err := RenderCitedPDF(doc, requireAcademicFonts(t))
+	if err != nil {
+		t.Fatalf("RenderCitedPDF: %v", err)
+	}
+	pdfItems := academicPDFText(t, pdfBytes)
+	var pdfAll strings.Builder
+	for _, item := range pdfItems {
+		pdfAll.WriteString(item.text)
+	}
+	pdfText := pdfAll.String()
+	for _, want := range []string{
+		"Claims & Evidence Verification",
+		"sec. 2",
+		"table 1",
+		"conflicts",
+		"related",
+		"unlocated",
+		"Authorized snippet alpha",
+		"Redacted",
+		"Unlocated (no verifiable source passage)",
+	} {
+		if !strings.Contains(pdfText, want) {
+			t.Fatalf("PDF text missing %q; got:\n%s", want, pdfText)
+		}
+	}
+	if strings.Contains(pdfText, "SECRET_REDACTED_EXCERPT") {
+		t.Fatal("PDF text leaked redacted excerpt")
+	}
+}

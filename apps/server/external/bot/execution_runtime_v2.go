@@ -444,12 +444,17 @@ func validateExecutionEventV2(event ExecutionEventV2, executionID string) error 
 		// derived resolver links are deliberately outside the generic public
 		// payload rule that rejects every URL.
 		delete(publicPayload, "references")
+		delete(publicPayload, "claim_evidence")
 	}
 	if err := validatePublicEventValue(map[string]any{"key": event.Summary.Key, "text": event.Summary.Text, "payload": publicPayload}); err != nil {
 		return err
 	}
 	if event.Target != nil && !validExecutionV2Target(*event.Target) {
 		return errors.New("unknown execution target v2 kind")
+	}
+	encoded, err := json.Marshal(event)
+	if err != nil || len(encoded) > DefaultExecutionEventLimits.MaxEventBytes {
+		return errors.New("event_payload_too_large")
 	}
 	return nil
 }
@@ -482,7 +487,7 @@ func validateExecutionMessagePayloadV2(payload map[string]any) error {
 	})
 	allowed := stringSet([]string{
 		"output_revision", "message_id", "source_message_id", "base_offset", "offset",
-		"total_length", "chunk_index", "chunk_count", "content_sha256", "text", "references",
+		"total_length", "chunk_index", "chunk_count", "content_sha256", "text", "references", "claim_evidence",
 	})
 	if len(payload) < len(required) || len(payload) > len(allowed) {
 		return errors.New("invalid execution message payload fields")
@@ -525,6 +530,118 @@ func validateExecutionMessagePayloadV2(payload map[string]any) error {
 			return err
 		}
 		payload["references"] = normalized
+	}
+	if claimEvidence, ok := payload["claim_evidence"]; ok {
+		normalized, err := normalizeExecutionClaimEvidenceV2(claimEvidence, DefaultExecutionEventLimits.MaxEventBytes)
+		if err != nil {
+			return err
+		}
+		payload["claim_evidence"] = normalized
+	}
+	return nil
+}
+
+var executionClaimEvidenceShortFieldsV2 = stringSet([]string{
+	"claim_id", "doc_id", "version", "locator", "relation",
+})
+
+var executionClaimEvidenceLongFieldsV2 = stringSet([]string{
+	"text", "claim_text", "evidence_excerpt",
+})
+
+var forbiddenClaimEvidenceSchemePattern = regexp.MustCompile(`(?i)\b(?:javascript|vbscript|data|file):`)
+
+// NormalizeExecutionClaimEvidenceV2 is the single trust boundary for
+// claim_evidence rows carried by the execution journal. Unknown fields,
+// unsafe URLs/schemes, and malformed rows fail closed.
+func NormalizeExecutionClaimEvidenceV2(value any) ([]citation.ClaimEvidenceItem, error) {
+	return normalizeExecutionClaimEvidenceV2(value, maxExecutionCitationBytesV2)
+}
+
+func normalizeExecutionClaimEvidenceV2(value any, maxInputBytes int) ([]citation.ClaimEvidenceItem, error) {
+	encoded, err := json.Marshal(value)
+	trimmedRoot := bytes.TrimSpace(encoded)
+	if err != nil || len(encoded) > maxInputBytes || len(trimmedRoot) == 0 {
+		return nil, errors.New("invalid execution claim evidence")
+	}
+	if bytes.Equal(trimmedRoot, []byte("null")) {
+		return []citation.ClaimEvidenceItem{}, nil
+	}
+	if trimmedRoot[0] != '[' {
+		return nil, errors.New("invalid execution claim evidence")
+	}
+	var members []json.RawMessage
+	if err := json.Unmarshal(trimmedRoot, &members); err != nil || len(members) > 64 {
+		return nil, errors.New("invalid execution claim evidence")
+	}
+	for _, member := range members {
+		trimmed := bytes.TrimSpace(member)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
+			return nil, errors.New("invalid execution claim evidence item")
+		}
+		var item map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &item) != nil || item == nil {
+			return nil, errors.New("invalid execution claim evidence item")
+		}
+		for key, raw := range item {
+			trimmedField := bytes.TrimSpace(raw)
+			switch {
+			case hasStringKey(executionClaimEvidenceShortFieldsV2, key):
+				if bytes.Equal(trimmedField, []byte("null")) {
+					continue
+				}
+				var text string
+				if json.Unmarshal(trimmedField, &text) != nil || len([]rune(text)) > DefaultExecutionEventLimits.MaxSummaryChars || validateClaimEvidencePublicString(text) != nil {
+					return nil, errors.New("invalid execution claim evidence value")
+				}
+			case hasStringKey(executionClaimEvidenceLongFieldsV2, key):
+				if bytes.Equal(trimmedField, []byte("null")) {
+					continue
+				}
+				var text string
+				if json.Unmarshal(trimmedField, &text) != nil || len([]rune(text)) > 4096 || validateClaimEvidencePublicString(text) != nil {
+					return nil, errors.New("invalid execution claim evidence value")
+				}
+			case key == "excerpt_redacted":
+				if bytes.Equal(trimmedField, []byte("null")) {
+					continue
+				}
+				var flag bool
+				if json.Unmarshal(trimmedField, &flag) != nil {
+					return nil, errors.New("invalid execution claim evidence value")
+				}
+			case key == "ref_index":
+				if bytes.Equal(trimmedField, []byte("null")) {
+					continue
+				}
+				var idx int
+				if json.Unmarshal(trimmedField, &idx) != nil || idx < 1 {
+					return nil, errors.New("invalid execution claim evidence value")
+				}
+			default:
+				return nil, errors.New("invalid execution claim evidence field")
+			}
+		}
+	}
+	normalized, err := citation.NormalizeClaimEvidenceRows(trimmedRoot)
+	if err != nil || len(normalized) > 64 {
+		return nil, errors.New("invalid execution claim evidence")
+	}
+	reencoded, err := json.Marshal(normalized)
+	if err != nil || len(reencoded) > maxInputBytes {
+		return nil, errors.New("invalid execution claim evidence")
+	}
+	return normalized, nil
+}
+
+func validateClaimEvidencePublicString(value string) error {
+	for _, pattern := range forbiddenPublicEventValuePatterns {
+		if pattern.MatchString(value) {
+			return errors.New("forbidden_public_value")
+		}
+	}
+	if forbiddenClaimEvidenceSchemePattern.MatchString(value) {
+		return errors.New("forbidden_public_value")
 	}
 	return nil
 }

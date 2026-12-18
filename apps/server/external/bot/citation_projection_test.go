@@ -169,3 +169,29 @@ func TestShapeAnswer_CitedCanonicalAndMalformed(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeCitedAnswerNormalizesClaimEvidence(t *testing.T) {
+	raw := `{"content":"Claim [1].","doc_list":[{"title":"Study"}],"claim_evidence":[{"claim_id":"c1","claim_text":"Claim 1","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"supports"},{"claim_id":"c1","text":"Claim 1","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"supports"},{"claim_id":"c2","text":"Claim 2","doc_id":"doc-1","version":"v1","locator":"sec. 2","relation":"conflicts"}]}`
+	got, err := NormalizeCitedAnswer(raw)
+	if err != nil {
+		t.Fatalf("NormalizeCitedAnswer failed: %v", err)
+	}
+	var env struct {
+		Content       string                       `json:"content"`
+		DocList       json.RawMessage              `json:"doc_list"`
+		ClaimEvidence []citation.ClaimEvidenceItem `json:"claim_evidence"`
+	}
+	if err := json.Unmarshal([]byte(got), &env); err != nil {
+		t.Fatalf("unmarshal normalized answer: %v", err)
+	}
+	if len(env.ClaimEvidence) != 2 || env.ClaimEvidence[0].Text != "Claim 1" || env.ClaimEvidence[1].Locator != "sec. 2" {
+		t.Fatalf("claim_evidence = %#v", env.ClaimEvidence)
+	}
+	again, err := NormalizeCitedAnswer(got)
+	if err != nil || again != got {
+		t.Fatalf("not idempotent: %v %s", err, again)
+	}
+	if _, err := NormalizeCitedAnswer(`{"content":"x","claim_evidence":{"bad":true}}`); !errors.Is(err, citation.ErrInvalidClaimEvidence) {
+		t.Fatalf("expected ErrInvalidClaimEvidence, got %v", err)
+	}
+}

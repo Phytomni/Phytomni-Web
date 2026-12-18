@@ -173,3 +173,96 @@ func TestRowsInternalIdentity(t *testing.T) {
 		t.Fatal("identity exposed in public rows")
 	}
 }
+
+func TestClaimEvidenceDecodeNormalizeDeduplicateAndRedact(t *testing.T) {
+	for _, raw := range []string{"", "null", "[]"} {
+		items, err := NormalizeClaimEvidenceRows(json.RawMessage(raw))
+		if err != nil || len(items) != 0 || items == nil {
+			t.Fatalf("empty %q: items=%#v err=%v", raw, items, err)
+		}
+	}
+
+	for _, bad := range []string{`{"bad":"object"}`, `"str"`, `[null]`, `[42]`, `[{"claim_id":"","text":"t"}]`, `[{"claim_id":"c1"}]`, `[{"claim_id":"c1","text":"t","ref_index":0}]`, `[{"claim_id":"c1","text":"t","ref_index":-1}]`, `[{"claim_id":"c1","text":"t","ref_index":"1"}]`, `[{"claim_id":"c1","text":123}]`} {
+		if _, err := NormalizeClaimEvidenceRows(json.RawMessage(bad)); !errors.Is(err, ErrInvalidClaimEvidence) {
+			t.Fatalf("expected ErrInvalidClaimEvidence for %s, got %v", bad, err)
+		}
+	}
+
+	raw := json.RawMessage(`[
+		{"claim_id":"c1","claim_text":"Claim 1 via alias","doc_id":"doc-1","version":"v1","locator":"sec. 2","relation":"supports","evidence_excerpt":"Raw excerpt A","ref_index":2},
+		{"claim_id":"c1","text":"Claim 1 duplicate","doc_id":"doc-1","version":"v1","locator":"sec. 2","relation":"supports","excerpt_redacted":true},
+		{"claim_id":"c1","text":"Claim 1 second locator","doc_id":"doc-1","version":"v1","locator":"table 1","relation":"conflicts","evidence_excerpt":"Raw excerpt B"},
+		{"claim_id":"c2","text":"Claim 2 same doc same locator","doc_id":"doc-1","version":"v1","locator":"sec. 2","relation":"related","evidence_excerpt":"Raw excerpt C"},
+		{"claim_id":"c3","text":"Unknown doc must not link first ref","doc_id":"","locator":"p. 3","relation":"supports","ref_index":1},
+		{"claim_id":"c4","text":"Empty locator becomes unlocated","doc_id":"doc-2","version":null,"locator":"","relation":"supports","evidence_excerpt":null,"ref_index":null},
+		{"claim_id":"c5","text":"Unrecognized relation becomes unlocated","doc_id":"doc-2","locator":"p. 5","relation":"bogus"}
+	]`)
+
+	decoded, err := DecodeClaimEvidenceRows(raw)
+	if err != nil {
+		t.Fatalf("DecodeClaimEvidenceRows failed: %v", err)
+	}
+	if len(decoded) != 7 {
+		t.Fatalf("decoded len = %d, want 7", len(decoded))
+	}
+	if decoded[0].Text != "Claim 1 via alias" || decoded[0].RefIndex == nil || *decoded[0].RefIndex != 2 {
+		t.Fatalf("decoded[0] = %#v", decoded[0])
+	}
+	if decoded[4].RefIndex != nil {
+		t.Fatalf("absent doc_id fabricated/retained ref_index: %#v", decoded[4])
+	}
+	if decoded[5].Relation != ClaimRelationUnlocated || decoded[6].Relation != ClaimRelationUnlocated {
+		t.Fatalf("relation normalization failed: %#v %#v", decoded[5], decoded[6])
+	}
+
+	normalized, err := NormalizeClaimEvidenceRows(raw)
+	if err != nil {
+		t.Fatalf("NormalizeClaimEvidenceRows failed: %v", err)
+	}
+	if len(normalized) != 6 {
+		t.Fatalf("normalized len = %d, want 6 (only exact composite key collapsed)", len(normalized))
+	}
+	// Duplicate merged fail-closed because second duplicate had excerpt_redacted=true.
+	if !normalized[0].ExcerptRedacted || normalized[0].EvidenceExcerpt != "" {
+		t.Fatalf("duplicate did not preserve fail-closed redaction: %#v", normalized[0])
+	}
+	// Two distinct locators on same doc_id & same claim_id stay separate.
+	if normalized[1].ClaimID != "c1" || normalized[1].Locator != "table 1" || normalized[1].Relation != ClaimRelationConflicts {
+		t.Fatalf("second locator collapsed: %#v", normalized[1])
+	}
+	// Distinct claim on same doc_id & same locator stays separate.
+	if normalized[2].ClaimID != "c2" || normalized[2].DocID != "doc-1" || normalized[2].Locator != "sec. 2" {
+		t.Fatalf("distinct claim collapsed: %#v", normalized[2])
+	}
+
+	// Fail-closed redaction with nil policy.
+	redacted := RedactClaimEvidence(normalized, nil)
+	if len(redacted) != 6 {
+		t.Fatalf("redacted len = %d", len(redacted))
+	}
+	if redacted[1].EvidenceExcerpt != "" || !redacted[1].ExcerptRedacted || redacted[1].ClaimID != "c1" || redacted[1].Locator != "table 1" {
+		t.Fatalf("fail-closed nil policy failed: %#v", redacted[1])
+	}
+	if redacted[2].EvidenceExcerpt != "" || !redacted[2].ExcerptRedacted {
+		t.Fatalf("fail-closed nil policy leaked excerpt: %#v", redacted[2])
+	}
+	// Metadata-only item without excerpt stays unredacted-flagged when there was no excerpt.
+	if redacted[5].ExcerptRedacted || redacted[5].EvidenceExcerpt != "" {
+		t.Fatalf("metadata-only item unexpectedly flagged redacted: %#v", redacted[5])
+	}
+	// Original slice not mutated.
+	if normalized[1].EvidenceExcerpt != "Raw excerpt B" {
+		t.Fatalf("RedactClaimEvidence mutated input slice: %#v", normalized[1])
+	}
+
+	// Selective authorization preserves authorized excerpt while redacting unauthorized and already-redacted items.
+	selective := RedactClaimEvidence(normalized, func(docID string) bool {
+		return docID == "doc-1"
+	})
+	if selective[0].EvidenceExcerpt != "" || !selective[0].ExcerptRedacted {
+		t.Fatalf("already-redacted item unredacted: %#v", selective[0])
+	}
+	if selective[1].EvidenceExcerpt != "Raw excerpt B" || selective[1].ExcerptRedacted {
+		t.Fatalf("authorized item wrongly redacted: %#v", selective[1])
+	}
+}

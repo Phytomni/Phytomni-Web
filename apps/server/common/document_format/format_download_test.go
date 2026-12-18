@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xuri/excelize/v2"
 	"phytomni-server/common/citation"
 )
 
@@ -312,6 +313,86 @@ func TestCitedPlainMarkdownDoesNotRewriteLiteralEscapes(t *testing.T) {
 	}
 }
 
+func TestDataAgentDownloadsMixedScalarsNullsPipesMultilineAndDuplicateHeaders(t *testing.T) {
+	agent, err := NewAgent("DataAgent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := `{"title":"水稻双编号表","headers":["Gene ID","Gene ID","Score","Verified"],"rows":[["Os01g0101000","LOC_Os01g01010",12.4,true],["Os02g0202000",null,0,false],["Os03g0303000","line1\nline2 | pipe"]]}`
+
+	md, mdName, err := agent.Download("Markdown", answer)
+	if err != nil {
+		t.Fatalf("DataAgent Markdown failed: %v", err)
+	}
+	assertDownloadFilename(t, mdName, "data_", ".md")
+	mdText := string(md)
+	if !strings.Contains(mdText, "| Gene ID | Gene ID | Score | Verified |") {
+		t.Errorf("Markdown lost duplicate header order: %s", mdText)
+	}
+	if !strings.Contains(mdText, `| Os03g0303000 | line1<br>line2 \| pipe |  |  |`) {
+		t.Errorf("Markdown did not escape/pad multiline+pipe row: %s", mdText)
+	}
+
+	pdf, pdfName, err := agent.Download("PDF", answer)
+	if err != nil {
+		t.Fatalf("DataAgent PDF failed: %v", err)
+	}
+	assertDownloadFilename(t, pdfName, "data_", ".pdf")
+	if !bytes.HasPrefix(pdf, []byte("%PDF")) {
+		t.Fatalf("DataAgent PDF invalid header")
+	}
+
+	xlsxBytes, xlsxName, err := agent.Download("Xlsx", answer)
+	if err != nil {
+		t.Fatalf("DataAgent Xlsx failed: %v", err)
+	}
+	assertDownloadFilename(t, xlsxName, "data_", ".xlsx")
+	if !bytes.HasPrefix(xlsxBytes, []byte("PK")) {
+		t.Fatalf("DataAgent Xlsx invalid zip header")
+	}
+	xf, err := excelize.OpenReader(bytes.NewReader(xlsxBytes))
+	if err != nil {
+		t.Fatalf("excelize.OpenReader failed: %v", err)
+	}
+	defer xf.Close()
+	xRows, err := xf.GetRows("Sheet1")
+	if err != nil {
+		t.Fatalf("GetRows failed: %v", err)
+	}
+	if len(xRows) != 4 {
+		t.Fatalf("xlsx rows = %d, want 4 (%#v)", len(xRows), xRows)
+	}
+	if got := xRows[0]; len(got) != 4 || got[0] != "Gene ID" || got[1] != "Gene ID" || got[2] != "Score" || got[3] != "Verified" {
+		t.Errorf("xlsx headers = %#v", got)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "C2"); v != "12.4" {
+		t.Errorf("C2 = %q, want 12.4", v)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "D2"); v != "true" {
+		t.Errorf("D2 = %q, want true", v)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "B3"); v != "" {
+		t.Errorf("B3 = %q, want empty for null", v)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "C3"); v != "0" {
+		t.Errorf("C3 = %q, want 0", v)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "D3"); v != "false" {
+		t.Errorf("D3 = %q, want false", v)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "B4"); v != "line1\nline2 | pipe" {
+		t.Errorf("B4 = %q, want multiline+pipe preserved", v)
+	}
+	if v, _ := xf.GetCellValue("Sheet1", "C4"); v != "" {
+		t.Errorf("C4 = %q, want padded empty cell", v)
+	}
+
+	emptyPDF, _, err := agent.Download("PDF", `{"headers":[],"rows":[]}`)
+	if err != nil || !bytes.HasPrefix(emptyPDF, []byte("%PDF")) {
+		t.Fatalf("DataAgent empty headers PDF failed: err=%v len=%d", err, len(emptyPDF))
+	}
+}
+
 func requiredAcademicFontDir(t *testing.T) string {
 	t.Helper()
 	dir := os.Getenv("PHYTOMNI_REPORT_FONT_DIR")
@@ -464,5 +545,124 @@ func assertWordHeadingStyle(t *testing.T, body []byte, expected string) {
 	}
 	if !found {
 		t.Fatalf("missing %s styleId in Word download, xml=%s", expected, xml)
+	}
+}
+
+func TestCitedDownloadsIncludeClaimEvidenceAndFailClosedRedaction(t *testing.T) {
+	const claimAnswer = `{
+		"content":"# Drought response\n\nOsDREB2A improves survival [1].",
+		"doc_list":[{"title":"Rice drought study","di":"10.1000/rice.1"},{"title":"Review article"}],
+		"claim_evidence":[
+			{"claim_id":"c1","claim_text":"OsDREB2A enhances drought tolerance.","doc_id":"doc-rice-1","version":"v2","locator":"sec. 2","relation":"supports","evidence_excerpt":"Secret authorized excerpt alpha","ref_index":1},
+			{"claim_id":"c1","text":"OsDREB2A enhances drought tolerance.","doc_id":"doc-rice-1","version":"v2","locator":"table 1","relation":"conflicts","evidence_excerpt":"Secret authorized excerpt beta","ref_index":1},
+			{"claim_id":"c2","text":"Root growth correlates with expression.","doc_id":"doc-rice-2","locator":"fig. 3","relation":"related","evidence_excerpt":"Secret unauthorized excerpt gamma","ref_index":2},
+			{"claim_id":"c3","text":"Unlocated background claim.","doc_id":"unknown","locator":"","relation":"supports","evidence_excerpt":"Secret unknown excerpt delta","ref_index":1}
+		]
+	}`
+
+	fontDir := requiredAcademicFontDir(t)
+	failClosedAgent, err := NewAgentWithOptions("KnowledgeAgent", AgentOptions{FontDir: fontDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"Markdown", "Word", "PDF"} {
+		data, filename, err := failClosedAgent.Download(format, claimAnswer)
+		if err != nil || len(data) == 0 || filename == "" {
+			t.Fatalf("fail-closed %s: len=%d err=%v", format, len(data), err)
+		}
+		var extracted string
+		switch format {
+		case "Markdown":
+			extracted = string(data)
+		case "Word":
+			extracted = wordText(t, wordDocumentXML(t, data))
+		case "PDF":
+			var buf strings.Builder
+			for _, item := range contractPDFPaint(t, data) {
+				buf.WriteString(item.text)
+			}
+			extracted = buf.String()
+		}
+		for _, want := range []string{
+			"Claims & Evidence Verification",
+			"OsDREB2A enhances drought tolerance.",
+			"sec. 2",
+			"table 1",
+			"conflicts",
+			"related",
+			"unlocated",
+			"Unlocated (no verifiable source passage)",
+			"Redacted",
+		} {
+			if !strings.Contains(extracted, want) {
+				t.Fatalf("fail-closed %s missing %q in:\n%s", format, want, extracted)
+			}
+		}
+		for _, secret := range []string{
+			"Secret authorized excerpt alpha",
+			"Secret authorized excerpt beta",
+			"Secret unauthorized excerpt gamma",
+			"Secret unknown excerpt delta",
+		} {
+			if strings.Contains(extracted, secret) || bytes.Contains(data, []byte(secret)) {
+				t.Fatalf("fail-closed %s leaked secret excerpt %q", format, secret)
+			}
+		}
+		if strings.Contains(extracted, "Unlocated background claim. [1]") {
+			t.Fatalf("fail-closed %s linked unknown doc_id to first reference", format)
+		}
+	}
+
+	// Authorized policy for doc-rice-1 only: doc-rice-1 excerpts appear, doc-rice-2 & unknown stay redacted.
+	scopedAgent, err := NewAgentWithOptions("ReviewAgent", AgentOptions{
+		FontDir: fontDir,
+		CanViewSourceExcerpt: func(docID string) bool {
+			return docID == "doc-rice-1"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"Markdown", "Word", "PDF"} {
+		data, _, err := scopedAgent.Download(format, claimAnswer)
+		if err != nil {
+			t.Fatalf("scoped %s: %v", format, err)
+		}
+		var extracted string
+		switch format {
+		case "Markdown":
+			extracted = string(data)
+		case "Word":
+			extracted = wordText(t, wordDocumentXML(t, data))
+		case "PDF":
+			var buf strings.Builder
+			for _, item := range contractPDFPaint(t, data) {
+				buf.WriteString(item.text)
+			}
+			extracted = buf.String()
+		}
+		if !strings.Contains(extracted, "Secret authorized excerpt alpha") || !strings.Contains(extracted, "Secret authorized excerpt beta") {
+			t.Fatalf("scoped %s omitted authorized doc-rice-1 excerpts:\n%s", format, extracted)
+		}
+		for _, secret := range []string{"Secret unauthorized excerpt gamma", "Secret unknown excerpt delta"} {
+			if strings.Contains(extracted, secret) || bytes.Contains(data, []byte(secret)) {
+				t.Fatalf("scoped %s leaked unauthorized excerpt %q", format, secret)
+			}
+		}
+	}
+
+	// Malformed claim_evidence returns ErrInvalidClaimEvidence.
+	_, _, err = failClosedAgent.Download("Markdown", `{"content":"x","claim_evidence":{}}`)
+	if !errors.Is(err, citation.ErrInvalidClaimEvidence) {
+		t.Fatalf("malformed claim_evidence error = %v, want ErrInvalidClaimEvidence", err)
+	}
+
+	// Legacy doc_list-only export remains unchanged when claim_evidence is omitted.
+	legacyMD, _, err := failClosedAgent.Download("Markdown", citedDownloadAnswer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(legacyMD, []byte("Claims & Evidence Verification")) {
+		t.Fatalf("legacy doc_list-only export unexpectedly rendered Claims section: %s", legacyMD)
 	}
 }

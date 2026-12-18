@@ -144,7 +144,7 @@ func (w *academicWordWriter) recordParagraph(p *docx.Paragraph, role reportRole)
 func (w *academicWordWriter) writeBlocks(blocks []block, depth int) {
 	sectionLevel := 7
 	for i, b := range blocks {
-		canonical := i+1 < len(blocks) && blocks[i+1].role == roleReference
+		canonical := b.synthetic || (i+1 < len(blocks) && blocks[i+1].role == roleReference)
 		if b.kind == blockHeading && b.role == roleSection && b.level > 0 && b.level < sectionLevel && !canonical {
 			sectionLevel = b.level
 		}

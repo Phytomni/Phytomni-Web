@@ -130,3 +130,24 @@ func TestStructuredCitationEmptyLinksAreInitialized(t *testing.T) {
 		t.Fatalf("links = %#v, want an initialized empty slice", p.Links)
 	}
 }
+
+func TestNormalizeClaimRelation(t *testing.T) {
+	tests := []struct {
+		relation string
+		locator  string
+		want     string
+	}{
+		{"supports", "sec 2", ClaimRelationSupports},
+		{" CONFLICTS ", "table 1", ClaimRelationConflicts},
+		{"Related", "p. 4", ClaimRelationRelated},
+		{"unlocated", "p. 4", ClaimRelationUnlocated},
+		{"supports", "   ", ClaimRelationUnlocated},
+		{"contradicts", "sec 2", ClaimRelationUnlocated},
+		{"", "sec 2", ClaimRelationUnlocated},
+	}
+	for _, tc := range tests {
+		if got := NormalizeClaimRelation(tc.relation, tc.locator); got != tc.want {
+			t.Fatalf("NormalizeClaimRelation(%q, %q) = %q, want %q", tc.relation, tc.locator, got, tc.want)
+		}
+	}
+}

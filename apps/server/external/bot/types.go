@@ -71,6 +71,7 @@ type Formatted struct {
 	FollowUpQuestions json.RawMessage `json:"follow_up_questions"`
 	Metadata          json.RawMessage `json:"metadata"`
 	References        json.RawMessage `json:"references"`
+	ClaimEvidence     json.RawMessage `json:"claim_evidence,omitempty"`
 	Tabular           json.RawMessage `json:"tabular"`
 	OutputDirs        json.RawMessage `json:"output_dirs"`
 }

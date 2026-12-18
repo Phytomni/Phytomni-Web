@@ -723,7 +723,7 @@ func (w *academicPDFWriter) writeBlocks(blocks []block, depth int) error {
 	for i, b := range blocks {
 		// The assembler's appended reference heading is not an authored depth
 		// baseline. Its next block owns the canonical reference index.
-		canonical := i+1 < len(blocks) && blocks[i+1].role == roleReference
+		canonical := b.synthetic || (i+1 < len(blocks) && blocks[i+1].role == roleReference)
 		if b.role == roleSection && b.level > 0 && !canonical {
 			sectionLevel = min(sectionLevel, b.level)
 		}

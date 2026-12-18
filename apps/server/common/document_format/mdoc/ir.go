@@ -63,6 +63,7 @@ type block struct {
 	kind           blockKind
 	level          int
 	ordered        bool
+	synthetic      bool
 	inlines        []inline
 	items          [][]block
 	children       []block

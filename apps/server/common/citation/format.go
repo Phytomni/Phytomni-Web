@@ -250,3 +250,23 @@ func endsWithSentencePunctuation(text string) bool {
 	}
 	return false
 }
+
+// NormalizeClaimRelation validates and normalizes a claim-evidence relation.
+// Any missing locator or unrecognized relation falls back safely to "unlocated".
+func NormalizeClaimRelation(relation, locator string) string {
+	if strings.TrimSpace(locator) == "" {
+		return ClaimRelationUnlocated
+	}
+	switch strings.ToLower(strings.TrimSpace(relation)) {
+	case ClaimRelationSupports:
+		return ClaimRelationSupports
+	case ClaimRelationConflicts:
+		return ClaimRelationConflicts
+	case ClaimRelationRelated:
+		return ClaimRelationRelated
+	case ClaimRelationUnlocated:
+		return ClaimRelationUnlocated
+	default:
+		return ClaimRelationUnlocated
+	}
+}

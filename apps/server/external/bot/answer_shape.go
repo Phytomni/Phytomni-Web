@@ -44,14 +44,26 @@ func ChatAnswerText(resp *ChatCompletionResponse) string {
 // citedAnswer preserves source positions and regenerates canonical presentation.
 func citedAnswer(answerText string, f *Formatted) (string, error) {
 	var raw json.RawMessage
+	var rawClaims json.RawMessage
 	if f != nil {
 		raw = f.References
+		rawClaims = f.ClaimEvidence
 	}
 	references, err := citation.NormalizeRows(raw)
 	if err != nil {
 		return "", err
 	}
-	out, err := json.Marshal(map[string]any{"content": answerText, "doc_list": references})
+	envelope := map[string]any{"content": answerText, "doc_list": references}
+	if trimmed := bytes.TrimSpace(rawClaims); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		claims, err := citation.NormalizeClaimEvidenceRows(trimmed)
+		if err != nil {
+			return "", err
+		}
+		if len(claims) > 0 {
+			envelope["claim_evidence"] = claims
+		}
+	}
+	out, err := json.Marshal(envelope)
 	if err != nil {
 		return "", citation.ErrInvalidReferences
 	}
@@ -94,10 +106,10 @@ func tableAnswer(f *Formatted) string {
 	return string(out)
 }
 
-// normalizeRows coerces Bot's tabular rows into positional arrays. Rows that
-// are already arrays pass through; object rows are projected by header order
-// (best-effort; the live Bot row shape is confirmed at activation). Anything
-// undecodable yields an empty slice.
+// normalizeRows coerces Bot's tabular rows into positional arrays aligned to
+// len(headers), padding short or missing cells with "" while preserving
+// explicit nil/empty/boolean/number cells and duplicate header positions.
+// Anything undecodable yields an empty slice.
 func normalizeRows(raw json.RawMessage, headers []string) [][]interface{} {
 	rows := [][]interface{}{}
 	if len(raw) == 0 {
@@ -105,14 +117,33 @@ func normalizeRows(raw json.RawMessage, headers []string) [][]interface{} {
 	}
 	var asArrays [][]interface{}
 	if err := json.Unmarshal(raw, &asArrays); err == nil {
-		return asArrays
+		rows = make([][]interface{}, 0, len(asArrays))
+		for _, rawRow := range asArrays {
+			row := make([]interface{}, len(headers))
+			for i := range headers {
+				if i < len(rawRow) {
+					row[i] = rawRow[i]
+				} else {
+					row[i] = ""
+				}
+			}
+			rows = append(rows, row)
+		}
+		return rows
 	}
 	var asObjects []map[string]interface{}
 	if err := json.Unmarshal(raw, &asObjects); err == nil {
+		rows = make([][]interface{}, 0, len(asObjects))
 		for _, obj := range asObjects {
 			row := make([]interface{}, len(headers))
 			for i, h := range headers {
-				row[i] = obj[h]
+				if obj != nil {
+					if val, ok := obj[h]; ok {
+						row[i] = val
+						continue
+					}
+				}
+				row[i] = ""
 			}
 			rows = append(rows, row)
 		}

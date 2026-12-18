@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"phytomni-server/common/citation"
 )
 
 // AGUIEvent is one decoded AG-UI SSE frame: its event type plus the parsed
@@ -77,6 +79,7 @@ type AGUIAccumulator struct {
 	runID          string
 	followUp       string
 	references     json.RawMessage
+	claimEvidence  []citation.ClaimEvidenceItem
 	expectedTurnID string
 	contextStage   *ContextStageMetadata
 	protocolErr    error
@@ -119,6 +122,8 @@ func (a *AGUIAccumulator) Observe(ev AGUIEvent) {
 			}
 		case "phyto.references":
 			a.observeReferences(ev.Data["value"])
+		case "phyto.claim_evidence":
+			a.observeClaimEvidence(ev.Data["value"])
 		case "phyto.context_staged":
 			a.observeContextStage(ev.Data["value"])
 		}
@@ -143,6 +148,26 @@ func (a *AGUIAccumulator) observeReferences(raw json.RawMessage) {
 		return
 	}
 	a.references = encoded
+}
+
+func (a *AGUIAccumulator) observeClaimEvidence(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var envelope struct {
+		ClaimEvidence json.RawMessage `json:"claim_evidence"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil {
+		return
+	}
+	items, err := citation.NormalizeClaimEvidenceRows(envelope.ClaimEvidence)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	combined := make([]citation.ClaimEvidenceItem, 0, len(a.claimEvidence)+len(items))
+	combined = append(combined, a.claimEvidence...)
+	combined = append(combined, items...)
+	a.claimEvidence = citation.DeduplicateClaimEvidence(combined)
 }
 
 func (a *AGUIAccumulator) observeContextStage(raw json.RawMessage) {
@@ -175,13 +200,35 @@ func (a *AGUIAccumulator) AnswerText() string   { return a.answer.String() }
 func (a *AGUIAccumulator) RunID() string        { return a.runID }
 func (a *AGUIAccumulator) FollowUpJSON() string { return a.followUp }
 
-// CitedFormatted is the bibliographic envelope ShapeAnswer needs for cited
-// stream agents. Nil means the stream never yielded usable phyto.references.
-func (a *AGUIAccumulator) CitedFormatted() *Formatted {
-	if len(a.references) == 0 {
+// ClaimEvidenceJSON returns the accumulated, deduplicated claim_evidence array
+// as JSON, or nil if no usable phyto.claim_evidence frames were observed.
+func (a *AGUIAccumulator) ClaimEvidenceJSON() json.RawMessage {
+	if len(a.claimEvidence) == 0 {
 		return nil
 	}
-	return &Formatted{References: append(json.RawMessage(nil), a.references...)}
+	encoded, err := json.Marshal(a.claimEvidence)
+	if err != nil {
+		return nil
+	}
+	return encoded
+}
+
+// CitedFormatted is the bibliographic envelope ShapeAnswer needs for cited
+// stream agents. Nil means the stream never yielded usable phyto.references
+// or phyto.claim_evidence.
+func (a *AGUIAccumulator) CitedFormatted() *Formatted {
+	claimEvidence := a.ClaimEvidenceJSON()
+	if len(a.references) == 0 && len(claimEvidence) == 0 {
+		return nil
+	}
+	formatted := &Formatted{}
+	if len(a.references) > 0 {
+		formatted.References = append(json.RawMessage(nil), a.references...)
+	}
+	if len(claimEvidence) > 0 {
+		formatted.ClaimEvidence = claimEvidence
+	}
+	return formatted
 }
 func (a *AGUIAccumulator) ContextStage() *ContextStageMetadata {
 	if a.contextStage == nil {

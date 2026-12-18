@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"phytomni-server/common/citation"
 )
 
 func TestParseAGUIFrame_TextContent(t *testing.T) {
@@ -407,5 +409,64 @@ func TestAGUICompatibilityFixture_BoundedMixedTerminal(t *testing.T) {
 	}
 	if acc.Err() == nil || acc.Err().Code != "fixture_failure" {
 		t.Fatalf("terminal error = %+v, want fixture_failure", acc.Err())
+	}
+}
+
+func TestAccumulator_PhytoClaimEvidenceMergeAndDeduplicate(t *testing.T) {
+	a := NewAGUIAccumulator("")
+	feed := []string{
+		`event: RunStarted` + "\n" + `data: {"type":"RunStarted","run_id":"run_claims"}`,
+		`event: Custom` + "\n" + `data: {"type":"Custom","name":"phyto.references","value":{"doc_list":[{"title":"Rice study"}]}}`,
+		`event: Custom` + "\n" + `data: {"type":"Custom","name":"phyto.claim_evidence","value":{"claim_evidence":[{"claim_id":"c1","claim_text":"Claim 1","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"supports","ref_index":1},{"claim_id":"c1","text":"Claim 1","doc_id":"doc-1","version":"v1","locator":"sec. 2","relation":"conflicts"}]}}`,
+		// Duplicate of first item + blank/malformed events must merge cleanly without clobbering.
+		`event: Custom` + "\n" + `data: {"type":"Custom","name":"phyto.claim_evidence","value":{"claim_evidence":[{"claim_id":"c1","text":"Claim 1","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"supports","excerpt_redacted":true},{"claim_id":"c2","text":"Claim 2","doc_id":"doc-1","version":"v1","locator":"sec. 1","relation":"related"}]}}`,
+		`event: Custom` + "\n" + `data: {"type":"Custom","name":"phyto.claim_evidence","value":{"claim_evidence":[]}}`,
+		`event: Custom` + "\n" + `data: {"type":"Custom","name":"phyto.claim_evidence","value":"malformed"}`,
+		`event: RunFinished` + "\n" + `data: {"type":"RunFinished","run_id":"run_claims"}`,
+	}
+	for _, f := range feed {
+		if ev, ok := ParseAGUIFrame([]byte(f)); ok {
+			a.Observe(ev)
+		}
+	}
+	if a.Err() != nil {
+		t.Fatalf("unexpected error: %v", a.Err())
+	}
+	raw := a.ClaimEvidenceJSON()
+	if len(raw) == 0 {
+		t.Fatal("ClaimEvidenceJSON is empty")
+	}
+	var items []citation.ClaimEvidenceItem
+	if err := json.Unmarshal(raw, &items); err != nil {
+		t.Fatalf("unmarshal ClaimEvidenceJSON: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("items len = %d, want 3 (c1@sec.1, c1@sec.2, c2@sec.1): %#v", len(items), items)
+	}
+	if !items[0].ExcerptRedacted || items[0].Text != "Claim 1" || items[0].RefIndex == nil || *items[0].RefIndex != 1 {
+		t.Fatalf("items[0] = %#v", items[0])
+	}
+	if items[1].Locator != "sec. 2" || items[1].Relation != citation.ClaimRelationConflicts {
+		t.Fatalf("items[1] = %#v", items[1])
+	}
+	if items[2].ClaimID != "c2" || items[2].DocID != "doc-1" {
+		t.Fatalf("items[2] = %#v", items[2])
+	}
+	formatted := a.CitedFormatted()
+	if formatted == nil || len(formatted.References) == 0 || len(formatted.ClaimEvidence) == 0 {
+		t.Fatalf("CitedFormatted = %#v", formatted)
+	}
+}
+
+func TestAccumulator_PhytoClaimEvidenceOnlyStreamYieldsCitedFormatted(t *testing.T) {
+	a := NewAGUIAccumulator("")
+	ev, ok := ParseAGUIFrame([]byte(`event: Custom` + "\n" + `data: {"type":"Custom","name":"phyto.claim_evidence","value":{"claim_evidence":[{"claim_id":"c1","text":"Claim 1","doc_id":"","locator":"","relation":"unlocated"}]}}`))
+	if !ok {
+		t.Fatal("frame did not parse")
+	}
+	a.Observe(ev)
+	formatted := a.CitedFormatted()
+	if formatted == nil || len(formatted.ClaimEvidence) == 0 || len(formatted.References) != 0 {
+		t.Fatalf("CitedFormatted = %#v", formatted)
 	}
 }

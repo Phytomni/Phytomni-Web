@@ -10,9 +10,16 @@ import (
 )
 
 // NormalizeExecutionEventFrameV2 validates one browser-facing execution SSE
-// event and replaces citation references with Web-derived canonical rows. All
-// non-execution frames (including comments and heartbeats) pass byte-for-byte.
+// event, replaces citation references with Web-derived canonical rows, and
+// fail-closed redacts unauthorized claim_evidence excerpts. All non-execution
+// frames (including comments and heartbeats) pass byte-for-byte.
 func NormalizeExecutionEventFrameV2(frame []byte, expectedExecutionID string) ([]byte, error) {
+	return NormalizeExecutionEventFrameV2WithPolicy(frame, expectedExecutionID, nil)
+}
+
+// NormalizeExecutionEventFrameV2WithPolicy validates one browser-facing execution
+// SSE event and applies canViewSourceExcerpt redaction to claim_evidence excerpts.
+func NormalizeExecutionEventFrameV2WithPolicy(frame []byte, expectedExecutionID string, canViewSourceExcerpt func(docID string) bool) ([]byte, error) {
 	var eventName string
 	var dataLines []string
 	for _, raw := range bytes.Split(frame, []byte("\n")) {
@@ -40,6 +47,15 @@ func NormalizeExecutionEventFrameV2(frame []byte, expectedExecutionID string) ([
 	}
 	if err := validateExecutionEventV2(event, expectedExecutionID); err != nil {
 		return nil, err
+	}
+	if event.PublicPayload != nil {
+		if rawClaims, ok := event.PublicPayload["claim_evidence"]; ok {
+			normalizedClaims, err := NormalizeExecutionClaimEvidenceV2(rawClaims)
+			if err != nil {
+				return nil, err
+			}
+			event.PublicPayload["claim_evidence"] = citation.RedactClaimEvidence(normalizedClaims, canViewSourceExcerpt)
+		}
 	}
 	normalized, err := json.Marshal(event)
 	if err != nil {
@@ -101,8 +117,36 @@ func NormalizeReferenceFrame(frame []byte) ([]byte, error) {
 	return replaceSSEData(frame, data), nil
 }
 
+// NormalizeClaimEvidenceFrame validates and normalizes a phyto.claim_evidence
+// SSE frame and fail-closed redacts unauthorized excerpts before forwarding.
+func NormalizeClaimEvidenceFrame(frame []byte) ([]byte, error) {
+	return NormalizeClaimEvidenceFrameWithPolicy(frame, nil)
+}
+
+// NormalizeClaimEvidenceFrameWithPolicy validates and normalizes a
+// phyto.claim_evidence SSE frame while applying canViewSourceExcerpt redaction.
+func NormalizeClaimEvidenceFrameWithPolicy(frame []byte, canViewSourceExcerpt func(docID string) bool) ([]byte, error) {
+	event, ok := ParseAGUIFrame(frame)
+	if !ok || event.Type != "Custom" || stringField(event.Data, "name") != "phyto.claim_evidence" {
+		return frame, nil
+	}
+	value, changed, err := normalizeClaimEvidenceField(event.Data["value"], "claim_evidence", canViewSourceExcerpt)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return frame, nil
+	}
+	event.Data["value"] = value
+	data, err := json.Marshal(event.Data)
+	if err != nil {
+		return nil, citation.ErrInvalidClaimEvidence
+	}
+	return replaceSSEData(frame, data), nil
+}
+
 // NormalizeActionReferences preserves the terminal action envelope and widgets,
-// normalizing references and separating only their exactly owned bibliography.
+// normalizing references/claim_evidence and separating only their owned bibliography.
 func NormalizeActionReferences(body json.RawMessage) (json.RawMessage, error) {
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal(body, &envelope) != nil || envelope == nil {
@@ -114,19 +158,52 @@ func NormalizeActionReferences(body json.RawMessage) (json.RawMessage, error) {
 	} else if json.Unmarshal(raw, &result) != nil || result == nil {
 		return nil, citation.ErrInvalidReferences
 	}
-	formatted, changed, err := normalizeReferenceField(result["formatted"], "references")
+	formatted, changedRefs, err := normalizeReferenceField(result["formatted"], "references")
 	if err != nil {
 		return nil, err
 	}
-	if !changed {
+	formattedWithClaims, changedClaims, err := normalizeClaimEvidenceField(formatted, "claim_evidence", nil)
+	if err != nil {
+		return nil, err
+	}
+	if !changedRefs && !changedClaims {
 		return body, nil
 	}
-	result["formatted"] = formatted
+	result["formatted"] = formattedWithClaims
 	envelope["result"], err = json.Marshal(result)
 	if err != nil {
 		return nil, citation.ErrInvalidReferences
 	}
 	return json.Marshal(envelope)
+}
+
+func normalizeClaimEvidenceField(raw json.RawMessage, key string, canViewSourceExcerpt func(docID string) bool) (json.RawMessage, bool, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return raw, false, nil
+	}
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(raw, &envelope) != nil || envelope == nil {
+		return nil, false, citation.ErrInvalidClaimEvidence
+	}
+	claimsRaw, exists := envelope[key]
+	if !exists {
+		return raw, false, nil
+	}
+	items, err := citation.NormalizeClaimEvidenceRows(claimsRaw)
+	if err != nil {
+		return nil, false, err
+	}
+	redacted := citation.RedactClaimEvidence(items, canViewSourceExcerpt)
+	normalized, err := json.Marshal(redacted)
+	if err != nil {
+		return nil, false, citation.ErrInvalidClaimEvidence
+	}
+	envelope[key] = normalized
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return nil, false, citation.ErrInvalidClaimEvidence
+	}
+	return encoded, true, nil
 }
 
 func normalizeReferenceField(raw json.RawMessage, key string) (json.RawMessage, bool, error) {
