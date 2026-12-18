@@ -587,4 +587,100 @@ describe("useRefreshMessage", () => {
     expect(mockGetQuery).not.toHaveBeenCalled();
     expect(stateFor("A").isSending).toBe(false);
   });
+
+  it("preserves both rice IDs and tableCaption when refreshing a DataAgent table", async () => {
+    mockGetQuery.mockResolvedValueOnce(
+      queryResponse({
+        tool_name: "DataAgent",
+        answer: JSON.stringify({
+          title: "Refreshed dual IDs",
+          headers: ["Gene ID", "Gene ID", "Notes"],
+          rows: [["Os01g0100100", "LOC_Os01g01010", "line1\nline2"]],
+        }),
+        id: "105",
+        status: "SUCCEEDED",
+      })
+    );
+
+    await makeComposable().refreshMessage(1);
+
+    const rebuilt = messageAt("A", 1, "refreshed DataAgent table");
+    expect(rebuilt.tableCaption).toBe("Refreshed dual IDs");
+    expect(rebuilt.tableHeaders?.map((h) => h.label)).toEqual([
+      "Gene ID",
+      "Gene ID",
+      "Notes",
+    ]);
+    expect(new Set(rebuilt.tableHeaders?.map((h) => h.prop)).size).toBe(3);
+    const rows = rebuilt.content as Array<Record<string, unknown>>;
+    expect(rebuilt.tableHeaders?.map((h) => rows[0]?.[h.prop])).toEqual([
+      "Os01g0100100",
+      "LOC_Os01g01010",
+      "line1\nline2",
+    ]);
+  });
+
+  it("decodes claim_evidence on refreshed KnowledgeAgent responses without leaking redacted excerpts", async () => {
+    mockGetQuery.mockResolvedValueOnce(
+      queryResponse({
+        tool_name: "KnowledgeAgent",
+        answer: JSON.stringify({
+          content: "Refreshed answer [1].",
+          doc_list: [{ pm: "1" }],
+          claim_evidence: [
+            {
+              claim_id: "c1",
+              claim_text: "Refreshed assertion",
+              doc_id: "doc-1",
+              version: "v2",
+              locator: "sec. 1",
+              relation: "supports",
+              evidence_excerpt: "Secret excerpt",
+              excerpt_redacted: true,
+              ref_index: 1,
+            },
+            {
+              claim_id: "c1",
+              text: "Refreshed assertion",
+              doc_id: "doc-1",
+              version: "v2",
+              locator: "sec. 3",
+              relation: "related",
+              evidence_excerpt: "Visible excerpt",
+              ref_index: 1,
+            },
+          ],
+        }),
+        id: "106",
+        status: "SUCCEEDED",
+      })
+    );
+
+    await makeComposable().refreshMessage(1);
+
+    const rebuilt = messageAt("A", 1, "refreshed claim_evidence");
+    expect(rebuilt.claim_evidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "Refreshed assertion",
+        doc_id: "doc-1",
+        version: "v2",
+        locator: "sec. 1",
+        relation: "supports",
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "Refreshed assertion",
+        doc_id: "doc-1",
+        version: "v2",
+        locator: "sec. 3",
+        relation: "related",
+        evidence_excerpt: "Visible excerpt",
+        ref_index: 1,
+      },
+    ]);
+    expect(rebuilt.claim_evidence?.[0]).not.toHaveProperty("evidence_excerpt");
+  });
 });

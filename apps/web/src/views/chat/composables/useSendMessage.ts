@@ -14,10 +14,15 @@ import i18n from "@/locales";
 import {
   decodeCitationDocuments,
   decodeTableDataInput,
-  convertToTableData,
+  decodeTableMessagePresentation,
   optionalStringValue,
   parseAgentAnswer,
+  tablePresentationFromInput,
 } from "../utils/format";
+import {
+  decodeClaimEvidenceList,
+  deduplicateClaimEvidence,
+} from "@/utils/citation-presentation";
 import { readServerFile } from "../utils/agent-log";
 import {
   clearPendingChat,
@@ -78,6 +83,12 @@ type ChatUserStore = {
 // A symbol keeps this marker out of pending-chat storage and wire payloads.
 const retryTurn = Symbol("retryTurn");
 type LocalMessage = ChatMessage & { [retryTurn]?: string };
+
+class InvalidResponseEnvelopeError extends Error {
+  constructor() {
+    super("invalid response envelope");
+  }
+}
 
 function isCanonicalToolName(value: unknown): value is string {
   return typeof value === "string" && CANONICAL_TOOL_SET.has(value);
@@ -735,9 +746,28 @@ export function useSendMessage(opts: {
           userMessage.sourceMessageId = userMessageId;
           userMessage.executionId = executionId;
           const currentRun = chatState.executionRuns?.[executionId];
+          const preCompletedTable = currentRun?.outputCompleted
+            ? decodeTableMessagePresentation(currentRun.outputText)
+            : undefined;
+          const runClaimEvidence =
+            currentRun?.claimEvidence !== undefined
+              ? deduplicateClaimEvidence(currentRun.claimEvidence)
+              : decodeClaimEvidenceList(responseData.claim_evidence);
           const assistantMessage: ChatMessage = {
             role: "assistant",
-            content: currentRun?.outputText ?? "",
+            content: preCompletedTable?.content ?? currentRun?.outputText ?? "",
+            ...(preCompletedTable
+              ? {
+                  tableHeaders: preCompletedTable.tableHeaders,
+                  ...(preCompletedTable.tableCaption
+                    ? { tableCaption: preCompletedTable.tableCaption }
+                    : {}),
+                  original: preCompletedTable.original,
+                }
+              : {}),
+            ...(runClaimEvidence === undefined
+              ? {}
+              : { claim_evidence: runClaimEvidence }),
             status: hasExecutionProgress(currentRun)
               ? currentRun.status
               : (responseData.status ?? "ADMITTED"),
@@ -881,12 +911,18 @@ export function useSendMessage(opts: {
               }
             } else if (response.data.tool_name === "DeepGenomeAgent") {
               const contentData = parseAgentAnswer(response.data.answer);
+              const claimEvidence = decodeClaimEvidenceList(
+                contentData.claim_evidence ?? response.data.claim_evidence
+              );
               assistantMessage = {
                 role: "assistant",
                 content:
                   optionalStringValue(contentData, "content") ||
                   response.data.answer,
                 doc_list: decodeCitationDocuments(contentData.doc_list),
+                ...(claimEvidence === undefined
+                  ? {}
+                  : { claim_evidence: claimEvidence }),
                 status: response.data?.status || "",
                 upload_path: response.data?.upload_path || "",
                 instantMessage: true,
@@ -954,6 +990,9 @@ export function useSendMessage(opts: {
               response.data.tool_name === "BriefGeneAgent"
             ) {
               const contentData = parseAgentAnswer(response.data.answer);
+              const claimEvidence = decodeClaimEvidenceList(
+                contentData.claim_evidence ?? response.data.claim_evidence
+              );
               // log the new message's doc_list data
               assistantMessage = {
                 role: "assistant",
@@ -961,6 +1000,9 @@ export function useSendMessage(opts: {
                   optionalStringValue(contentData, "content") ||
                   response.data.answer,
                 doc_list: decodeCitationDocuments(contentData.doc_list),
+                ...(claimEvidence === undefined
+                  ? {}
+                  : { claim_evidence: claimEvidence }),
                 status: response.data?.status || "",
                 upload_path: response.data?.upload_path || "",
                 instantMessage: true,
@@ -981,20 +1023,16 @@ export function useSendMessage(opts: {
               }
             } else if (response.data.tool_name === "DataAgent") {
               const contentData = parseAgentAnswer(response.data.answer);
-              const tableInput = decodeTableDataInput(contentData);
-              const tableData = convertToTableData(tableInput);
+              const table = tablePresentationFromInput(
+                decodeTableDataInput(contentData),
+                response.data.answer
+              );
               assistantMessage = {
                 role: "assistant",
-                content: tableData,
-                tableHeaders: tableInput.headers.map((header: string) => ({
-                  prop: header.replace(/\s+/g, "_").toLowerCase(),
-                  label: header,
-                })),
-                tableCaption: tableInput.title,
+                ...table,
                 status: response.data?.status || "",
                 upload_path: response.data?.upload_path || "",
                 instantMessage: true,
-                original: response.data.answer,
                 tool_name: response.data.tool_name,
                 id: response.data.id,
                 followUpQuestions: decodeFollowUpQuestions(
@@ -1086,6 +1124,17 @@ export function useSendMessage(opts: {
 
         const contextNotice = normalizeChatContextNotice(response.data);
         if (assistantMessage) {
+          if (
+            assistantMessage.claim_evidence === undefined &&
+            responseData.claim_evidence !== undefined
+          ) {
+            const topLevelClaimEvidence = decodeClaimEvidenceList(
+              responseData.claim_evidence
+            );
+            if (topLevelClaimEvidence !== undefined) {
+              assistantMessage.claim_evidence = topLevelClaimEvidence;
+            }
+          }
           if (completedReviewAnswer) assistantMessage.status = "SUCCEEDED";
           if (contextNotice) assistantMessage.contextNotice = contextNotice;
           if (response.data.route_reason_code) {
@@ -1163,7 +1212,7 @@ export function useSendMessage(opts: {
           settleAcceptedTurn(assistantMessage, acceptedExpertResponse);
         }
       } else {
-        throw new Error("invalid response envelope");
+        throw new InvalidResponseEnvelopeError();
       }
     } catch (error: unknown) {
       console.error(t("chat.logs.sendMessageFailed"), error);
@@ -1236,12 +1285,15 @@ export function useSendMessage(opts: {
 
       const status = typeof response?.status === "number" ? response.status : 0;
       const networkError = isNetworkError(error);
+      const isDefiniteNonAdmission =
+        error instanceof InvalidResponseEnvelopeError ||
+        isDefinitePreDispatch4xx(error);
       if (
         !networkError &&
         status !== 401 &&
         status !== 403 &&
         detail?.code !== 401 &&
-        isDefinitePreDispatch4xx(error) &&
+        isDefiniteNonAdmission &&
         !hasExecutionProgress(chatState.executionRuns?.[clientTurnId]) &&
         clearPendingTurnIdentity(chatState, clientTurnId, draftFingerprint)
       ) {

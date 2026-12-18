@@ -12,6 +12,12 @@ import {
   decodeCitationDocuments,
   decodeTableMessagePresentation,
 } from "../utils/format";
+import {
+  decodeClaimEvidenceList,
+  decodeClaimEvidenceStrict,
+  deduplicateClaimEvidence,
+  type ClaimEvidenceItem,
+} from "@/utils/citation-presentation";
 import { executionReportProjection } from "../utils/report-presentation";
 import { splitSSEFrames } from "../streaming/aguiEvents";
 import {
@@ -97,6 +103,7 @@ export type ParsedExecutionSSE =
       delta: string;
     }
   | { type: "tracking"; health: string }
+  | { type: "claim_evidence"; items: ClaimEvidenceItem[] }
   | { type: "gap" }
   | { type: "heartbeat" }
   | { type: "invalid"; reason: string };
@@ -164,6 +171,28 @@ export function parseExecutionSSEFrame(frame: string): ParsedExecutionSSE {
   ) {
     const health = (value as Record<string, unknown>).tracking_health;
     if (typeof health === "string") return { type: "tracking", health };
+  }
+  if (
+    (eventName === "Custom" || eventName === "message") &&
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  ) {
+    const record = value as Record<string, unknown>;
+    if (
+      record.type === "Custom" &&
+      record.name === "phyto.claim_evidence" &&
+      typeof record.value === "object" &&
+      record.value !== null &&
+      !Array.isArray(record.value)
+    ) {
+      const decoded = decodeClaimEvidenceStrict(
+        (record.value as Record<string, unknown>).claim_evidence
+      );
+      return decoded.ok
+        ? { type: "claim_evidence", items: decoded.value ?? [] }
+        : { type: "invalid", reason: "invalid_claim_evidence" };
+    }
   }
   return { type: "invalid", reason: "unknown_stream_event" };
 }
@@ -298,6 +327,32 @@ export function useExecutionEvents(options: {
       event?.kind === "message.completed"
         ? decodeCitationDocuments(event.payload.references)
         : undefined;
+    const eventClaimEvidence =
+      event?.kind === "message.completed" || event?.kind === "message.snapshot"
+        ? decodeClaimEvidenceList(event.payload.claim_evidence)
+        : undefined;
+    let nextClaimEvidence: ClaimEvidenceItem[] | undefined;
+    if (eventClaimEvidence !== undefined) {
+      if (eventClaimEvidence.length > 0) {
+        nextClaimEvidence = deduplicateClaimEvidence([
+          ...(current.claim_evidence ?? []),
+          ...eventClaimEvidence,
+        ]);
+      } else if (current.claim_evidence?.length) {
+        nextClaimEvidence = [...current.claim_evidence];
+      } else if (event?.kind === "message.completed") {
+        nextClaimEvidence = [];
+      }
+    } else if (run.claimEvidence !== undefined) {
+      if (run.claimEvidence.length > 0) {
+        nextClaimEvidence = deduplicateClaimEvidence([
+          ...(current.claim_evidence ?? []),
+          ...run.claimEvidence,
+        ]);
+      } else if (!current.claim_evidence?.length && run.outputCompleted) {
+        nextClaimEvidence = [];
+      }
+    }
     const table =
       event?.kind === "message.completed"
         ? decodeTableMessagePresentation(run.outputText)
@@ -318,11 +373,17 @@ export function useExecutionEvents(options: {
             contentOffset: run.outputOffset,
             contentLength: totalLength ?? run.outputOffset,
             tableHeaders: table?.tableHeaders,
+            ...(table?.tableCaption
+              ? { tableCaption: table.tableCaption }
+              : {}),
             original: table?.original,
           }
         : {}),
       ...(!hasNewerContent && table ? table : {}),
       ...(eventReferences === undefined ? {} : { doc_list: eventReferences }),
+      ...(nextClaimEvidence === undefined
+        ? {}
+        : { claim_evidence: nextClaimEvidence }),
       status: run.status,
       executionId: run.executionId,
       executionRun: run,
@@ -530,6 +591,24 @@ export function useExecutionEvents(options: {
                     trackingHealth: parsed.health,
                     delivery: "degraded",
                   });
+                continue;
+              }
+              if (parsed.type === "claim_evidence") {
+                const current = withStreamContact(
+                  liveState.executionRuns[executionId] ??
+                    createExecutionRunState(executionId, 2)
+                );
+                const mergedClaimEvidence =
+                  parsed.items.length > 0
+                    ? deduplicateClaimEvidence([
+                        ...(current.claimEvidence ?? []),
+                        ...parsed.items,
+                      ])
+                    : (current.claimEvidence ?? []);
+                subscription.projectRun(subscription.dialogueId, {
+                  ...current,
+                  claimEvidence: mergedClaimEvidence,
+                });
                 continue;
               }
               if (parsed.type === "snapshot") {

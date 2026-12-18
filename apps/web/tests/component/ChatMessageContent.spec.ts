@@ -153,10 +153,10 @@ const mountContent = (
       stubs: {
         StreamMessage: {
           name: "StreamMessage",
-          props: ["blocks", "ns", "references"],
+          props: ["blocks", "ns", "references", "claimEvidence"],
           emits: ["a2ui-action", "a2ui-retry", "citation-activate"],
           template:
-            "<div data-testid=\"stream-message\" :data-ns=\"ns === undefined || ns === '' ? '__absent__' : ns\" :data-ref-count=\"Array.isArray(references) && references.length ? String(references.length) : '0'\" />",
+            "<div data-testid=\"stream-message\" :data-ns=\"ns === undefined || ns === '' ? '__absent__' : ns\" :data-ref-count=\"Array.isArray(references) && references.length ? String(references.length) : '0'\" :data-claim-count=\"Array.isArray(claimEvidence) ? String(claimEvidence.length) : '0'\" />",
         },
         DeepGenomeResultViewer: {
           name: "DeepGenomeResultViewer",
@@ -175,9 +175,15 @@ const mountContent = (
         },
         CitedAnswer: {
           name: "CitedAnswer",
-          props: ["content", "references", "ns", "instantMessage"],
+          props: [
+            "content",
+            "references",
+            "claimEvidence",
+            "ns",
+            "instantMessage",
+          ],
           template:
-            '<div data-testid="cited-answer" :data-ns="ns === undefined ? \'__absent__\' : ns" />',
+            '<div data-testid="cited-answer" :data-ns="ns === undefined ? \'__absent__\' : ns" :data-claim-count="Array.isArray(claimEvidence) ? String(claimEvidence.length) : \'0\'" />',
         },
         ScientificMarkdown: {
           name: "ScientificMarkdown",
@@ -1583,5 +1589,131 @@ describe("ChatMessageContent overflow and agent image presentation", () => {
     expect(CONTENT_SOURCE).toMatch(
       /digitalDesignImages\[message\.id \|\| ['"]['"]\]/
     );
+  });
+
+  it("forwards claim_evidence to StreamMessage, CitedAnswer, and DeepGenome embedded view", () => {
+    const claimEvidence = [
+      {
+        claim_id: "c1",
+        text: "OsDREB1A improves cold tolerance.",
+        doc_id: "doc-1",
+        locator: "Section 2",
+        relation: "supports" as const,
+        ref_index: 1,
+      },
+    ];
+
+    const stream = mountContent(
+      {
+        ...MESSAGE_STREAM_REFS_CAPTURED,
+        claim_evidence: claimEvidence,
+      },
+      { index: 2 }
+    );
+    expect(
+      stream
+        .find('[data-testid="stream-message"]')
+        .attributes("data-claim-count")
+    ).toBe("1");
+
+    const cited = mountContent(
+      {
+        ...MESSAGE_CITED,
+        claim_evidence: claimEvidence,
+      },
+      { index: 3 }
+    );
+    expect(
+      cited.find('[data-testid="cited-answer"]').attributes("data-claim-count")
+    ).toBe("1");
+
+    const claimOnly = mountContent(
+      {
+        role: "assistant",
+        content: "Claim-only body",
+        tool_name: "KnowledgeAgent",
+        claim_evidence: claimEvidence,
+      },
+      { index: 4 }
+    );
+    expect(
+      claimOnly
+        .find('[data-testid="cited-answer"]')
+        .attributes("data-claim-count")
+    ).toBe("1");
+
+    const deepGenome = mountContent(
+      {
+        role: "assistant",
+        content: "# Deep Genome Analysis",
+        tool_name: "DeepGenomeAgent",
+        doc_list: [{ title: "Doc 1" }],
+        claim_evidence: claimEvidence,
+      },
+      { index: 5, artifactPreview: null }
+    );
+    expect(deepGenome.find('[data-testid="deep-genome"]').exists()).toBe(true);
+    expect(
+      deepGenome.find('[data-testid="claim-evidence-panel"]').exists()
+    ).toBe(true);
+  });
+
+  it("focuses the DeepGenome reference row when clicking a claim reference trigger", async () => {
+    const claimEvidence = [
+      {
+        claim_id: "c1",
+        text: "OsDREB1A improves cold tolerance.",
+        doc_id: "doc-1",
+        locator: "Section 2",
+        relation: "supports" as const,
+        ref_index: 1,
+      },
+    ];
+    const wrapper = mountWithApp(ChatMessageContent, {
+      props: {
+        message: {
+          role: "assistant",
+          content: "# Deep Genome Analysis",
+          tool_name: "DeepGenomeAgent",
+          doc_list: [{ title: "Doc 1" }],
+          claim_evidence: claimEvidence,
+        },
+        index: 5,
+        isLastMessage: true,
+        artifactPreview: null,
+        geneNetworkImages: EMPTY_IMAGES,
+        geneNetworkImagesLoading: EMPTY_LOADING,
+        digitalDesignImages: EMPTY_IMAGES,
+        digitalDesignImagesLoading: EMPTY_LOADING,
+      },
+      attachTo: document.body,
+      global: {
+        stubs: {
+          DeepGenomeResultViewer: {
+            name: "DeepGenomeResultViewer",
+            props: ["ns", "references"],
+            template:
+              '<div data-testid="deep-genome"><div :id="ns + \'-ref-1\'" tabindex="-1">Ref 1</div></div>',
+          },
+        },
+      },
+    });
+    try {
+      const refRow = wrapper.get("#m5-ref-1");
+      const scrollIntoView = vi.fn();
+      Object.defineProperty(refRow.element, "scrollIntoView", {
+        configurable: true,
+        value: scrollIntoView,
+      });
+
+      await wrapper
+        .get('[data-testid="claim-evidence-trigger"]')
+        .trigger("click");
+      expect(refRow.classes()).toContain("is-citation-target");
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      expect(document.activeElement).toBe(refRow.element);
+    } finally {
+      wrapper.unmount();
+    }
   });
 });

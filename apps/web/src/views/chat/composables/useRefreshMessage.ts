@@ -11,12 +11,13 @@ import i18n from "@/locales";
 import { getQuery } from "@/api/chat";
 import { normalizePositiveTaskRowId } from "@/api/task";
 import {
-  convertToTableData,
   decodeCitationDocuments,
   decodeTableDataInput,
   optionalStringValue,
   parseAgentAnswer,
+  tablePresentationFromInput,
 } from "../utils/format";
+import { decodeClaimEvidenceList } from "@/utils/citation-presentation";
 import { readServerFile } from "../utils/agent-log";
 import {
   chatContentToText,
@@ -239,12 +240,18 @@ export function useRefreshMessage(opts: {
               };
             } else if (response.data.tool_name === "DeepGenomeAgent") {
               const contentData = parseAgentAnswer(response.data.answer);
+              const claimEvidence = decodeClaimEvidenceList(
+                contentData.claim_evidence ?? response.data.claim_evidence
+              );
               newAssistantMessage = {
                 role: "assistant",
                 content:
                   optionalStringValue(contentData, "content") ||
                   response.data.answer,
                 doc_list: decodeCitationDocuments(contentData.doc_list),
+                ...(claimEvidence === undefined
+                  ? {}
+                  : { claim_evidence: claimEvidence }),
                 status: response.data?.status || "",
                 upload_path: response.data?.upload_path || "",
                 instantMessage: true,
@@ -307,6 +314,9 @@ export function useRefreshMessage(opts: {
               response.data.tool_name === "BriefGeneAgent"
             ) {
               const contentData = parseAgentAnswer(response.data.answer);
+              const claimEvidence = decodeClaimEvidenceList(
+                contentData.claim_evidence ?? response.data.claim_evidence
+              );
               // log the refreshed message's doc_list data
               newAssistantMessage = {
                 role: "assistant",
@@ -314,6 +324,9 @@ export function useRefreshMessage(opts: {
                   optionalStringValue(contentData, "content") ||
                   response.data.answer,
                 doc_list: decodeCitationDocuments(contentData.doc_list),
+                ...(claimEvidence === undefined
+                  ? {}
+                  : { claim_evidence: claimEvidence }),
                 status: response.data?.status || "",
                 upload_path: response.data?.upload_path || "",
                 instantMessage: true,
@@ -334,20 +347,16 @@ export function useRefreshMessage(opts: {
               }
             } else if (response.data.tool_name === "DataAgent") {
               const contentData = parseAgentAnswer(response.data.answer);
-              const tableInput = decodeTableDataInput(contentData);
-              const tableData = convertToTableData(tableInput);
+              const table = tablePresentationFromInput(
+                decodeTableDataInput(contentData),
+                response.data.answer
+              );
               newAssistantMessage = {
                 role: "assistant",
-                content: tableData,
-                tableHeaders: tableInput.headers.map((header: string) => ({
-                  prop: header.replace(/\s+/g, "_").toLowerCase(),
-                  label: header,
-                })),
-                tableCaption: tableInput.title,
+                ...table,
                 status: response.data?.status || "",
                 upload_path: response.data?.upload_path || "",
                 instantMessage: true,
-                original: response.data.answer,
                 tool_name: response.data.tool_name,
                 id: response.data.id,
                 followUpQuestions: decodeFollowUpQuestions(
@@ -414,6 +423,17 @@ export function useRefreshMessage(opts: {
 
         // update the captured message array only
         if (newAssistantMessage) {
+          if (
+            newAssistantMessage.claim_evidence === undefined &&
+            response.data.claim_evidence !== undefined
+          ) {
+            const topLevelClaimEvidence = decodeClaimEvidenceList(
+              response.data.claim_evidence
+            );
+            if (topLevelClaimEvidence !== undefined) {
+              newAssistantMessage.claim_evidence = topLevelClaimEvidence;
+            }
+          }
           Object.assign(
             newAssistantMessage,
             historyAssistantMetadata(response.data)

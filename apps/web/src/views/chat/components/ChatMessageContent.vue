@@ -61,6 +61,7 @@
       "
       :blocks="message.blocks || []"
       :references="message.doc_list"
+      :claim-evidence="message.claim_evidence"
       :ns="message.doc_list?.length ? 'm' + index : undefined"
       :message-id="message.id"
       :stream-presentation-key="message.streamPresentationKey"
@@ -205,19 +206,28 @@
       @open="emit('open-artifact')"
     />
     <template v-else-if="isDeepGenomeMessage">
-      <DeepGenomeResultViewer
-        v-if="hasMeaningfulDeepGenomeReport"
-        :markdown="
-          artifactPresentation?.report ?? chatContentToText(message.content)
-        "
-        :references="message.doc_list || []"
-        :resources="message.resources ?? []"
-        :ns="'m' + index"
-        :rendering-file-id="deepGenomeRowId"
-        :show-actions="showDeepGenomeFinalActions"
-        :show-references="hasDeepGenomeReferences"
-        embedded
-      />
+      <template v-if="hasMeaningfulDeepGenomeReport">
+        <DeepGenomeResultViewer
+          ref="deepGenomeViewerRef"
+          :markdown="
+            artifactPresentation?.report ?? chatContentToText(message.content)
+          "
+          :references="message.doc_list || []"
+          :resources="message.resources ?? []"
+          :ns="'m' + index"
+          :rendering-file-id="deepGenomeRowId"
+          :show-actions="showDeepGenomeFinalActions"
+          :show-references="hasDeepGenomeReferences"
+          embedded
+        />
+        <ClaimEvidencePanel
+          v-if="message.claim_evidence?.length"
+          :claim-evidence="message.claim_evidence"
+          :references-count="message.doc_list?.length ?? 0"
+          :ns="'m' + index"
+          @focus-reference="focusDeepGenomeReference"
+        />
+      </template>
       <p
         v-else-if="showDeepGenomeResultUnavailable"
         class="deep-genome-result-unavailable"
@@ -227,12 +237,13 @@
     </template>
     <CitedAnswer
       v-else-if="
-        message.doc_list &&
-        message.doc_list.length > 0 &&
+        ((message.doc_list && message.doc_list.length > 0) ||
+          (message.claim_evidence && message.claim_evidence.length > 0)) &&
         message.role === 'assistant'
       "
       :content="chatContentToText(message.content)"
       :references="message.doc_list"
+      :claim-evidence="message.claim_evidence"
       :ns="'m' + index"
       surface="chat"
       :instant-message="(message?.instantMessage && isLastMessage) || false"
@@ -330,14 +341,16 @@ import { Loading } from "@element-plus/icons-vue";
 import ScientificMarkdown from "@/components/ScientificMarkdown.vue";
 import ScientificMarkdownTypewriter from "@/components/ScientificMarkdownTypewriter.vue";
 import CitedAnswer from "@/components/CitedAnswer.vue";
+import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
 import DeepGenomeResultViewer from "@/components/DeepGenomeResultViewer.vue";
 import ResearchArtifactPreview from "@/components/research/ResearchArtifactPreview.vue";
 import BotReportWarnings from "@/components/research/BotReportWarnings.vue";
 import ResultArchiveDelivery from "@/components/research/ResultArchiveDelivery.vue";
 import { PhyTableFrame } from "@/components/shell";
 import StreamMessage from "./StreamMessage.vue";
-import { computed } from "vue";
+import { computed, ref, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
+import { focusReferenceRows } from "@/utils/scientific-markdown/reference-focus";
 import type { AgentTaskLifecycle, ConversationArtifactLink } from "@/api/types";
 import type { ChatMessage } from "../types";
 import {
@@ -392,6 +405,17 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useI18n();
+const deepGenomeViewerRef = ref<ComponentPublicInstance | null>(null);
+
+function focusDeepGenomeReference(refIndex: number): void {
+  const viewerEl = deepGenomeViewerRef.value?.$el;
+  if (!(viewerEl instanceof HTMLElement)) return;
+  focusReferenceRows({
+    root: viewerEl,
+    namespace: `m${props.index}`,
+    indices: [refIndex],
+  });
+}
 
 const tableRows = computed(() => chatContentToRows(props.message.content));
 const tableCaptionText = computed(() => {

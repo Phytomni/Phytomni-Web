@@ -471,4 +471,102 @@ describe("StreamMessage", () => {
       expect(status.text()).not.toBe("Done");
     }
   );
+
+  it("renders ClaimEvidencePanel and focuses matching reference rows when claimEvidence is present", async () => {
+    const w = mountWithApp(StreamMessage, {
+      props: {
+        blocks: [{ type: "markdown", authority: "web", text: "Claim [1]." }],
+        ns: "m9",
+        references: [{ citation: { runs: [{ text: "Ref 1" }], links: [] } }],
+        claimEvidence: [
+          {
+            claim_id: "c1",
+            text: "Streamed claim",
+            doc_id: "doc-stream",
+            locator: "Section 1",
+            relation: "supports",
+            ref_index: 1,
+          },
+        ],
+      },
+    });
+    expect(w.find('[data-testid="claim-evidence-panel"]').exists()).toBe(true);
+    await w.get('[data-testid="claim-evidence-trigger"]').trigger("click");
+    expect(w.find("#m9-ref-1").classes()).toContain("is-citation-target");
+    expect(w.find("#evidence-m9-0-c1").classes()).toContain(
+      "is-evidence-target"
+    );
+  });
+
+  it("renders ClaimEvidencePanel safely without references or dead #ref anchors", () => {
+    const w = mountWithApp(StreamMessage, {
+      props: {
+        blocks: [{ type: "markdown", authority: "web", text: "See [1]." }],
+        claimEvidence: [
+          {
+            claim_id: "c1",
+            text: "Unlinked claim",
+            doc_id: "doc-x",
+            locator: "",
+            relation: "unlocated",
+            ref_index: 1,
+          },
+        ],
+      },
+    });
+    expect(w.find('[data-testid="claim-evidence-panel"]').exists()).toBe(true);
+    expect(w.find(".doc-list").exists()).toBe(false);
+    expect(w.find('[data-testid="claim-evidence-ref-jump"]').exists()).toBe(
+      false
+    );
+    expect(w.html()).not.toContain('href="#');
+  });
+
+  it("aligns citationNs and claimEvidenceNs when mounted with references and messageId without ns", async () => {
+    const w = mountWithApp(StreamMessage, {
+      props: {
+        blocks: [{ type: "markdown", authority: "web", text: "See [1]." }],
+        messageId: "msg-42",
+        references: [{ citation: { runs: [{ text: "Paper 1" }], links: [] } }],
+        claimEvidence: [
+          {
+            claim_id: "c1",
+            text: "Aligned claim",
+            doc_id: "doc-1",
+            locator: "Section 2",
+            relation: "supports",
+            ref_index: 1,
+          },
+          {
+            claim_id: "c2",
+            text: "Second aligned claim",
+            doc_id: "doc-1",
+            locator: "Table 1",
+            relation: "related",
+            ref_index: 1,
+          },
+        ],
+      },
+    });
+
+    const refRow = w.find("#msg-msg-42-ref-1");
+    expect(refRow.exists()).toBe(true);
+    const secondFrag = w.find("#evidence-msg-msg-42-1-c2");
+    expect(secondFrag.exists()).toBe(true);
+
+    const triggers = w.findAll('[data-testid="claim-evidence-trigger"]');
+    await triggers[0].trigger("click");
+    expect(refRow.classes()).toContain("is-citation-target");
+    expect(w.find("#evidence-msg-msg-42-0-c1").classes()).toContain(
+      "is-evidence-target"
+    );
+
+    const badges = w.findAll(".citation-reference-row__claim-badge");
+    expect(badges).toHaveLength(2);
+    await badges[1].trigger("click");
+    expect(secondFrag.classes()).toContain("is-evidence-target");
+    expect(w.find("#evidence-msg-msg-42-0-c1").classes()).not.toContain(
+      "is-evidence-target"
+    );
+  });
 });

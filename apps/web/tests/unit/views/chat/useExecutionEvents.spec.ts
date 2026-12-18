@@ -1176,4 +1176,289 @@ describe("execution history and resume", () => {
       states.getChatState("dialogue-fresh").executionRuns["turn-fresh"].delivery
     ).toBe("stale");
   });
+
+  it("propagates claim_evidence from message.snapshot, message.completed, and phyto.claim_evidence onto message.claim_evidence", async () => {
+    const states = useChatStates();
+    const dialogueId = "dialogue-claims";
+    const executionId = "turn-claims";
+    const assistantMessageId = "msg-claims";
+    const answerText = "Drought response [1].";
+    const chatState = states.getChatState(dialogueId);
+    chatState.renderedChat = {
+      messages: [
+        {
+          role: "assistant",
+          id: assistantMessageId,
+          executionId,
+          content: "",
+          contentRevision: 0,
+          contentOffset: 0,
+          contentLength: 0,
+        },
+      ],
+    };
+    const base = {
+      schema_version: 2,
+      execution_id: executionId,
+      occurred_at: "2026-09-18T00:00:00Z",
+      source: "message",
+      span_id: "root",
+      parent_span_id: null,
+      work_unit_id: null,
+      attempt: 1,
+      target: null,
+      idempotency_key: null,
+    };
+    const snapshotEvent = {
+      ...base,
+      event_id: "evt-claim-snapshot",
+      seq: 1,
+      type: "message.snapshot",
+      status: "running",
+      summary: { key: "message.snapshot", text: "Snapshot" },
+      public_payload: {
+        output_revision: 1,
+        message_id: assistantMessageId,
+        source_message_id: assistantMessageId,
+        base_offset: 0,
+        offset: 8,
+        total_length: answerText.length,
+        chunk_index: 0,
+        chunk_count: 2,
+        content_sha256: "c".repeat(64),
+        text: answerText.slice(0, 8),
+        claim_evidence: [
+          {
+            claim_id: "c1",
+            claim_text: "Claim 1",
+            doc_id: "doc-1",
+            version: "v1",
+            locator: "sec. 1",
+            relation: "supports",
+            ref_index: 1,
+          },
+        ],
+      },
+    };
+    const customClaimFrame = {
+      type: "Custom",
+      name: "phyto.claim_evidence",
+      value: {
+        claim_evidence: [
+          {
+            claim_id: "c1",
+            text: "Claim 1",
+            doc_id: "doc-1",
+            version: "v1",
+            locator: "sec. 2",
+            relation: "conflicts",
+            evidence_excerpt: "must be stripped",
+            excerpt_redacted: true,
+          },
+        ],
+      },
+    };
+    const completedEvent = {
+      ...base,
+      event_id: "evt-claim-completed",
+      seq: 2,
+      type: "message.completed",
+      status: "succeeded",
+      summary: { key: "message.completed", text: "Completed" },
+      public_payload: {
+        output_revision: 1,
+        message_id: assistantMessageId,
+        source_message_id: assistantMessageId,
+        base_offset: 8,
+        offset: answerText.length,
+        total_length: answerText.length,
+        chunk_index: 1,
+        chunk_count: 2,
+        content_sha256: "c".repeat(64),
+        text: answerText.slice(8),
+        references: [
+          {
+            title: "Study 1",
+            citation: { runs: [{ text: "Study 1" }], links: [] },
+          },
+        ],
+        claim_evidence: [
+          {
+            claim_id: "c1",
+            text: "Claim 1",
+            doc_id: "doc-1",
+            version: "v1",
+            locator: "sec. 1",
+            relation: "supports",
+            ref_index: 1,
+          },
+        ],
+      },
+    };
+    const terminalEvent = {
+      ...base,
+      event_id: "evt-claim-terminal",
+      seq: 3,
+      type: "execution.succeeded",
+      status: "succeeded",
+      source: "runtime",
+      summary: { key: "activity.execution.succeeded", text: "Succeeded" },
+      public_payload: {},
+    };
+
+    const openExecutionStream = vi
+      .fn()
+      .mockResolvedValue(
+        streamResponse([
+          `id: 1\nevent: execution_event\ndata: ${JSON.stringify(snapshotEvent)}`,
+          `event: Custom\ndata: ${JSON.stringify(customClaimFrame)}`,
+          `id: 2\nevent: execution_event\ndata: ${JSON.stringify(completedEvent)}`,
+          `id: 3\nevent: execution_event\ndata: ${JSON.stringify(terminalEvent)}`,
+        ])
+      );
+    const execution = useExecutionEvents({
+      getChatState: states.getChatState,
+      client: {
+        getEvents: vi.fn(),
+        getProjection: vi.fn(),
+        openExecutionStream,
+      },
+      maxReconnectAttempts: 0,
+    });
+
+    await execution.attachExecution(dialogueId, executionId);
+
+    const assistant = chatState.renderedChat.messages[0];
+    expect(assistant.executionRun?.delivery).toBe("connected");
+    expect(assistant.doc_list).toEqual([
+      {
+        title: "Study 1",
+        citation: { runs: [{ text: "Study 1" }], links: [] },
+      },
+    ]);
+    expect(assistant.claim_evidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "Claim 1",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "Claim 1",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "conflicts",
+        excerpt_redacted: true,
+      },
+    ]);
+    expect(assistant.claim_evidence?.[1]).not.toHaveProperty(
+      "evidence_excerpt"
+    );
+  });
+
+  it("preserves tableCaption and collision-free headers for live V2 DataAgent tables", async () => {
+    const states = useChatStates();
+    const dialogueId = "dialogue-table-caption";
+    const executionId = "turn-table-caption";
+    const assistantMessageId = "msg-table-caption";
+    const tableContent = JSON.stringify({
+      title: "Rice dual IDs",
+      headers: ["Gene ID", "Gene ID", "Notes"],
+      rows: [["Os01g0100100", "LOC_Os01g01010", "multiline\nnote"]],
+    });
+    const chatState = states.getChatState(dialogueId);
+    chatState.renderedChat = {
+      messages: [
+        {
+          role: "assistant",
+          id: assistantMessageId,
+          executionId,
+          content: "",
+          contentRevision: 0,
+          contentOffset: 0,
+          contentLength: 0,
+        },
+      ],
+    };
+    const base = {
+      schema_version: 2,
+      execution_id: executionId,
+      occurred_at: "2026-08-22T06:00:00Z",
+      span_id: "root",
+      parent_span_id: null,
+      work_unit_id: null,
+      attempt: 1,
+      target: null,
+      idempotency_key: null,
+    };
+    const completedEvent = {
+      ...base,
+      event_id: "evt-table-completed",
+      seq: 1,
+      type: "message.completed",
+      status: "succeeded",
+      source: "message",
+      summary: { key: "message.completed", text: "Completed" },
+      public_payload: {
+        output_revision: 1,
+        message_id: assistantMessageId,
+        source_message_id: assistantMessageId,
+        base_offset: 0,
+        offset: tableContent.length,
+        total_length: tableContent.length,
+        chunk_index: 0,
+        chunk_count: 1,
+        content_sha256: "d".repeat(64),
+        text: tableContent,
+      },
+    };
+    const terminalEvent = {
+      ...base,
+      event_id: "evt-table-terminal",
+      seq: 2,
+      type: "execution.succeeded",
+      status: "succeeded",
+      source: "runtime",
+      summary: { key: "activity.execution.succeeded", text: "Succeeded" },
+      public_payload: {},
+    };
+    const execution = useExecutionEvents({
+      getChatState: states.getChatState,
+      client: {
+        getEvents: vi.fn(),
+        getProjection: vi.fn(),
+        openExecutionStream: vi
+          .fn()
+          .mockResolvedValue(
+            streamResponse([
+              `id: 1\nevent: execution_event\ndata: ${JSON.stringify(completedEvent)}`,
+              `id: 2\nevent: execution_event\ndata: ${JSON.stringify(terminalEvent)}`,
+            ])
+          ),
+      },
+      maxReconnectAttempts: 0,
+    });
+
+    await execution.attachExecution(dialogueId, executionId);
+
+    const assistant = chatState.renderedChat.messages[0];
+    expect(assistant.tableCaption).toBe("Rice dual IDs");
+    expect(assistant.tableHeaders?.map((h) => h.label)).toEqual([
+      "Gene ID",
+      "Gene ID",
+      "Notes",
+    ]);
+    expect(new Set(assistant.tableHeaders?.map((h) => h.prop)).size).toBe(3);
+    const rows = assistant.content as Array<Record<string, unknown>>;
+    expect(assistant.tableHeaders?.map((h) => rows[0]?.[h.prop])).toEqual([
+      "Os01g0100100",
+      "LOC_Os01g01010",
+      "multiline\nnote",
+    ]);
+  });
 });

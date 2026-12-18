@@ -27,6 +27,7 @@ import {
   initReducerState,
   reduceAGUIEvent,
 } from "@/views/chat/streaming/eventReducer";
+import { formatTableAsTSV } from "@/views/chat/utils/format";
 
 vi.mock("element-plus", () => ({
   ElMessage: { warning: vi.fn() },
@@ -454,6 +455,26 @@ describe("useSelectChat", () => {
                 citation,
               },
             ],
+            claim_evidence: [
+              {
+                claim_id: "c1",
+                text: "Drought increases ABA.",
+                doc_id: "doc-1",
+                version: "v1",
+                locator: "sec. 1",
+                relation: "supports",
+                ref_index: 1,
+              },
+              {
+                claim_id: "c1",
+                text: "Drought increases ABA.",
+                doc_id: "doc-1",
+                version: "v1",
+                locator: "sec. 2",
+                relation: "related",
+                excerpt_redacted: true,
+              },
+            ],
             status: "succeeded",
             occurred_at: "2026-09-18T00:00:01Z",
           },
@@ -551,6 +572,26 @@ describe("useSelectChat", () => {
 
     const assistant = messageAt("d1", 0, "final V2 report");
     expect(assistant.doc_list?.[0]?.citation).toEqual(citation);
+    expect(assistant.claim_evidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "Drought increases ABA.",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "Drought increases ABA.",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "related",
+        excerpt_redacted: true,
+      },
+    ]);
     expect(assistant.botProjection).toMatchObject({
       agent: "InSilicoResearchAgent",
       status: "SUCCEEDED",
@@ -934,6 +975,81 @@ describe("useSelectChat", () => {
     const assistant = messages?.find((message) => message.role === "assistant");
     expect(assistant?.content).toBe("Answer [3].");
     expect(assistant?.doc_list).toEqual([doc, { citation: null }, doc]);
+  });
+
+  it("restores distinct evidence locators after reload from legacy and V2 history", async () => {
+    const doc = {
+      citation: {
+        runs: [{ text: "Reloaded reference" }],
+        links: [{ label: "Article", href: "https://doi.org/10.1000/reload" }],
+      },
+    };
+    mockGetAnswerCheck.mockResolvedValueOnce(
+      historyResponse([
+        buildChatHistoryRecord({
+          id: "43",
+          query: "Compare locators",
+          tool_name: "KnowledgeAgent",
+          answer: JSON.stringify({
+            content: "Answer [1].",
+            doc_list: [doc],
+            claim_evidence: [
+              {
+                claim_id: "c1",
+                claim_text: "Marker A correlates with yield.",
+                doc_id: "doc-1",
+                version: "v1",
+                locator: "Table 1",
+                relation: "supports",
+                evidence_excerpt: "Row 2 shows +14% yield.",
+                ref_index: 1,
+              },
+              {
+                claim_id: "c1",
+                text: "Marker A correlates with yield.",
+                doc_id: "doc-1",
+                version: "v1",
+                locator: "Figure 3B",
+                relation: "conflicts",
+                evidence_excerpt: "Secret excerpt",
+                excerpt_redacted: true,
+                ref_index: 1,
+              },
+            ],
+          }),
+          status: "SUCCEEDED",
+        }),
+      ])
+    );
+
+    await makeComposable().selectChat("d1");
+    const messages = renderedFor("d1", "reload locators").messages;
+    const assistant = messages?.find((message) => message.role === "assistant");
+    expect(assistant?.claim_evidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "Marker A correlates with yield.",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "Table 1",
+        relation: "supports",
+        evidence_excerpt: "Row 2 shows +14% yield.",
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "Marker A correlates with yield.",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "Figure 3B",
+        relation: "conflicts",
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+    ]);
+    expect(assistant?.claim_evidence?.[1]).not.toHaveProperty(
+      "evidence_excerpt"
+    );
   });
 
   it("hydrates structured attachments with purpose-free same-account metadata", async () => {
@@ -2449,4 +2565,193 @@ describe("useSelectChat", () => {
       )
     ).not.toEqual(expect.arrayContaining(["206", "207", "malformed"]));
   });
+
+  it("preserves both rice IDs across copy and history", async () => {
+    const tablePayload = JSON.stringify({
+      title: "Rice dual IDs",
+      headers: ["Gene ID", "Gene ID", "Description"],
+      rows: [
+        ["Os01g0100100", "LOC_Os01g01010", "line1\nline2"],
+        ["Os03g0100200", null, "missing RGAP"],
+      ],
+    });
+
+    // V1 history hydration
+    mockGetAnswerCheck.mockResolvedValueOnce(
+      historyResponse([
+        buildChatHistoryRecord({
+          id: "301",
+          tool_name: "DataAgent",
+          answer: tablePayload,
+          status: "SUCCEEDED",
+        }),
+      ])
+    );
+    await makeComposable().selectChat("d1-v1");
+    const v1Message = messageAt("d1-v1", 1, "V1 dual rice IDs");
+    expect(v1Message.tableCaption).toBe("Rice dual IDs");
+    expect(v1Message.tableHeaders?.map((h) => h.label)).toEqual([
+      "Gene ID",
+      "Gene ID",
+      "Description",
+    ]);
+    expect(new Set(v1Message.tableHeaders?.map((h) => h.prop)).size).toBe(3);
+
+    // V2 history hydration
+    mockGetConversationHistoryV2.mockResolvedValueOnce(
+      buildApiEnvelope<ConversationHistoryV2>({
+        schema_version: 2,
+        conversation_id: "d1-v2",
+        messages: [
+          {
+            message_id: "msg-v2-table",
+            conversation_id: "d1-v2",
+            message_index: 0,
+            execution_id: "turn-v2-table",
+            source_message_id: "msg-v2-table",
+            type: "assistant",
+            role: "assistant",
+            visibility: "user",
+            content_revision: 1,
+            content_offset: tablePayload.length,
+            content_length: tablePayload.length,
+            content_sha256: "b".repeat(64),
+            content: tablePayload,
+            references: [],
+            status: "succeeded",
+            occurred_at: "2026-09-18T00:00:01Z",
+          },
+        ],
+        executions: [],
+      })
+    );
+    await makeComposable({ orderedHistory: true }).selectChat("d1-v2");
+    const v2Message = messageAt("d1-v2", 0, "V2 dual rice IDs");
+    expect(v2Message.tableCaption).toBe("Rice dual IDs");
+    expect(v2Message.tableHeaders?.map((h) => h.label)).toEqual([
+      "Gene ID",
+      "Gene ID",
+      "Description",
+    ]);
+    expect(
+      formatTableAsTSV(
+        v1Message.tableHeaders,
+        v1Message.content,
+        v1Message.original
+      )
+    ).toBe(
+      [
+        "Gene ID\tGene ID\tDescription",
+        'Os01g0100100\tLOC_Os01g01010\t"line1\nline2"',
+        "Os03g0100200\t\tmissing RGAP",
+      ].join("\n")
+    );
+    expect(
+      formatTableAsTSV(
+        v2Message.tableHeaders,
+        v2Message.content,
+        v2Message.original
+      )
+    ).toBe(
+      formatTableAsTSV(
+        v1Message.tableHeaders,
+        v1Message.content,
+        v1Message.original
+      )
+    );
+  });
+
+  it.each([
+    "failed",
+    "timed_out",
+    "cancelled",
+    "partial",
+    "waiting_input",
+  ] as const)(
+    "hydrates V2 execution terminal/waiting status (%s) over a stale running message status",
+    async (execStatus) => {
+      const isWaiting = execStatus === "waiting_input";
+      mockGetConversationHistoryV2.mockResolvedValueOnce(
+        buildApiEnvelope<ConversationHistoryV2>({
+          schema_version: 2,
+          conversation_id: "d1-status",
+          messages: [
+            {
+              message_id: "msg-status",
+              conversation_id: "d1-status",
+              message_index: 0,
+              execution_id: "turn-status",
+              source_message_id: "msg-status",
+              type: "assistant",
+              role: "assistant",
+              visibility: "user",
+              content_revision: 0,
+              content_offset: 0,
+              content_length: 0,
+              content_sha256: "c".repeat(64),
+              content: "",
+              references: [],
+              status: "running",
+              occurred_at: "2026-09-18T00:00:01Z",
+            },
+          ],
+          executions: [
+            {
+              execution_id: "turn-status",
+              user_message_id: "msg-user-status",
+              assistant_message_id: "msg-status",
+              status: execStatus,
+              event_cursor: 1,
+              projection_revision: 1,
+              content_revision: 0,
+              content_offset: 0,
+              tracking_health: "healthy",
+              stale: false,
+              projection: {
+                schema_version: 2,
+                execution_id: "turn-status",
+                agent_slug: "chat",
+                status: execStatus,
+                latest_seq: 1,
+                output_revision: 0,
+                output_offset: 0,
+                operation_revision: 0,
+                operations: [],
+                execution_stage: null,
+                tracking_health: "healthy",
+                active_span_ids: [],
+                todo_declared: false,
+                todos: [],
+                results: [],
+                targets: [],
+                failed_work_unit_ids: [],
+                warnings: [],
+                input_required: isWaiting
+                  ? {
+                      surface_id: "surf-1",
+                      widget: "confirm",
+                      action_revision: 1,
+                    }
+                  : null,
+                context_stage: null,
+                terminal: isWaiting
+                  ? null
+                  : {
+                      status: execStatus,
+                      event_id: "evt-term",
+                      result_revision: 0,
+                    },
+              },
+              events: [],
+            },
+          ],
+        })
+      );
+
+      await makeComposable({ orderedHistory: true }).selectChat("d1-status");
+
+      const assistant = messageAt("d1-status", 0, `V2 ${execStatus} message`);
+      expect(assistant.status).toBe(execStatus);
+    }
+  );
 });

@@ -1,5 +1,14 @@
 <script lang="ts">
 import { normalizePositiveTaskRowId } from "@/api/task";
+import {
+  decodeClaimEvidenceList,
+  referenceListPlainText as formatReferenceListPlainText,
+  resolveClaimEvidenceRefIndex,
+  type ClaimEvidenceItem,
+} from "@/utils/citation-presentation";
+import { buildDisplayReferences as buildCopyDisplayReferences } from "@/utils/reference-renderer";
+import { messagePlainText as extractMessagePlainText } from "./messageTypes";
+import { artifactPresentationForMessage as resolveArtifactPresentation } from "./utils/artifact-policy";
 import type {
   Chat as ChatRecord,
   ChatMessage as ChatMessageRecord,
@@ -67,6 +76,50 @@ export function deepGenomeRenderingFileId(
   } catch {
     return undefined;
   }
+}
+
+export function formatClaimEvidencePlainText(
+  items: readonly ClaimEvidenceItem[] | undefined,
+  docListLength: number
+): string {
+  const normalized = decodeClaimEvidenceList(items) ?? [];
+  if (normalized.length === 0) return "";
+  const lines = normalized.map((item) => {
+    const docLabel = item.doc_id || "unknown";
+    const docPart = item.version ? `${docLabel} (${item.version})` : docLabel;
+    const locatorPart = item.locator ? ` @ ${item.locator}` : "";
+    const refIndex = resolveClaimEvidenceRefIndex(item, docListLength);
+    const refPart = refIndex !== undefined ? ` | ref [${refIndex}]` : "";
+    const excerptPart =
+      !item.excerpt_redacted && item.evidence_excerpt
+        ? ` | ${item.evidence_excerpt}`
+        : "";
+    return `- [${item.claim_id}] ${item.text} | ${item.relation} | ${docPart}${locatorPart}${refPart}${excerptPart}`;
+  });
+  return `\nClaims & Evidence:\n${lines.join("\n")}`;
+}
+
+export function formatMessageWithDocsForCopy(
+  message: ChatMessageRecord,
+  index: number
+): string {
+  const docs =
+    message.doc_list && message.doc_list.length > 0
+      ? formatReferenceListPlainText(
+          buildCopyDisplayReferences(message.doc_list, `copy-${index + 1}`)
+        )
+      : "";
+  const claims = formatClaimEvidencePlainText(
+    message.claim_evidence,
+    message.doc_list?.length ?? 0
+  );
+  return (
+    (resolveArtifactPresentation(message)?.report ??
+      extractMessagePlainText(message)) +
+    (docs && docs !== "" ? "\nReferences:\n" : "") +
+    docs +
+    claims
+  );
 }
 </script>
 <template>
@@ -975,9 +1028,8 @@ import {
   safeParse,
   upsertPendingChatListEntry,
 } from "@/utils/pending-chat";
-import { referenceListPlainText } from "@/utils/citation-presentation";
-import { buildDisplayReferences } from "@/utils/reference-renderer";
 import { messagePlainText } from "./messageTypes";
+import { formatTableAsTSV } from "./utils/format";
 import { parentRowIdForDialogue } from "./utils/chat-parent-row";
 import { messageActionCapabilities } from "./utils/message-action-capabilities";
 import {
@@ -3130,18 +3182,7 @@ const setTourInputTarget = (el: HTMLElement | null) => {
 // vue-tsc can mis-map a local const declared inside a multi-statement template
 // arrow function onto the component instance — see the @copy handler wiring below)
 const copyMessageWithDocs = (message: ChatMessage, index: number) => {
-  const docs =
-    message.doc_list && message.doc_list.length > 0
-      ? referenceListPlainText(
-          buildDisplayReferences(message.doc_list, `copy-${index + 1}`)
-        )
-      : "";
-  const text =
-    (artifactPresentationForMessage(message)?.report ??
-      messagePlainText(message)) +
-    (docs && docs !== "" ? "\nReferences:\n" : "") +
-    docs;
-  fallbackCopyText(text, index + 1);
+  fallbackCopyText(formatMessageWithDocsForCopy(message, index), index + 1);
 };
 
 const handleMessageCopy = (message: ChatMessage, index: number) => {
@@ -3150,7 +3191,10 @@ const handleMessageCopy = (message: ChatMessage, index: number) => {
     return;
   }
   if (message.tableHeaders) {
-    fallbackCopyText(message.original ?? "", index + 1);
+    fallbackCopyText(
+      formatTableAsTSV(message.tableHeaders, message.content, message.original),
+      index + 1
+    );
     return;
   }
   copyMessageWithDocs(message, index);

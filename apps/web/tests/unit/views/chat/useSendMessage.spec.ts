@@ -528,6 +528,79 @@ describe("useSendMessage", () => {
     const message = messagesFor(getChatState("A"), "canonical output")[1];
     expect(message.content).toBe("Answer [3].");
     expect(message.doc_list).toEqual([doc, { citation: null }, doc]);
+    expect(message.claim_evidence).toBeUndefined();
+  });
+
+  it("decodes and deduplicates claim_evidence on blocking cited responses while stripping redacted excerpts", async () => {
+    const doc = {
+      citation: {
+        runs: [{ text: "Canonical blocking source" }],
+        links: [{ label: "Article", href: "https://doi.org/10.1000/blocking" }],
+      },
+    };
+    stateFor("A").messageInput = "Find claim evidence";
+    mockGetQueryAbortable.mockResolvedValueOnce(
+      invalidInput<ApiEnvelope<DecodedQueryData>>({
+        data: {
+          tool_name: "KnowledgeAgent",
+          answer: JSON.stringify({
+            content: "Answer [1].",
+            doc_list: [doc],
+            claim_evidence: [
+              {
+                claim_id: "c1",
+                claim_text: "ABA induces stomatal closure.",
+                doc_id: "doc-1",
+                version: "v1",
+                locator: "sec. 1",
+                relation: "supports",
+                evidence_excerpt: "Protected excerpt",
+                excerpt_redacted: true,
+                ref_index: 1,
+              },
+              {
+                claim_id: "c1",
+                text: "ABA induces stomatal closure.",
+                doc_id: "doc-1",
+                version: "v1",
+                locator: "sec. 2",
+                relation: "conflicts",
+                evidence_excerpt: "Public counter-evidence",
+              },
+            ],
+          }),
+          id: "claim-message",
+          status: "SUCCEEDED",
+        },
+      })
+    );
+    await makeComposable().sendMessage();
+    const message = messagesFor(
+      getChatState("A"),
+      "blocking claim evidence"
+    )[1];
+    expect(message.claim_evidence).toEqual([
+      {
+        claim_id: "c1",
+        text: "ABA induces stomatal closure.",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 1",
+        relation: "supports",
+        excerpt_redacted: true,
+        ref_index: 1,
+      },
+      {
+        claim_id: "c1",
+        text: "ABA induces stomatal closure.",
+        doc_id: "doc-1",
+        version: "v1",
+        locator: "sec. 2",
+        relation: "conflicts",
+        evidence_excerpt: "Public counter-evidence",
+      },
+    ]);
+    expect(message.claim_evidence?.[0]).not.toHaveProperty("evidence_excerpt");
   });
 
   it("happy path: pushes user+assistant messages, clears input/files, resets isSending, syncs reaction", async () => {
@@ -1405,6 +1478,24 @@ describe("useSendMessage", () => {
       expect(chatList.value[0].dialogue_id).toBe(tempId);
       expect(state.fileList).toHaveLength(1);
       expect(state.selectedAgent).toBe("DataAgent");
+    });
+
+    it("cleans up optimistic executionRuns and selectedExecutionRunId on an invalid HTTP 200 envelope", async () => {
+      const { admission, sending, id, state } = await startAdmission();
+      admission.resolve(
+        invalidInput<ApiEnvelope<DecodedQueryData>>({
+          code: 0,
+          data: null,
+        })
+      );
+      await sending;
+
+      expect(state.executionRuns[id]).toBeUndefined();
+      expect(state.selectedExecutionRunId).toBeNull();
+      expect(state.pendingTurnId).toBeNull();
+      expect(state.pendingTurnFingerprint).toBeNull();
+      expect(mockClearPendingChat).toHaveBeenCalledWith(tempId);
+      expect(state.isSending).toBe(false);
     });
 
     async function sendV2(overrides: Partial<DecodedQueryData>) {
@@ -3663,5 +3754,51 @@ describe("useSendMessage", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("preserves both rice IDs across duplicate headers, null cells, and multiline values on DataAgent response", async () => {
+    const state = stateFor("A");
+    state.mode = "expert";
+    state.selectedAgent = "DataAgent";
+    const rawTable = JSON.stringify({
+      title: "Rice dual IDs",
+      headers: ["Gene ID", "Gene ID", "Description"],
+      rows: [
+        ["Os01g0100100", "LOC_Os01g01010", "line1\nline2"],
+        ["Os03g0100200", null, "missing RGAP"],
+      ],
+    });
+    mockGetQueryAbortable.mockResolvedValueOnce(
+      invalidInput<ApiEnvelope<DecodedQueryData>>({
+        data: {
+          tool_name: "DataAgent",
+          answer: rawTable,
+          status: "SUCCEEDED",
+          id: "88",
+        },
+      })
+    );
+
+    await makeComposable().sendMessage();
+
+    const message = lastMessageFor(state, "DataAgent dual rice IDs");
+    expect(message.tableCaption).toBe("Rice dual IDs");
+    expect(message.tableHeaders?.map((h) => h.label)).toEqual([
+      "Gene ID",
+      "Gene ID",
+      "Description",
+    ]);
+    expect(new Set(message.tableHeaders?.map((h) => h.prop)).size).toBe(3);
+    const rows = message.content as Array<Record<string, unknown>>;
+    expect(message.tableHeaders?.map((h) => rows[0]?.[h.prop])).toEqual([
+      "Os01g0100100",
+      "LOC_Os01g01010",
+      "line1\nline2",
+    ]);
+    expect(message.tableHeaders?.map((h) => rows[1]?.[h.prop])).toEqual([
+      "Os03g0100200",
+      "",
+      "missing RGAP",
+    ]);
   });
 });

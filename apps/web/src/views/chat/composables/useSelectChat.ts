@@ -13,13 +13,17 @@ import type {
 import { normalizeChatContextNotice } from "../types";
 import { parseMessageWithFiles } from "../utils/message-parse";
 import {
-  convertToTableData,
   decodeCitationDocuments,
   decodeTableMessagePresentation,
   decodeTableDataInput,
   optionalStringValue,
   parseAgentAnswer,
+  tablePresentationFromInput,
 } from "../utils/format";
+import {
+  decodeClaimEvidenceList,
+  deduplicateClaimEvidence,
+} from "@/utils/citation-presentation";
 import { readServerFile } from "../utils/agent-log";
 import { getAnswerCheck, getConversationHistoryV2 } from "@/api/chat";
 import { normalizePositiveTaskRowId } from "@/api/task";
@@ -321,11 +325,22 @@ function mergeLiveA2uiMessages(
             status: liveMessage.status,
             executionRun: liveMessage.executionRun,
             tableHeaders: liveMessage.tableHeaders,
+            ...(liveMessage.tableCaption
+              ? { tableCaption: liveMessage.tableCaption }
+              : {}),
             original: liveMessage.original,
           }
         : {}),
       ...(liveMessage.doc_list?.length
         ? { doc_list: liveMessage.doc_list }
+        : {}),
+      ...(liveMessage.claim_evidence?.length
+        ? {
+            claim_evidence: deduplicateClaimEvidence([
+              ...(message.claim_evidence ?? []),
+              ...liveMessage.claim_evidence,
+            ]),
+          }
         : {}),
       ...(liveA2uiIsOpen
         ? {
@@ -498,6 +513,7 @@ export function useSelectChat(opts: {
             item.role === "assistant"
               ? decodeTableMessagePresentation(item.content)
               : undefined;
+          const claimEvidence = decodeClaimEvidenceList(item.claim_evidence);
           return {
             role: item.role,
             content: table?.content ?? item.content,
@@ -513,6 +529,9 @@ export function useSelectChat(opts: {
             contentOffset: item.content_offset,
             contentLength: item.content_length,
             doc_list: decodeCitationDocuments(item.references),
+            ...(claimEvidence === undefined
+              ? {}
+              : { claim_evidence: claimEvidence }),
             ...(table ?? {}),
             instantMessage: false,
             showLog: false,
@@ -565,6 +584,13 @@ export function useSelectChat(opts: {
             run.agentSlug
           );
           assistant.executionRun = run;
+          if (run.terminal?.status) {
+            assistant.status = run.terminal.status;
+          } else if (!run.terminal && run.status === "waiting_input") {
+            assistant.status = "waiting_input";
+          } else if (!assistant.status && run.status) {
+            assistant.status = run.status;
+          }
           if (toolName) assistant.tool_name = toolName;
           const botProjection = toolName
             ? executionReportProjection(run, toolName, run.outputText)
@@ -572,6 +598,16 @@ export function useSelectChat(opts: {
           if (botProjection) assistant.botProjection = botProjection;
           if (run.routeReasonCode) {
             assistant.route_reason_code = run.routeReasonCode;
+          }
+          if (run.claimEvidence !== undefined) {
+            if (run.claimEvidence.length > 0) {
+              assistant.claim_evidence = deduplicateClaimEvidence([
+                ...(assistant.claim_evidence ?? []),
+                ...run.claimEvidence,
+              ]);
+            } else if (assistant.claim_evidence === undefined) {
+              assistant.claim_evidence = [];
+            }
           }
         }
         executionRuns[execution.execution_id] = run;
@@ -841,6 +877,9 @@ export function useSelectChat(opts: {
                   item.tool_name === "BriefGeneAgent"
                 ) {
                   const contentData = parseAgentAnswer(item.answer);
+                  const claimEvidence = decodeClaimEvidenceList(
+                    contentData.claim_evidence ?? item.claim_evidence
+                  );
                   // log the doc_list data
                   messages.push({
                     role: "assistant",
@@ -849,6 +888,9 @@ export function useSelectChat(opts: {
                       optionalStringValue(contentData, "content") ||
                       item.answer,
                     doc_list: decodeCitationDocuments(contentData.doc_list),
+                    ...(claimEvidence === undefined
+                      ? {}
+                      : { claim_evidence: claimEvidence }),
                     status: item?.status || "",
                     upload_path: item?.upload_path || "",
                     download_path: item?.download_path || "",
@@ -867,21 +909,17 @@ export function useSelectChat(opts: {
                   });
                 } else if (item.tool_name === "DataAgent") {
                   const contentData = parseAgentAnswer(item.answer);
-                  const tableInput = decodeTableDataInput(contentData);
-                  const tableData = convertToTableData(tableInput);
+                  const table = tablePresentationFromInput(
+                    decodeTableDataInput(contentData),
+                    item.answer
+                  );
                   messages.push({
                     role: "assistant",
                     ...assistantMetadata,
-                    content: tableData,
-                    tableHeaders: tableInput.headers.map((header: string) => ({
-                      prop: header.replace(/\s+/g, "_").toLowerCase(),
-                      label: header,
-                    })),
-                    tableCaption: tableInput.title,
+                    ...table,
                     status: item?.status || "",
                     upload_path: item?.upload_path || "",
                     download_path: item?.download_path || "",
-                    original: item.answer,
                     id: item.id,
                     tool_name: item.tool_name,
                     followUpQuestions: decodeFollowUpQuestions(
@@ -920,15 +958,21 @@ export function useSelectChat(opts: {
                   });
                 } else if (item.tool_name === "DeepGenomeAgent") {
                   const contentData = parseAgentAnswer(item.answer);
+                  const claimEvidence = decodeClaimEvidenceList(
+                    contentData.claim_evidence ?? item.claim_evidence
+                  );
 
                   // create the message object
-                  const deepGenomeMessage = {
+                  const deepGenomeMessage: ChatMessage = {
                     role: "assistant",
                     ...assistantMetadata,
                     content:
                       optionalStringValue(contentData, "content") ||
                       item.answer,
                     doc_list: decodeCitationDocuments(contentData.doc_list),
+                    ...(claimEvidence === undefined
+                      ? {}
+                      : { claim_evidence: claimEvidence }),
                     status: item?.status || "",
                     upload_path: item?.upload_path || "",
                     id: item.id,
@@ -1067,6 +1111,18 @@ export function useSelectChat(opts: {
               item.route_reason_code
             ) {
               lastMessage.route_reason_code = item.route_reason_code;
+            }
+            if (
+              lastMessage?.role === "assistant" &&
+              lastMessage.claim_evidence === undefined &&
+              item.claim_evidence !== undefined
+            ) {
+              const claimEvidence = decodeClaimEvidenceList(
+                item.claim_evidence
+              );
+              if (claimEvidence !== undefined) {
+                lastMessage.claim_evidence = claimEvidence;
+              }
             }
             if (resultArchiveV1) {
               messages

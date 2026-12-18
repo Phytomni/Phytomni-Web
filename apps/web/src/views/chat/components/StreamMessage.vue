@@ -46,11 +46,21 @@
       hydrates from the stored answer. A blocks-only message without doc_list
       still has no safe citation targets — do not invent rows here.
     -->
+    <ClaimEvidencePanel
+      v-if="claimEvidence && claimEvidence.length > 0"
+      ref="claimEvidencePanelRef"
+      :claim-evidence="claimEvidence"
+      :references-count="references?.length ?? 0"
+      :ns="claimEvidenceNs"
+      @focus-reference="handleFocusReference"
+    />
     <CitationReferenceList
       v-if="references && references.length > 0"
       ref="referenceListRef"
       :references="references"
+      :claim-evidence="claimEvidence"
       :ns="citationNs"
+      @focus-claim="handleFocusClaim"
     />
   </div>
 </template>
@@ -59,6 +69,10 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import CitationReferenceList from "@/components/CitationReferenceList.vue";
+import ClaimEvidencePanel, {
+  sanitizeClaimAnchorPart,
+} from "@/components/ClaimEvidencePanel.vue";
+import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
 import ChatActivity from "./ChatActivity.vue";
 import MarkdownBlock from "./blocks/MarkdownBlock.vue";
 import ReasoningBlock from "./blocks/ReasoningBlock.vue";
@@ -81,6 +95,8 @@ const props = withDefaults(
     ns?: string;
     /** Live phyto.references rows (message.doc_list); render only when nonempty. */
     references?: readonly unknown[];
+    /** Normalized claim-to-evidence verification rows. */
+    claimEvidence?: readonly ClaimEvidenceItem[];
     /** Server message id when present (preferred Activity identity). */
     messageId?: string;
     /** Runtime-only request-key stamp on the streaming placeholder. */
@@ -116,23 +132,38 @@ const emit = defineEmits<{
   "citation-activate": [activation: ScientificCitationActivation];
 }>();
 
-// Defense in depth: never pass a non-empty ns to markdown/reasoning (or the
-// reference list) unless real reference rows exist — avoids dead #mN-ref-K
-// anchors when a caller supplies ns without references.
-const citationNs = computed(() =>
-  props.references && props.references.length ? (props.ns ?? "") : ""
-);
-
 const messageKey = computed(() =>
   resolveMessagePresentationKey({
     id: props.messageId,
     streamPresentationKey: props.streamPresentationKey,
   })
 );
+const fallbackNs = computed(() => {
+  if (!messageKey.value) return "stream";
+  const sanitized = sanitizeClaimAnchorPart(messageKey.value).slice(0, 250);
+  return sanitized ? `msg-${sanitized}` : "stream";
+});
+
+// Defense in depth: never pass a non-empty ns to markdown/reasoning (or the
+// reference list) unless real reference rows exist — avoids dead #mN-ref-K
+// anchors when a caller supplies ns without references. When references DO
+// exist and ns is omitted, align citationNs and claimEvidenceNs on fallbackNs
+// so claim-to-reference badges and anchors match.
+const citationNs = computed(() =>
+  props.references && props.references.length
+    ? props.ns?.trim() || fallbackNs.value
+    : ""
+);
+const claimEvidenceNs = computed(
+  () => citationNs.value || props.ns?.trim() || fallbackNs.value
+);
 
 const presentationItems = computed(() => buildPresentationItems(props.blocks));
 const referenceListRef = ref<{
   focusReferences(indices: readonly number[]): boolean;
+} | null>(null);
+const claimEvidencePanelRef = ref<{
+  focusClaimByAnchorId(anchorId: string): boolean;
 } | null>(null);
 
 const renderer = (type: string) => resolveBlockRenderer(type);
@@ -154,6 +185,16 @@ function onCitationActivate(activation: ScientificCitationActivation) {
     referenceListRef.value?.focusReferences(activation.indices);
   }
   emit("citation-activate", activation);
+}
+
+function handleFocusReference(refIndex: number) {
+  if (citationNs.value) {
+    referenceListRef.value?.focusReferences([refIndex]);
+  }
+}
+
+function handleFocusClaim(anchorId: string) {
+  claimEvidencePanelRef.value?.focusClaimByAnchorId(anchorId);
 }
 
 function activityStateKeyFor(startIndex: number): string | null {

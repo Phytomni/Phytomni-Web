@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ChatMessageActions from "@/views/chat/components/ChatMessageActions.vue";
+import {
+  formatClaimEvidencePlainText,
+  formatMessageWithDocsForCopy,
+} from "@/views/chat/ChatView.vue";
 import { messageActionCapabilities } from "@/views/chat/utils/message-action-capabilities";
 import type { ChatMessage } from "@/views/chat/types";
 import { mountWithApp } from "../helpers/test-app-context";
@@ -414,5 +418,93 @@ describe("ChatMessageActions", () => {
       /message\.tool_name === "AnalystAgent"[\s\S]*primaryExecutionActivitySurface/
     );
     expect(INDEX_SOURCE).not.toMatch(/toggleLogView/);
+  });
+
+  it("hides reactions and generated downloads on failed persisted rows while keeping copy and retry refresh", () => {
+    const failedRow = mountActionsForMessage({
+      role: "assistant",
+      content: "Execution failed",
+      id: "43",
+      status: "FAILED",
+      tool_name: "DataAgent",
+    });
+
+    expect(failedRow.find('[data-testid="action-copy"]').exists()).toBe(true);
+    expect(failedRow.find('[data-testid="action-refresh"]').exists()).toBe(
+      true
+    );
+    expect(failedRow.find('[data-testid="action-like"]').exists()).toBe(false);
+    expect(failedRow.find('[data-testid="action-dislike"]').exists()).toBe(
+      false
+    );
+    expect(
+      failedRow.find('[data-testid="action-generated-download"]').exists()
+    ).toBe(false);
+  });
+
+  it("formats DataAgent table copy as TSV in ChatView handleMessageCopy instead of raw JSON", () => {
+    expect(INDEX_SOURCE).toMatch(/formatTableAsTSV\s*\(/);
+    expect(INDEX_SOURCE).not.toMatch(
+      /if\s*\(message\.tableHeaders\)\s*\{\s*fallbackCopyText\(\s*message\.original/
+    );
+  });
+
+  it("retains inline citations, references, and non-redacted claim_evidence while omitting redacted excerpts on copy", () => {
+    const docListMessage: ChatMessage = {
+      role: "assistant",
+      content: "Cold tolerance improves [1].",
+      doc_list: [
+        {
+          citation: {
+            runs: [{ text: "Zhang et al. 2025" }],
+            links: [
+              { label: "PubMed", href: "https://pubmed.ncbi.nlm.nih.gov/123/" },
+            ],
+          },
+        },
+      ],
+    };
+
+    expect(formatMessageWithDocsForCopy(docListMessage, 0)).toBe(
+      "Cold tolerance improves [1].\nReferences:\n1. Zhang et al. 2025\nPubMed: https://pubmed.ncbi.nlm.nih.gov/123/"
+    );
+    expect(formatClaimEvidencePlainText(undefined, 1)).toBe("");
+
+    const withClaims: ChatMessage = {
+      ...docListMessage,
+      claim_evidence: [
+        {
+          claim_id: "c1",
+          text: "OsDREB1A induces cold tolerance.",
+          doc_id: "doc-1",
+          version: "v2",
+          locator: "Section 2.1",
+          relation: "supports",
+          evidence_excerpt: "Public verified excerpt.",
+          ref_index: 1,
+        },
+        {
+          claim_id: "c2",
+          text: "Restricted detail.",
+          doc_id: "doc-2",
+          locator: "Table 4",
+          relation: "related",
+          excerpt_redacted: true,
+          evidence_excerpt: "SECRET_EXCERPT_MUST_NOT_LEAK",
+        },
+      ],
+    };
+
+    const copied = formatMessageWithDocsForCopy(withClaims, 0);
+    expect(copied).toContain("Cold tolerance improves [1].");
+    expect(copied).toContain("References:\n1. Zhang et al. 2025");
+    expect(copied).toContain("Claims & Evidence:");
+    expect(copied).toContain(
+      "- [c1] OsDREB1A induces cold tolerance. | supports | doc-1 (v2) @ Section 2.1 | ref [1] | Public verified excerpt."
+    );
+    expect(copied).toContain(
+      "- [c2] Restricted detail. | related | doc-2 @ Table 4"
+    );
+    expect(copied).not.toContain("SECRET_EXCERPT_MUST_NOT_LEAK");
   });
 });
