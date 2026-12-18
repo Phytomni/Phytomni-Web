@@ -796,13 +796,18 @@ func (ps *Service) DownloadObsRenderingFile(ctx context.Context, username string
 			}
 		}
 	}
+	answer, err := ps.normalizeAndRedactCitationAnswerForTool(ctx, username, questionAgentLog.ToolName, questionAgentLog.Answer)
+	if err != nil {
+		return nil, "", err
+	}
 	agent, err := document_format.NewAgentWithOptions(questionAgentLog.ToolName, document_format.AgentOptions{
-		FetchImage: newDocumentImageFetcher(ctx, questionAgentLog),
-		FontDir:    viper.GetString("document_export.font_dir"),
+		FetchImage:           newDocumentImageFetcher(ctx, questionAgentLog),
+		FontDir:              viper.GetString("document_export.font_dir"),
+		CanViewSourceExcerpt: ps.sourceExcerptPolicy(ctx, username),
 	})
 	if err != nil {
 		return nil, "", err
 	}
 
-	return agent.Download(format, questionAgentLog.Answer)
+	return agent.Download(format, answer)
 }

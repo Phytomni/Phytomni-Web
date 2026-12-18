@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
 
@@ -76,14 +77,23 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 		return nil, err
 	}
 	for index := range history.Messages {
-		if history.Messages[index].References == nil {
-			continue
+		if history.Messages[index].References != nil {
+			references, err := decodeProjectedCitationReferences(history.Messages[index].References)
+			if err != nil {
+				return nil, err
+			}
+			history.Messages[index].References = references
 		}
-		references, err := decodeProjectedCitationReferences(history.Messages[index].References)
-		if err != nil {
-			return nil, err
+		if strings.TrimSpace(history.Messages[index].ClaimEvidenceJSON) != "" {
+			claims, err := citation.NormalizeClaimEvidenceRows(json.RawMessage(history.Messages[index].ClaimEvidenceJSON))
+			if err != nil {
+				return nil, err
+			}
+			redacted := citation.RedactClaimEvidence(claims, ps.sourceExcerptPolicy(ctx, username))
+			if len(redacted) > 0 {
+				history.Messages[index].ClaimEvidence = redacted
+			}
 		}
-		history.Messages[index].References = references
 	}
 	var admissions []model.QuestionAgentExecutionAdmission
 	if err := model.DB(ctx).WithContext(ctx).
@@ -111,7 +121,7 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 			if event.ExecutionID != admission.ExecutionID || event.EventID != row.EventID || event.Seq != row.Seq {
 				return nil, errors.New("persisted execution event identity mismatch")
 			}
-			if err := normalizeProjectedEventCitationReferences(&event); err != nil {
+			if err := normalizeProjectedEventCitationReferencesWithPolicy(&event, ps.sourceExcerptPolicy(ctx, username)); err != nil {
 				return nil, err
 			}
 			events = append(events, event)

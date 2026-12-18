@@ -31,6 +31,9 @@ const (
 type canonicalMessageExecutionCommand struct {
 	SchemaVersion      int                           `json:"schema_version"`
 	ExecutionID        string                        `json:"execution_id"`
+	SubmissionID       string                        `json:"submission_id,omitempty"`
+	WebRequestID       string                        `json:"web_request_id,omitempty"`
+	Pipeline           string                        `json:"pipeline,omitempty"`
 	OwnerRef           string                        `json:"owner_ref"`
 	AuditUserID        int64                         `json:"audit_user_id,omitempty"`
 	FingerprintVersion int                           `json:"fingerprint_version"`
@@ -251,12 +254,21 @@ func (ps *Service) admitExecutionCommand(
 	if username == "" || !serviceClientTurnIDPattern.MatchString(in.ClientTurnID) || agentSlug == "" {
 		return nil, ErrInvalidClientTurnID
 	}
+	ctx, webReqID := EnsureWebRequestID(ctx)
+	pipeline := ReliabilityPipelineFromContext(ctx)
+	if pipeline == "" {
+		pipeline = ReliabilityPipelineV2
+	}
+	submissionID := SubmissionIDForExecution(username, in.ClientTurnID)
 	baseCommand, err := canonicalExecutionCommand(
 		username, in, target, agentSlug, permissions.AllowedTools, nil,
 	)
 	if err != nil {
 		return nil, err
 	}
+	baseCommand.SubmissionID = submissionID
+	baseCommand.WebRequestID = webReqID
+	baseCommand.Pipeline = pipeline
 	var admitted *v1Submission
 	err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		var existingAdmission model.QuestionAgentExecutionAdmission
@@ -268,6 +280,9 @@ func (ps *Service) admitExecutionCommand(
 			if existingAdmission.FingerprintVersion != baseCommand.FingerprintVersion ||
 				existingAdmission.RequestFingerprint != baseCommand.Fingerprint {
 				return ErrDuplicateClientTurn
+			}
+			if err := incrementReliabilityRetryTx(ctx, tx, username, in.ClientTurnID, webReqID); err != nil {
+				return err
 			}
 			if existingAdmission.TurnID != nil {
 				var turn model.ConversationTurnV2
@@ -396,6 +411,17 @@ func (ps *Service) admitExecutionCommand(
 			NextAttemptAt: now, CreatedAt: now, UpdatedAt: now,
 		}
 		if err := tx.WithContext(ctx).Create(&outbox).Error; err != nil {
+			return err
+		}
+		if err := upsertReliabilityAdmissionTx(ctx, tx, ReliabilityAdmissionInput{
+			SubmissionID:  submissionID,
+			WebRequestID:  webReqID,
+			ExecutionID:   in.ClientTurnID,
+			Pipeline:      pipeline,
+			Mode:          command.Mode,
+			RequestedTool: command.RequestedTool,
+			OccurredAt:    now,
+		}); err != nil {
 			return err
 		}
 		admitted.turn.Status = "admitted"

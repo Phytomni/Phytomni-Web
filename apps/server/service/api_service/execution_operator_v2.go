@@ -222,7 +222,17 @@ func settleStrandedExecution(ctx context.Context, tx *gorm.DB, admission model.Q
 		Updates(map[string]any{"status": "failed", "terminal_status": "failed", "terminal_at": now, "tracking_health": "degraded", "updated_at": now}).Error; err != nil {
 		return err
 	}
-	return tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
+	if err := tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
 		Where("user_name = ? AND execution_id = ? AND message_type = ?", admission.UserName, admission.ExecutionID, "assistant").
-		Updates(map[string]any{"status": "failed", "updated_at": now}).Error
+		Updates(map[string]any{"status": "failed", "updated_at": now}).Error; err != nil {
+		return err
+	}
+	return updateReliabilityLedgerTx(ctx, tx, ReliabilityLedgerUpdate{
+		Username:        admission.UserName,
+		ExecutionID:     admission.ExecutionID,
+		ComputeOutcome:  ReliabilityComputeFailed,
+		DeliveryOutcome: ReliabilityDeliveryFailed,
+		ErrorCode:       "stranded_failed",
+		OccurredAt:      now,
+	})
 }

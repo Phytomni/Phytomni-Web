@@ -8,6 +8,7 @@ import (
 
 	"phytomni-server/db"
 	rxBot "phytomni-server/external/bot"
+	"phytomni-server/model"
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
@@ -49,6 +50,9 @@ func setupExpertTestDB(t *testing.T) *gorm.DB {
 		if err := gdb.Exec(statement).Error; err != nil {
 			t.Fatalf("create permission table: %v", err)
 		}
+	}
+	if err := gdb.AutoMigrate(&model.ReliabilityLedgerRecord{}); err != nil {
+		t.Fatalf("migrate reliability ledger: %v", err)
 	}
 	for _, email := range []string{
 		"alice", "dan", "alice@x.com", "task27-expert@example.com",

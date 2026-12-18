@@ -2,13 +2,17 @@ package api_service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
 )
@@ -109,6 +113,9 @@ func setupExecutionRuntimeV2DB(t *testing.T) {
 	}
 	if err := gdb.AutoMigrate(&model.QuestionAgentExecutionEventV2{}); err != nil {
 		t.Fatalf("migrate execution event cache: %v", err)
+	}
+	if err := gdb.AutoMigrate(&model.ReliabilityLedgerRecord{}); err != nil {
+		t.Fatalf("migrate reliability ledger: %v", err)
 	}
 }
 
@@ -453,5 +460,50 @@ func TestTraceTargetsReuseCanonicalProjectionAndHistoryCache(t *testing.T) {
 	page, err := service.ExecutionEventsPageV2(ctx, owner, executionID, 0, 50)
 	if err != nil || page.Source != "web_cache" || len(page.Items) != 1 || page.Items[0].Target == nil || page.Items[0].Target.Kind != "trace" {
 		t.Fatalf("page=%#v err=%v", page, err)
+	}
+}
+
+func TestReconstructProjectedMessageDeduplicatesAndRedactsClaimEvidence(t *testing.T) {
+	setupExecutionRuntimeV2DB(t)
+	ctx := context.Background()
+	executionID := "turn-claim-chunks"
+	first := "part 1 "
+	second := "part 2"
+	full := first + second
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(full)))
+	msgID := "msg-claim-chunks"
+	payload1 := messageContentPayload(msgID, first, 1, 0, int64(len(full)), 0, 2, digest)
+	payload2 := messageContentPayload(msgID, second, 1, int64(len(first)), int64(len(full)), 1, 2, digest)
+	payload1["claim_evidence"] = []any{
+		map[string]any{"claim_id": "c1", "claim_text": "Claim 1", "doc_id": "doc-a", "locator": "sec. 1", "relation": "supports", "evidence_excerpt": "Secret 1"},
+	}
+	payload2["claim_evidence"] = []any{
+		map[string]any{"claim_id": "c1", "text": "Claim 1", "doc_id": "doc-a", "locator": "sec. 1", "relation": "supports", "evidence_excerpt": "Secret 1"},
+		map[string]any{"claim_id": "c1", "text": "Claim 1", "doc_id": "doc-a", "locator": "table 2", "relation": "conflicts", "evidence_excerpt": "Secret 2"},
+	}
+	events := []rxBot.ExecutionEventV2{
+		{SchemaVersion: 2, ExecutionID: executionID, EventID: "e1", Seq: 1, Type: "message.completed", Status: "succeeded", Source: "message", PublicPayload: payload1},
+		{SchemaVersion: 2, ExecutionID: executionID, EventID: "e2", Seq: 2, Type: "message.completed", Status: "succeeded", Source: "message", PublicPayload: payload2},
+	}
+	projected, err := reconstructProjectedMessage(events, executionID, msgID)
+	if err != nil {
+		t.Fatalf("reconstructProjectedMessage failed: %v", err)
+	}
+	if len(projected.ClaimEvidence) != 2 {
+		t.Fatalf("expected 2 deduplicated claims across chunks, got %#v", projected.ClaimEvidence)
+	}
+	for _, item := range projected.ClaimEvidence {
+		if item.EvidenceExcerpt != "" || !item.ExcerptRedacted {
+			t.Fatalf("projected claim_evidence leaked excerpt: %#v", item)
+		}
+	}
+	// Verify ClaimEvidenceJSON column exists in migrated SQLite table.
+	if !model.DB(ctx).Migrator().HasColumn(&model.ConversationMessageV2{}, "claim_evidence_json") {
+		t.Fatal("conversation_messages_v2 missing claim_evidence_json column")
+	}
+	var encoded []byte
+	encoded, err = json.Marshal(projected.ClaimEvidence)
+	if err != nil || len(encoded) == 0 || citation.ClaimRelationConflicts != projected.ClaimEvidence[1].Relation {
+		t.Fatalf("encoded=%s err=%v", encoded, err)
 	}
 }

@@ -133,6 +133,9 @@ func setupTestDB(t *testing.T) *gorm.DB {
 	if err := gdb.Exec(admissionDDL).Error; err != nil {
 		t.Fatalf("create execution admissions table: %v", err)
 	}
+	if err := gdb.AutoMigrate(&model.ReliabilityLedgerRecord{}); err != nil {
+		t.Fatalf("migrate reliability ledger: %v", err)
+	}
 	db.Set("phytomni-server", gdb)
 	return gdb
 }
@@ -1143,5 +1146,32 @@ func TestApplyBotProjectionToHistoryRowUsesFinalizingForPendingArchiveAfterSucce
 				t.Fatalf("row.Status = %q, want %q", row.Status, tc.wantStatus)
 			}
 		})
+	}
+}
+
+func TestApplyBotProjectionToHistoryRowRecoversAndRedactsClaimEvidence(t *testing.T) {
+	row := &model.QuestionAgentLog{
+		UserName:          "alice",
+		BotRunId:          "run-claim-placeholder",
+		BotReportRevision: 2,
+		ToolName:          "ReviewAgent",
+		Answer:            `{"content":"RUNNING","doc_list":[{"title":"Study"}],"claim_evidence":[{"claim_id":"c1","claim_text":"Claim 1","doc_id":"doc-1","locator":"sec. 1","relation":"supports","evidence_excerpt":"Unauthorized excerpt","ref_index":1}]}`,
+	}
+	projection := BotRunProjection{
+		RunID:          "run-claim-placeholder",
+		Agent:          "review",
+		Status:         "SUCCEEDED",
+		ReportRevision: 2,
+		FinalReport:    "Final synthesized report [1].",
+	}
+	applied, err := applyBotProjectionToHistoryRowWithFormatted(row, projection, nil)
+	if err != nil || !applied {
+		t.Fatalf("applyBotProjectionToHistoryRowWithFormatted applied=%v err=%v", applied, err)
+	}
+	if strings.Contains(row.Answer, "Unauthorized excerpt") {
+		t.Fatalf("recovered claim_evidence leaked unauthorized excerpt: %s", row.Answer)
+	}
+	if !strings.Contains(row.Answer, `"claim_evidence"`) || !strings.Contains(row.Answer, `"excerpt_redacted":true`) {
+		t.Fatalf("recovered claim_evidence missing redacted metadata: %s", row.Answer)
 	}
 }

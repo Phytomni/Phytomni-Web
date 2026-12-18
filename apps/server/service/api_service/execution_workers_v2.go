@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
 
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	rxLog "phytomni-server/log"
 	"phytomni-server/model"
@@ -236,10 +238,12 @@ func dispatchBackoff(attempt int) time.Duration {
 	return delay
 }
 
-func (ps *Service) settleDispatchFailure(
+func (ps *Service) settleDispatchFailureWithMeta(
 	ctx context.Context,
+	workerCtx context.Context,
 	row *model.QuestionAgentExecutionOutbox,
 	failure classifiedDispatchFailure,
+	botRequestID string,
 ) (string, error) {
 	now := time.Now().UTC()
 	state := string(failure.Classification)
@@ -291,11 +295,31 @@ func (ps *Service) settleDispatchFailure(
 				Updates(map[string]any{"status": "failed", "updated_at": now}).Error; err != nil {
 				return err
 			}
-			return tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
+			if err := tx.WithContext(ctx).Model(&model.ConversationMessageV2{}).
 				Where("user_name = ? AND execution_id = ? AND message_type = ?", row.UserName, row.ExecutionID, "assistant").
-				Updates(map[string]any{"status": "failed", "updated_at": now}).Error
+				Updates(map[string]any{"status": "failed", "updated_at": now}).Error; err != nil {
+				return err
+			}
 		}
-		return nil
+		ledgerCompute := ReliabilityComputeDegraded
+		ledgerDelivery := ReliabilityDeliveryPending
+		switch state {
+		case "rejected":
+			ledgerCompute = ReliabilityComputeFailed
+			ledgerDelivery = ReliabilityDeliveryFailed
+		case "reconcile":
+			ledgerCompute = ReliabilityComputeUnknown
+		}
+		return updateReliabilityLedgerTx(workerCtx, tx, ReliabilityLedgerUpdate{
+			Username:        row.UserName,
+			ExecutionID:     row.ExecutionID,
+			BotRequestID:    botRequestID,
+			MinAttemptIndex: row.Attempts,
+			ComputeOutcome:  ledgerCompute,
+			DeliveryOutcome: ledgerDelivery,
+			ErrorCode:       failure.Code,
+			OccurredAt:      now,
+		})
 	})
 	return state, err
 }
@@ -315,9 +339,9 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 		observeExecutionMetricV2(metricDispatchClaimed)
 		itemCtx := command.auditContext(ctx)
 		if command == nil {
-			state, settleErr := ps.settleDispatchFailure(itemCtx, row, classifiedDispatchFailure{
+			state, settleErr := ps.settleDispatchFailureWithMeta(itemCtx, ctx, row, classifiedDispatchFailure{
 				Classification: dispatchReject, Code: "poison_command", BoundaryState: dispatchBoundaryNotEntered,
-			})
+			}, "")
 			if settleErr != nil {
 				return stats, settleErr
 			}
@@ -329,9 +353,9 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 		}
 		arguments, err := botArgumentsForCommand(*command)
 		if err != nil {
-			state, settleErr := ps.settleDispatchFailure(itemCtx, row, classifiedDispatchFailure{
+			state, settleErr := ps.settleDispatchFailureWithMeta(itemCtx, ctx, row, classifiedDispatchFailure{
 				Classification: dispatchReject, Code: "invalid_command", BoundaryState: dispatchBoundaryNotEntered,
-			})
+			}, "")
 			if settleErr != nil {
 				return stats, settleErr
 			}
@@ -341,14 +365,14 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 			}
 			continue
 		}
-		response, _, err := ps.executionRuntimeClient().AdmitExecutionV2(ctx, rxBot.ExecutionAdmissionRequestV2{
+		response, meta, err := ps.executionRuntimeClient().AdmitExecutionV2(ctx, rxBot.ExecutionAdmissionRequestV2{
 			SchemaVersion: 2, OwnerRef: row.UserName, ExecutionID: row.ExecutionID,
 			FingerprintVersion: command.FingerprintVersion, Fingerprint: command.Fingerprint,
 			AgentSlug: command.AgentSlug, Arguments: arguments,
 		})
 		if err != nil {
 			failure := classifyDispatchFailure(err, dispatchBoundaryEntered)
-			state, settleErr := ps.settleDispatchFailure(itemCtx, row, failure)
+			state, settleErr := ps.settleDispatchFailureWithMeta(itemCtx, ctx, row, failure, meta.BotRequestID)
 			if settleErr != nil {
 				return stats, settleErr
 			}
@@ -385,9 +409,27 @@ func (ps *Service) DispatchExecutionOutboxOnce(ctx context.Context, workerID str
 				}).Error; err != nil {
 				return err
 			}
-			return tx.Model(&model.ConversationTurnV2{}).
+			if err := tx.Model(&model.ConversationTurnV2{}).
 				Where("user_name = ? AND execution_id = ? AND delete_at IS NULL", row.UserName, row.ExecutionID).
-				Updates(map[string]any{"status": response.Status, "updated_at": now}).Error
+				Updates(map[string]any{"status": response.Status, "updated_at": now}).Error; err != nil {
+				return err
+			}
+			return updateReliabilityLedgerTx(ctx, tx, ReliabilityLedgerUpdate{
+				SubmissionID:    command.SubmissionID,
+				Username:        row.UserName,
+				ExecutionID:     row.ExecutionID,
+				WebRequestID:    command.WebRequestID,
+				BotRunID:        response.RunID,
+				BotRequestID:    meta.BotRequestID,
+				Pipeline:        command.Pipeline,
+				Mode:            command.Mode,
+				RequestedTool:   command.RequestedTool,
+				SelectedTool:    sanitizeLedgerToolName(response.AgentSlug),
+				MinAttemptIndex: row.Attempts,
+				ComputeOutcome:  normalizeComputeOutcome(response.Status),
+				ClearErrorCode:  true,
+				OccurredAt:      now,
+			})
 		})
 		if err != nil {
 			return stats, err
@@ -407,15 +449,16 @@ func parseEventTime(value string) time.Time {
 }
 
 type projectedMessageContent struct {
-	MessageID   string
-	Text        string
-	Revision    int64
-	Offset      int64
-	TotalLength int64
-	ContentSHA  string
-	Complete    bool
-	SourceEvent *string
-	References  []model.ConversationCitationReferenceV2
+	MessageID     string
+	Text          string
+	Revision      int64
+	Offset        int64
+	TotalLength   int64
+	ContentSHA    string
+	Complete      bool
+	SourceEvent   *string
+	References    []model.ConversationCitationReferenceV2
+	ClaimEvidence []citation.ClaimEvidenceItem
 }
 
 type projectedMessageChunk struct {
@@ -458,6 +501,7 @@ func legacyDerivedAssistantMessageID(executionID string) string {
 
 func reconstructProjectedMessage(events []rxBot.ExecutionEventV2, executionID, expectedMessageID string) (*projectedMessageContent, error) {
 	chunksByRevision := map[int64]map[int64]projectedMessageChunk{}
+	claimEvidenceByRevision := map[int64][]citation.ClaimEvidenceItem{}
 	var latestRevision int64
 	var projectedMessageID string
 	var projectedReferences []model.ConversationCitationReferenceV2
@@ -510,6 +554,17 @@ func reconstructProjectedMessage(events []rxBot.ExecutionEventV2, executionID, e
 					return nil, err
 				}
 				projectedReferences = references
+			}
+			if rawClaims, present := payload["claim_evidence"]; present {
+				claims, err := decodeProjectedClaimEvidence(rawClaims)
+				if err != nil {
+					return nil, err
+				}
+				if len(claims) > 0 {
+					claimEvidenceByRevision[revision] = citation.DeduplicateClaimEvidence(
+						append(claimEvidenceByRevision[revision], claims...),
+					)
+				}
 			}
 		}
 		if !hasBase && hasOffset && !hasTotal && !hasIndex && !hasCount && !hasDigest {
@@ -577,7 +632,15 @@ func reconstructProjectedMessage(events []rxBot.ExecutionEventV2, executionID, e
 	if complete && fmt.Sprintf("%x", sha256.Sum256([]byte(text))) != digest {
 		return nil, errors.New("message content digest mismatch")
 	}
-	return &projectedMessageContent{MessageID: projectedMessageID, Text: text, Revision: latestRevision, Offset: offset, TotalLength: totalLength, ContentSHA: digest, Complete: complete, SourceEvent: finalEvent, References: projectedReferences}, nil
+	return &projectedMessageContent{MessageID: projectedMessageID, Text: text, Revision: latestRevision, Offset: offset, TotalLength: totalLength, ContentSHA: digest, Complete: complete, SourceEvent: finalEvent, References: projectedReferences, ClaimEvidence: claimEvidenceByRevision[latestRevision]}, nil
+}
+
+func decodeProjectedClaimEvidence(value any) ([]citation.ClaimEvidenceItem, error) {
+	normalized, err := rxBot.NormalizeExecutionClaimEvidenceV2(value)
+	if err != nil {
+		return nil, errors.New("invalid projected claim evidence")
+	}
+	return citation.RedactClaimEvidence(normalized, nil), nil
 }
 
 func decodeProjectedCitationReferences(value any) ([]model.ConversationCitationReferenceV2, error) {
@@ -599,18 +662,27 @@ func decodeProjectedCitationReferences(value any) ([]model.ConversationCitationR
 }
 
 func normalizeProjectedEventCitationReferences(event *rxBot.ExecutionEventV2) error {
+	return normalizeProjectedEventCitationReferencesWithPolicy(event, nil)
+}
+
+func normalizeProjectedEventCitationReferencesWithPolicy(event *rxBot.ExecutionEventV2, canViewSourceExcerpt func(docID string) bool) error {
 	if event == nil || (event.Type != "message.snapshot" && event.Type != "message.completed") {
 		return nil
 	}
-	references, present := event.PublicPayload["references"]
-	if !present {
-		return nil
+	if references, present := event.PublicPayload["references"]; present {
+		normalized, err := rxBot.NormalizeExecutionCitationReferencesV2(references)
+		if err != nil {
+			return err
+		}
+		event.PublicPayload["references"] = normalized
 	}
-	normalized, err := rxBot.NormalizeExecutionCitationReferencesV2(references)
-	if err != nil {
-		return err
+	if claims, present := event.PublicPayload["claim_evidence"]; present {
+		normalizedClaims, err := rxBot.NormalizeExecutionClaimEvidenceV2(claims)
+		if err != nil {
+			return err
+		}
+		event.PublicPayload["claim_evidence"] = citation.RedactClaimEvidence(normalizedClaims, canViewSourceExcerpt)
 	}
-	event.PublicPayload["references"] = normalized
 	return nil
 }
 
@@ -804,13 +876,17 @@ func validateProjectionSelection(
 }
 
 func (ps *Service) projectAdmission(worker context.Context, admission model.QuestionAgentExecutionAdmission, command *canonicalMessageExecutionCommand) error {
-	page, _, err := ps.executionRuntimeClient().GetExecutionEventsV2(worker, admission.UserName, admission.ExecutionID, admission.LatestCursor, 200)
+	page, pageMeta, err := ps.executionRuntimeClient().GetExecutionEventsV2(worker, admission.UserName, admission.ExecutionID, admission.LatestCursor, 200)
 	if err != nil {
 		return err
 	}
-	snapshot, _, err := ps.executionRuntimeClient().GetExecutionSnapshotV2(worker, admission.UserName, admission.ExecutionID)
+	snapshot, snapshotMeta, err := ps.executionRuntimeClient().GetExecutionSnapshotV2(worker, admission.UserName, admission.ExecutionID)
 	if err != nil {
 		return err
+	}
+	botRequestID := snapshotMeta.BotRequestID
+	if botRequestID == "" {
+		botRequestID = pageMeta.BotRequestID
 	}
 	if admission.BotRunID != nil && snapshot.RunID != "" && *admission.BotRunID != snapshot.RunID {
 		return errors.New("execution Bot correlation changed")
@@ -831,7 +907,7 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 	ctx := command.auditContext(worker)
 	err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		for index := range page.Items {
-			if err := normalizeProjectedEventCitationReferences(&page.Items[index]); err != nil {
+			if err := normalizeProjectedEventCitationReferencesWithPolicy(&page.Items[index], ps.sourceExcerptPolicy(worker, admission.UserName)); err != nil {
 				return err
 			}
 			event := page.Items[index]
@@ -945,6 +1021,14 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 					}
 					timelineUpdates["references_json"] = string(encodedReferences)
 				}
+				if len(messageContent.ClaimEvidence) > 0 {
+					redactedClaims := citation.RedactClaimEvidence(messageContent.ClaimEvidence, ps.sourceExcerptPolicy(worker, admission.UserName))
+					encodedClaims, err := json.Marshal(redactedClaims)
+					if err != nil {
+						return err
+					}
+					timelineUpdates["claim_evidence_json"] = string(encodedClaims)
+				}
 				timelineQuery = timelineQuery.Where("content_revision < ? OR (content_revision = ? AND content_offset <= ?)", messageContent.Revision, messageContent.Revision, messageContent.Offset)
 			}
 			result := timelineQuery.Session(&gorm.Session{}).Updates(timelineUpdates)
@@ -977,7 +1061,52 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 			}).Error; err != nil {
 			return err
 		}
-		return nil
+		botRunID := snapshot.RunID
+		if botRunID == "" && admission.BotRunID != nil {
+			botRunID = *admission.BotRunID
+		}
+		computeOutcome := normalizeComputeOutcome(status)
+		if snapshot.Terminal != nil && caughtUp && !settleContext {
+			computeOutcome = normalizeComputeOutcome(snapshot.Terminal.Status)
+			if botRunID == "" {
+				computeOutcome = ReliabilityComputeUnmatched
+			}
+		}
+		deliveryOutcome, deliveryErrCode := projectionDeliveryOutcomeV2(snapshot, messageContent, caughtUp)
+		selectedTool := projectionSelectedToolV2(snapshot, command)
+		humanIntervention := projectionHumanInterventionV2(snapshot, page, computeOutcome)
+		ledgerErrCode := deliveryErrCode
+		if computeOutcome == ReliabilityComputeUnmatched {
+			ledgerErrCode = "bot_run_unmatched"
+		} else if ledgerErrCode == "" && (computeOutcome == ReliabilityComputeFailed || computeOutcome == ReliabilityComputeTimedOut) && len(snapshot.Warnings) > 0 {
+			ledgerErrCode = sanitizeLedgerCode(snapshot.Warnings[0].Code)
+		}
+		var subID, webReqID, pipeline, mode, requestedTool string
+		if command != nil {
+			subID = command.SubmissionID
+			webReqID = command.WebRequestID
+			pipeline = command.Pipeline
+			mode = command.Mode
+			requestedTool = command.RequestedTool
+		}
+		return updateReliabilityLedgerTx(worker, tx, ReliabilityLedgerUpdate{
+			SubmissionID:      subID,
+			Username:          admission.UserName,
+			ExecutionID:       admission.ExecutionID,
+			WebRequestID:      webReqID,
+			BotRunID:          botRunID,
+			BotRequestID:      botRequestID,
+			Pipeline:          pipeline,
+			Mode:              mode,
+			RequestedTool:     requestedTool,
+			SelectedTool:      selectedTool,
+			ComputeOutcome:    computeOutcome,
+			DeliveryOutcome:   deliveryOutcome,
+			HumanIntervention: humanIntervention,
+			ErrorCode:         ledgerErrCode,
+			ClearErrorCode:    ledgerErrCode == "" && computeOutcome == ReliabilityComputeSucceeded && deliveryOutcome == ReliabilityDeliveryReady,
+			OccurredAt:        now,
+		})
 	})
 	if err != nil || !settleContext {
 		return err
@@ -1082,6 +1211,24 @@ func (ps *Service) ProjectExecutionsOnce(ctx context.Context) (ExecutionWorkerSt
 			_ = model.DB(command.auditContext(ctx)).Model(&model.QuestionAgentExecutionAdmission{}).
 				Where("user_name = ? AND execution_id = ? AND projection_lease_owner = ? AND projection_attempts = ?", admission.UserName, admission.ExecutionID, workerID, admission.ProjectionAttempts).
 				Updates(map[string]any{"tracking_health": "degraded", "projection_lease_owner": nil, "projection_lease_until": nil, "next_projection_at": time.Now().UTC().Add(dispatchBackoff(admission.ProjectionAttempts)), "updated_at": time.Now().UTC()}).Error
+			if admission.BotRunID == nil {
+				var apiErr *rxBot.APIError
+				if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+					_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+						Username:       admission.UserName,
+						ExecutionID:    admission.ExecutionID,
+						ComputeOutcome: ReliabilityComputeUnmatched,
+						ErrorCode:      "bot_run_unmatched",
+					})
+				} else {
+					_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+						Username:        admission.UserName,
+						ExecutionID:     admission.ExecutionID,
+						DeliveryOutcome: ReliabilityDeliveryDegraded,
+						ErrorCode:       "projection_retry_deferred",
+					})
+				}
+			}
 			stats.Error = fmt.Errorf("project %s: %w", admission.ExecutionID, err)
 			observeExecutionMetricV2(metricProjectionFailed)
 			continue

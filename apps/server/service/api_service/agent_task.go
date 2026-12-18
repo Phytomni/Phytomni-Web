@@ -1,6 +1,7 @@
 package api_service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,7 +71,7 @@ func (ps *Service) AsyncTaskList(ctx context.Context, username string, current, 
 		return nil, 0, 0, err
 	}
 	for _, v := range rows {
-		answer, err := normalizeCitationAnswerForTool(v.ToolName, v.Answer)
+		answer, err := ps.normalizeAndRedactCitationAnswerForTool(ctx, username, v.ToolName, v.Answer)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -157,7 +158,7 @@ func (ps *Service) AsyncTaskInfo(ctx context.Context, id int, username string) (
 	}
 
 	copy := *QuestionAgentLogList
-	copy.Answer, err = normalizeCitationAnswerForTool(copy.ToolName, copy.Answer)
+	copy.Answer, err = ps.normalizeAndRedactCitationAnswerForTool(ctx, username, copy.ToolName, copy.Answer)
 	if err != nil {
 		return nil, err
 	}
@@ -344,7 +345,7 @@ func (ps *Service) AnswerCheckWithMode(ctx context.Context, username string, dia
 		if row == nil {
 			continue
 		}
-		row.Answer, err = normalizeCitationAnswerForTool(row.ToolName, row.Answer)
+		row.Answer, err = ps.normalizeAndRedactCitationAnswerForTool(ctx, username, row.ToolName, row.Answer)
 		if err != nil {
 			return HistoryReadResult{}, err
 		}
@@ -716,6 +717,13 @@ func applyBotProjectionToHistoryRowWithFormatted(row *model.QuestionAgentLog, pr
 	if err := validateCitationReferencesForAgent(projection.Agent, formatted); err != nil {
 		return false, err
 	}
+	if formatted != nil && isCitedReportAgent(projection.Agent) {
+		if trimmed := bytes.TrimSpace(formatted.ClaimEvidence); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			if _, err := citation.NormalizeClaimEvidenceRows(trimmed); err != nil {
+				return false, err
+			}
+		}
+	}
 	if projection.Agent == "data" {
 		if hasFormattedTable(formatted) {
 			answer, err := rxBot.ShapeAnswer(projection.Agent, "", formatted)
@@ -740,11 +748,15 @@ func applyBotProjectionToHistoryRowWithFormatted(row *model.QuestionAgentLog, pr
 			// bibliography. Recover only that binding, never a different body.
 			if formatted == nil && citedAgent && row.BotRunId == projection.RunID && row.BotReportRevision == projection.ReportRevision {
 				var previous struct {
-					Content *string         `json:"content"`
-					DocList json.RawMessage `json:"doc_list"`
+					Content       *string         `json:"content"`
+					DocList       json.RawMessage `json:"doc_list"`
+					ClaimEvidence json.RawMessage `json:"claim_evidence"`
 				}
 				if json.Unmarshal([]byte(row.Answer), &previous) == nil && previous.Content != nil && !validReportText(projection.Agent, *previous.Content) {
-					formatted = &rxBot.Formatted{References: previous.DocList}
+					formatted = &rxBot.Formatted{
+						References:    previous.DocList,
+						ClaimEvidence: previous.ClaimEvidence,
+					}
 				}
 			}
 			answer, err := rxBot.ShapeAnswer(projection.Agent, report, formatted)
@@ -752,6 +764,15 @@ func applyBotProjectionToHistoryRowWithFormatted(row *model.QuestionAgentLog, pr
 				return false, err
 			}
 			row.Answer = answer
+		}
+		if citedAgent && row.Answer != "" {
+			redacted, err := redactCitedAnswerClaimEvidence(row.Answer, func(docID string) bool {
+				return canViewSourceExcerptForUser(context.Background(), row.UserName, docID)
+			})
+			if err != nil {
+				return false, err
+			}
+			row.Answer = redacted
 		}
 	} else if !validStoredReportAnswer(projection.Agent, row.Answer) {
 		row.Answer = ""
@@ -766,6 +787,59 @@ func applyBotProjectionToHistoryRowWithFormatted(row *model.QuestionAgentLog, pr
 		row.ToolName = toolName
 	}
 	return true, nil
+}
+
+// canViewSourceExcerptForUser enforces fail-closed source excerpt redaction.
+// Phytomni-Web owns no corpus-document ACL table, so unless explicit verified
+// authorization exists for docID for an authenticated user, excerpt viewing
+// is denied (returning false so citation.RedactClaimEvidence blanks
+// evidence_excerpt and sets excerpt_redacted=true).
+func canViewSourceExcerptForUser(ctx context.Context, username, docID string) bool {
+	_ = ctx
+	if strings.TrimSpace(username) == "" || strings.TrimSpace(docID) == "" {
+		return false
+	}
+	return false
+}
+
+func (ps *Service) sourceExcerptPolicy(ctx context.Context, username string) func(docID string) bool {
+	return func(docID string) bool {
+		return canViewSourceExcerptForUser(ctx, username, docID)
+	}
+}
+
+func redactCitedAnswerClaimEvidence(answer string, canViewSourceExcerpt func(docID string) bool) (string, error) {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal([]byte(answer), &envelope) != nil || envelope == nil {
+		return answer, nil
+	}
+	claimsRaw, hasClaims := envelope["claim_evidence"]
+	if !hasClaims {
+		return answer, nil
+	}
+	items, err := citation.NormalizeClaimEvidenceRows(claimsRaw)
+	if err != nil {
+		return "", err
+	}
+	redacted := citation.RedactClaimEvidence(items, canViewSourceExcerpt)
+	encodedClaims, err := json.Marshal(redacted)
+	if err != nil {
+		return "", citation.ErrInvalidClaimEvidence
+	}
+	envelope["claim_evidence"] = encodedClaims
+	encoded, err := json.Marshal(envelope)
+	if err != nil {
+		return "", citation.ErrInvalidClaimEvidence
+	}
+	return string(encoded), nil
+}
+
+func (ps *Service) normalizeAndRedactCitationAnswerForTool(ctx context.Context, username, toolName, answer string) (string, error) {
+	normalized, err := normalizeCitationAnswerForTool(toolName, answer)
+	if err != nil {
+		return "", err
+	}
+	return redactCitedAnswerClaimEvidence(normalized, ps.sourceExcerptPolicy(ctx, username))
 }
 
 func (ps *Service) QueryListDelete(ctx context.Context, name string, id int) (int, error) {

@@ -1,12 +1,58 @@
 package router
 
 import (
+	"context"
+	"net/http"
+	"strings"
+
+	"phytomni-server/common"
 	"phytomni-server/common/i18n"
 	"phytomni-server/http/handler/api_handler"
 	"phytomni-server/middleware"
+	"phytomni-server/service/api_service"
 
 	"github.com/gin-gonic/gin"
 )
+
+func queryRateLimitLedgerMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Next()
+		if !c.IsAborted() || c.Writer.Status() != http.StatusTooManyRequests || c.GetBool("query_handler_entered") {
+			return
+		}
+		webReqID := common.A2uiRequestID(c)
+		if webReqID == "" && c.Request != nil {
+			webReqID = strings.TrimSpace(c.GetHeader("X-Request-Id"))
+		}
+		clientTurnID := strings.TrimSpace(c.GetHeader("X-Phyto-Client-Turn-Id"))
+		pipeline := api_service.ReliabilityPipelineV1
+		if clientTurnID != "" && !strings.Contains(c.GetHeader("Accept"), "text/event-stream") {
+			pipeline = api_service.ReliabilityPipelineV2
+		}
+		execID := ""
+		if api_service.ValidateClientTurnID(clientTurnID) == nil {
+			execID = clientTurnID
+		}
+		tool := c.Param("tool")
+		mode := ""
+		if tool != "" {
+			mode = "instant"
+		}
+		reqCtx := context.Background()
+		if c.Request != nil && c.Request.Context() != nil {
+			reqCtx = c.Request.Context()
+		}
+		_ = api_service.RecordReliabilityEntryRejection(reqCtx, api_service.ReliabilityEntryRejectionInput{
+			WebRequestID:      webReqID,
+			ExecutionID:       execID,
+			Pipeline:          pipeline,
+			Mode:              mode,
+			RequestedTool:     tool,
+			EntryRejectReason: "rate_limited",
+			ErrorCode:         "rate_limited",
+		})
+	}
+}
 
 func Api(r *gin.RouterGroup) {
 	authHandler := api_handler.NewHandler()
@@ -64,9 +110,10 @@ func Api(r *gin.RouterGroup) {
 		apiV1Router.POST("/executions/:execution_id/cancel", apiHandler.ExecutionCancel)
 		apiV1Router.GET("/conversations/:id/messages/:message_id/artifacts/:artifact_id/download-url", apiHandler.ConversationArtifactDownloadURL) // click-time artifact signer
 		apiV1Router.POST("/conversations/:id/messages/:message_id/artifacts/archive/retry", apiHandler.ConversationArtifactRetry)                  // owner-authorized archive retry
-		apiV1Router.POST("/conversations/:id/messages", middleware.PerUserRateLimit("query"), apiHandler.Query)                                    // send message (id=0 for new conversation, relayed to Bot, per-user rate limited)
+		apiV1Router.POST("/conversations/:id/messages", queryRateLimitLedgerMiddleware(), middleware.PerUserRateLimit("query"), apiHandler.Query)  // send message (id=0 for new conversation, relayed to Bot, per-user rate limited)
 		apiV1Router.POST(
 			"/agent-products/:tool/runs",
+			queryRateLimitLedgerMiddleware(),
 			middleware.PerUserRateLimit("query"),
 			apiHandler.AgentProductRun,
 		)
@@ -82,6 +129,7 @@ func Api(r *gin.RouterGroup) {
 
 		apiV1Router.GET("/operation-logs", apiHandler.GetOperationLogs)                            // operation log query (admin-only)
 		apiV1Router.GET("/admin/cron-entries", apiHandler.GetCronEntries)                          // cron schedule inspection (admin-only)
+		apiV1Router.GET("/admin/executions/reliability-ledger", apiHandler.ReliabilityLedger)      // reliability ledger export (admin-only)
 		apiV1Router.GET("/admin/executions/:execution_id", apiHandler.InspectExecutionV2)          // execution recovery inspection (admin-only)
 		apiV1Router.POST("/admin/executions/:execution_id/actions", apiHandler.OperateExecutionV2) // revision-checked recovery action (admin-only)
 		apiV1Router.GET("/admin/execution-runtime/metrics", apiHandler.ExecutionRuntimeMetricsV2)  // bounded worker lag/counters (admin-only)

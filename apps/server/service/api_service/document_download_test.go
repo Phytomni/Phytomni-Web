@@ -1,12 +1,18 @@
 package api_service
 
 import (
+	"archive/zip"
 	"bytes"
+	"compress/zlib"
 	"context"
+	"encoding/xml"
 	"errors"
+	"io"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/spf13/viper"
 	"gorm.io/gorm"
@@ -199,4 +205,193 @@ func TestRenderingDownloadServiceRejectsInaccessibleRows(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestDownloadObsRenderingFileRedactsUnauthorizedClaimEvidence(t *testing.T) {
+	gdb := setupTestDB(t)
+	fontDir := os.Getenv("PHYTOMNI_REPORT_FONT_DIR")
+	if fontDir == "" {
+		t.Fatal("PHYTOMNI_REPORT_FONT_DIR is required for genuine Times New Roman tests")
+	}
+	previous := viper.Get("document_export.font_dir")
+	viper.Set("document_export.font_dir", fontDir)
+	t.Cleanup(func() { viper.Set("document_export.font_dir", previous) })
+
+	const rawAnswer = `{
+		"content":"# Drought report\n\nEvidence [1].",
+		"doc_list":[{"title":"Rice drought study","di":"10.1000/rice.1"}],
+		"claim_evidence":[
+			{"claim_id":"c1","claim_text":"OsDREB2A enhances drought tolerance.","doc_id":"doc-rice-1","version":"v2","locator":"sec. 2","relation":"supports","evidence_excerpt":"CONFIDENTIAL_EXCERPT_ONE","ref_index":1},
+			{"claim_id":"c1","text":"OsDREB2A enhances drought tolerance.","doc_id":"doc-rice-1","version":"v2","locator":"table 1","relation":"conflicts","evidence_excerpt":"CONFIDENTIAL_EXCERPT_TWO","ref_index":1},
+			{"claim_id":"c2","text":"Root growth correlates with expression.","doc_id":"doc-rice-1","version":"v2","locator":"fig. 3","relation":"related","evidence_excerpt":"CONFIDENTIAL_EXCERPT_THREE","ref_index":1},
+			{"claim_id":"c3","text":"Unlocated statement.","doc_id":"unknown","locator":"","relation":"supports","evidence_excerpt":"CONFIDENTIAL_EXCERPT_FOUR","ref_index":1}
+		]
+	}`
+
+	for i, tool := range []string{"KnowledgeAgent", "ReviewAgent", "BriefGeneAgent", "DeepGenomeAgent"} {
+		rowID := 1600 + i
+		if err := gdb.Exec(
+			`INSERT INTO question_agent_logs (id, user_name, dialogue_id, f_id, tool_name, answer, image_paths) VALUES (?, 'alice', 'dlg-claim-download', 0, ?, ?, '[]')`,
+			rowID, tool, rawAnswer,
+		).Error; err != nil {
+			t.Fatalf("seed row %d (%s): %v", rowID, tool, err)
+		}
+		for _, format := range []string{"Markdown", "Word", "PDF"} {
+			data, _, err := NewService().DownloadObsRenderingFile(context.Background(), "alice", rowID, format)
+			if err != nil || len(data) == 0 {
+				t.Fatalf("%s %s download failed: len=%d err=%v", tool, format, len(data), err)
+			}
+			var extracted string
+			switch format {
+			case "Markdown":
+				extracted = string(data)
+			case "Word":
+				extracted = extractDownloadWordText(t, data)
+			case "PDF":
+				extracted = extractDownloadPDFText(t, data)
+			}
+			for _, want := range []string{
+				"Claims & Evidence Verification",
+				"sec. 2",
+				"table 1",
+				"fig. 3",
+				"conflicts",
+				"related",
+				"unlocated",
+				"Unlocated (no verifiable source passage)",
+				"Redacted",
+			} {
+				if !strings.Contains(extracted, want) {
+					t.Fatalf("%s %s missing %q in:\n%s", tool, format, want, extracted)
+				}
+			}
+			for _, secret := range []string{
+				"CONFIDENTIAL_EXCERPT_ONE",
+				"CONFIDENTIAL_EXCERPT_TWO",
+				"CONFIDENTIAL_EXCERPT_THREE",
+				"CONFIDENTIAL_EXCERPT_FOUR",
+			} {
+				if strings.Contains(extracted, secret) || bytes.Contains(data, []byte(secret)) {
+					t.Fatalf("%s %s leaked unauthorized excerpt %q", tool, format, secret)
+				}
+			}
+			if strings.Contains(extracted, "Unlocated statement. [1]") {
+				t.Fatalf("%s %s linked unknown doc_id to first reference", tool, format)
+			}
+		}
+	}
+}
+
+func extractDownloadWordText(t *testing.T, body []byte) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Fatalf("open docx zip: %v", err)
+	}
+	for _, f := range zr.File {
+		if f.Name != "word/document.xml" {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatalf("open word/document.xml: %v", err)
+		}
+		raw, err := io.ReadAll(rc)
+		rc.Close()
+		if err != nil {
+			t.Fatalf("read word/document.xml: %v", err)
+		}
+		decoder := xml.NewDecoder(bytes.NewReader(raw))
+		var out strings.Builder
+		for {
+			tok, err := decoder.Token()
+			if errors.Is(err, io.EOF) {
+				return out.String()
+			}
+			if err != nil {
+				t.Fatalf("decode word/document.xml: %v", err)
+			}
+			start, ok := tok.(xml.StartElement)
+			if !ok || start.Name.Local != "t" {
+				continue
+			}
+			var val string
+			if err := decoder.DecodeElement(&val, &start); err != nil {
+				t.Fatalf("decode w:t: %v", err)
+			}
+			out.WriteString(val)
+		}
+	}
+	t.Fatal("word/document.xml missing")
+	return ""
+}
+
+func extractDownloadPDFText(t *testing.T, data []byte) string {
+	t.Helper()
+	objectPattern := regexp.MustCompile(`(?s)(\d+) 0 obj\s*(.*?)endobj`)
+	objects := map[string]string{}
+	fonts := map[string]string{}
+	objectMatches := objectPattern.FindAllSubmatch(data, -1)
+	for _, m := range objectMatches {
+		if n := regexp.MustCompile(`/BaseFont /([^\s]+)`).FindSubmatch(m[2]); n != nil {
+			objects[string(m[1])] = string(n[1])
+		}
+	}
+	for _, m := range regexp.MustCompile(`/([^ /\s]+) (\d+) 0 R`).FindAllSubmatch(data, -1) {
+		if font, ok := objects[string(m[2])]; ok {
+			fonts[string(m[1])] = font
+		}
+	}
+	var out strings.Builder
+	pattern := regexp.MustCompile(`(?s)/([^ /]+) [0-9.]+ Tf|BT [0-9.-]+ [0-9.-]+ Td \(((?:\\.|[^\\)])*)\) Tj`)
+	streamPattern := regexp.MustCompile(`(?s)stream\r?\n(.*?)\r?\nendstream`)
+	for _, obj := range objectMatches {
+		m := streamPattern.FindSubmatch(obj[2])
+		if m == nil {
+			continue
+		}
+		r, err := zlib.NewReader(bytes.NewReader(m[1]))
+		if err != nil {
+			continue
+		}
+		stream, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		font := ""
+		for _, match := range pattern.FindAllStringSubmatch(string(stream), -1) {
+			if match[1] != "" {
+				font = fonts[match[1]]
+				continue
+			}
+			raw := []byte(match[2])
+			var unescaped []byte
+			for i := 0; i < len(raw); i++ {
+				if raw[i] == '\\' && i+1 < len(raw) {
+					i++
+					switch raw[i] {
+					case 'n':
+						unescaped = append(unescaped, '\n')
+					case 'r':
+						unescaped = append(unescaped, '\r')
+					default:
+						unescaped = append(unescaped, raw[i])
+					}
+				} else {
+					unescaped = append(unescaped, raw[i])
+				}
+			}
+			if strings.HasPrefix(font, "utf8") {
+				var codes []uint16
+				for i := 0; i+1 < len(unescaped); i += 2 {
+					codes = append(codes, uint16(unescaped[i])<<8|uint16(unescaped[i+1]))
+				}
+				out.WriteString(string(utf16.Decode(codes)))
+			} else {
+				out.Write(unescaped)
+			}
+		}
+	}
+	return out.String()
 }

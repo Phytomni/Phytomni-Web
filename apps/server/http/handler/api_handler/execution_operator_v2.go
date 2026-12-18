@@ -3,6 +3,7 @@ package api_handler
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"phytomni-server/common/i18n"
@@ -29,6 +30,8 @@ func writeExecutionOperatorError(ctx *gin.Context, err error) {
 		status = http.StatusConflict
 	case errors.Is(err, api_service.ErrExecutionOperatorUnsafe):
 		status = http.StatusUnprocessableEntity
+	case errors.Is(err, api_service.ErrInvalidReliabilityLedgerFilter):
+		status = http.StatusBadRequest
 	}
 	ctx.JSON(status, gin.H{"code": status, "message": i18n.TMaybe(ctx, err.Error())})
 }
@@ -81,4 +84,33 @@ func (ph *Handler) ExecutionRuntimeMetricsV2(ctx *gin.Context) {
 	}
 	ctx.Header("Cache-Control", "no-store")
 	ctx.JSON(errs.SucResp(metrics))
+}
+
+func (ph *Handler) ReliabilityLedger(ctx *gin.Context) {
+	operatorName, ok := executionOperatorIdentity(ctx)
+	if !ok {
+		ctx.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "message": i18n.T(ctx, "common.not_logged_in")})
+		return
+	}
+	limit := 0
+	if rawLimit := strings.TrimSpace(ctx.Query("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.TMaybe(ctx, "invalid reliability ledger limit")})
+			return
+		}
+		limit = parsed
+	}
+	export, err := ph.service.GetReliabilityLedger(ctx, operatorName, api_service.ReliabilityLedgerQuery{
+		Since:    ctx.Query("since"),
+		Until:    ctx.Query("until"),
+		Pipeline: ctx.Query("pipeline"),
+		Limit:    limit,
+	})
+	if err != nil {
+		writeExecutionOperatorError(ctx, err)
+		return
+	}
+	ctx.Header("Cache-Control", "no-store")
+	ctx.JSON(errs.SucResp(export))
 }

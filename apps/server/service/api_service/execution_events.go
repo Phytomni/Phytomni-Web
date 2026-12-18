@@ -1,11 +1,14 @@
 package api_service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
 
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
 
@@ -157,7 +160,14 @@ func (ps *Service) ExecutionEvents(ctx context.Context, username, executionID st
 	if _, err := authorizeExecution(ctx, username, executionID); err != nil {
 		return nil, err
 	}
-	return ps.executionEventClient().GetExecutionEvents(ctx, executionID, afterSeq, limit)
+	page, err := ps.executionEventClient().GetExecutionEvents(ctx, executionID, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := normalizeAndRedactExecutionEventPageV1(page, ps.sourceExcerptPolicy(ctx, username)); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 func (ps *Service) ExecutionEventProjection(ctx context.Context, username, executionID string) (*rxBot.RunEventProjectionV1, error) {
@@ -181,14 +191,36 @@ func (ps *Service) ExecutionEvent(ctx context.Context, username, executionID, ev
 	if _, err := authorizeExecution(ctx, username, executionID); err != nil {
 		return nil, err
 	}
-	return ps.executionEventClient().GetExecutionEvent(ctx, executionID, eventID)
+	event, err := ps.executionEventClient().GetExecutionEvent(ctx, executionID, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if err := normalizeAndRedactExecutionEventV1(event, ps.sourceExcerptPolicy(ctx, username)); err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 func (ps *Service) ExecutionEventStream(ctx context.Context, username, executionID string, afterSeq int64) (io.ReadCloser, rxBot.ResponseMeta, error) {
 	if _, err := awaitExecutionAdmission(ctx, username, executionID); err != nil {
 		return nil, rxBot.ResponseMeta{}, err
 	}
-	return ps.executionEventClient().OpenExecutionEventStream(ctx, executionID, afterSeq)
+	body, meta, err := ps.executionEventClient().OpenExecutionEventStream(ctx, executionID, afterSeq)
+	if err != nil {
+		return nil, meta, err
+	}
+	policy := ps.sourceExcerptPolicy(ctx, username)
+	return newSSENormalizingReadCloser(body, func(frame []byte) ([]byte, error) {
+		normalized, err := rxBot.NormalizeReferenceFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		normalized, err = rxBot.NormalizeClaimEvidenceFrameWithPolicy(normalized, policy)
+		if err != nil {
+			return nil, err
+		}
+		return rxBot.NormalizeExecutionEventFrameV2WithPolicy(normalized, executionID, policy)
+	}), meta, nil
 }
 
 type executionRunBinding struct {
@@ -246,7 +278,14 @@ func (ps *Service) ConversationRunEvents(ctx context.Context, username, dialogue
 	if _, err := loadExecutionRunBinding(ctx, username, dialogueID, runID); err != nil {
 		return nil, err
 	}
-	return ps.executionEventClient().GetRunEvents(ctx, runID, afterSeq, limit)
+	page, err := ps.executionEventClient().GetRunEvents(ctx, runID, afterSeq, limit)
+	if err != nil {
+		return nil, err
+	}
+	if err := normalizeAndRedactExecutionEventPageV1(page, ps.sourceExcerptPolicy(ctx, username)); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 func (ps *Service) ConversationRunEventProjection(ctx context.Context, username, dialogueID, runID string) (*rxBot.RunEventProjectionV1, error) {
@@ -270,7 +309,14 @@ func (ps *Service) ConversationRunEvent(ctx context.Context, username, dialogueI
 	if _, err := loadExecutionRunBinding(ctx, username, dialogueID, runID); err != nil {
 		return nil, err
 	}
-	return ps.executionEventClient().GetRunEvent(ctx, runID, eventID)
+	event, err := ps.executionEventClient().GetRunEvent(ctx, runID, eventID)
+	if err != nil {
+		return nil, err
+	}
+	if err := normalizeAndRedactExecutionEventV1(event, ps.sourceExcerptPolicy(ctx, username)); err != nil {
+		return nil, err
+	}
+	return event, nil
 }
 
 // ConversationRunExecutionTarget resolves only targets that occur in the
@@ -339,6 +385,9 @@ func (ps *Service) resolveExecutionTarget(
 		if err != nil {
 			return nil, err
 		}
+		if err := normalizeAndRedactExecutionEventV1(event, ps.sourceExcerptPolicy(ctx, username)); err != nil {
+			return nil, err
+		}
 		return &ExecutionTargetResolution{SchemaVersion: 1, Kind: kind, ID: targetID, EventID: event.EventID, MessageID: messageID, PreviewAvailable: true, Event: event}, nil
 	}
 
@@ -364,6 +413,9 @@ func (ps *Service) resolveExecutionTarget(
 	}
 	if matched == nil {
 		return nil, ErrExecutionRunOwnership
+	}
+	if err := normalizeAndRedactExecutionEventV1(matched, ps.sourceExcerptPolicy(ctx, username)); err != nil {
+		return nil, err
 	}
 	resolution := &ExecutionTargetResolution{
 		SchemaVersion: 1, Kind: kind, ID: targetID, EventID: matched.EventID, MessageID: messageID, Event: matched,
@@ -413,5 +465,113 @@ func (ps *Service) ConversationRunEventStream(ctx context.Context, username, dia
 	if _, err := loadExecutionRunBinding(ctx, username, dialogueID, runID); err != nil {
 		return nil, rxBot.ResponseMeta{}, err
 	}
-	return ps.executionEventClient().OpenRunEventStream(ctx, runID, afterSeq)
+	body, meta, err := ps.executionEventClient().OpenRunEventStream(ctx, runID, afterSeq)
+	if err != nil {
+		return nil, meta, err
+	}
+	policy := ps.sourceExcerptPolicy(ctx, username)
+	return newSSENormalizingReadCloser(body, func(frame []byte) ([]byte, error) {
+		normalized, err := rxBot.NormalizeReferenceFrame(frame)
+		if err != nil {
+			return nil, err
+		}
+		return rxBot.NormalizeClaimEvidenceFrameWithPolicy(normalized, policy)
+	}), meta, nil
+}
+
+func normalizeAndRedactExecutionEventPageV1(page *rxBot.ExecutionEventPageV1, canViewSourceExcerpt func(docID string) bool) error {
+	if page == nil {
+		return nil
+	}
+	for index := range page.Items {
+		if err := normalizeAndRedactExecutionEventV1(&page.Items[index], canViewSourceExcerpt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeAndRedactExecutionEventV1(event *rxBot.ExecutionEventV1, canViewSourceExcerpt func(docID string) bool) error {
+	if event == nil || event.Payload == nil {
+		return nil
+	}
+	rawClaims, present := event.Payload["claim_evidence"]
+	if !present {
+		return nil
+	}
+	encoded, err := json.Marshal(rawClaims)
+	if err != nil {
+		return citation.ErrInvalidClaimEvidence
+	}
+	items, err := citation.NormalizeClaimEvidenceRows(encoded)
+	if err != nil {
+		return err
+	}
+	event.Payload["claim_evidence"] = citation.RedactClaimEvidence(items, canViewSourceExcerpt)
+	return nil
+}
+
+const maxSSEFrameNormalizerBytes = 2 * 1024 * 1024
+
+type sseNormalizingReadCloser struct {
+	src       io.ReadCloser
+	rawBuf    bytes.Buffer
+	outBuf    bytes.Buffer
+	eof       bool
+	normalize func(frame []byte) ([]byte, error)
+}
+
+func newSSENormalizingReadCloser(src io.ReadCloser, normalize func(frame []byte) ([]byte, error)) io.ReadCloser {
+	if src == nil {
+		return nil
+	}
+	return &sseNormalizingReadCloser{
+		src:       src,
+		normalize: normalize,
+	}
+}
+
+func (r *sseNormalizingReadCloser) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	for r.outBuf.Len() == 0 {
+		advance, frame, _ := splitSSEFrames(r.rawBuf.Bytes(), r.eof)
+		if advance > 0 {
+			r.rawBuf.Next(advance)
+			if r.normalize != nil {
+				normalized, err := r.normalize(append([]byte(nil), frame...))
+				if err != nil {
+					return 0, err
+				}
+				r.outBuf.Write(normalized)
+			} else {
+				r.outBuf.Write(frame)
+			}
+			continue
+		}
+		if r.eof {
+			return 0, io.EOF
+		}
+		if r.rawBuf.Len() > maxSSEFrameNormalizerBytes {
+			return 0, errors.New("sse frame exceeds maximum size")
+		}
+		var tmp [4096]byte
+		n, readErr := r.src.Read(tmp[:])
+		if n > 0 {
+			r.rawBuf.Write(tmp[:n])
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				r.eof = true
+				continue
+			}
+			return 0, readErr
+		}
+	}
+	return r.outBuf.Read(p)
+}
+
+func (r *sseNormalizingReadCloser) Close() error {
+	return r.src.Close()
 }

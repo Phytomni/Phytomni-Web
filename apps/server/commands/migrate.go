@@ -226,6 +226,18 @@ func reportDuplicateEmails(db *gorm.DB) ([]string, error) {
 	return dups, err
 }
 
+func migrateReliabilityLedger(db *gorm.DB) error {
+	return db.AutoMigrate(&model.ReliabilityLedgerRecord{})
+}
+
+func migrateClaimEvidence(db *gorm.DB) error {
+	ddl := "ALTER TABLE conversation_messages_v2 ADD COLUMN claim_evidence_json LONGTEXT NULL"
+	if db != nil && db.Dialector != nil && db.Dialector.Name() == "mysql" {
+		ddl = "ALTER TABLE conversation_messages_v2 ADD COLUMN claim_evidence_json LONGTEXT NULL AFTER references_json"
+	}
+	return addColumnIfMissing(db, &model.ConversationMessageV2{}, "claim_evidence_json", ddl)
+}
+
 // Migrate is the CLI command `go run main.go migrate up`. It performs the
 // first-login backfill: revert first_login_status from '1' to '0' for users
 // whose password_change_at and created_at are within 5 seconds of each other.
@@ -420,6 +432,22 @@ func Migrate() *cli.Command {
 				},
 			},
 			{
+				Name:        "add-reliability-ledger",
+				Usage:       "add the end-to-end reliability ledger table",
+				Description: "Add the sanitized reliability_ledger_records table and indexes. Idempotent and operator-controlled.",
+				Action: func(ctx *cli.Context) error {
+					return migrateReliabilityLedger(model.Default())
+				},
+			},
+			{
+				Name:        "add-claim-evidence",
+				Usage:       "add the claim_evidence_json column to conversation_messages_v2",
+				Description: "Add the nullable claim_evidence_json column to conversation_messages_v2. Idempotent and operator-controlled.",
+				Action: func(ctx *cli.Context) error {
+					return migrateClaimEvidence(model.Default())
+				},
+			},
+			{
 				Name:        "dedupe-emails",
 				Usage:       "report duplicate users.email entries (read-only, no rows deleted)",
 				Description: "Report email addresses that appear more than once in the users table. Read-only — no rows are modified. Run before adding a UNIQUE index on users.email so the operator can manually resolve existing duplicates.",
@@ -509,6 +537,7 @@ func Migrate() *cli.Command {
 						&model.ConversationMessageV2{},
 						&model.QuestionAgentExecutionOutbox{},
 						&model.QuestionAgentExecutionEventV2{},
+						&model.ReliabilityLedgerRecord{},
 						&model.GeneList{},
 						&model.GeneExample{},
 						&model.UserPermission{},

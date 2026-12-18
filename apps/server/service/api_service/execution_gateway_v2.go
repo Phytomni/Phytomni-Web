@@ -321,7 +321,21 @@ func (ps *Service) ExecutionActionV2(ctx context.Context, username, executionID 
 	if err != nil || admission.RunID == nil {
 		return nil, ErrExecutionRunOwnership
 	}
-	response, _, err := ps.executionRuntimeClient().PostExecutionActionV2(ctx, username, executionID, request)
+	response, meta, err := ps.executionRuntimeClient().PostExecutionActionV2(ctx, username, executionID, request)
+	if err == nil && response != nil {
+		intervention := ReliabilityInterventionResolved
+		if normalizeComputeOutcome(response.Status) == ReliabilityComputeWaitingInput {
+			intervention = ReliabilityInterventionRequired
+		}
+		_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+			Username:          username,
+			ExecutionID:       executionID,
+			BotRequestID:      meta.BotRequestID,
+			ComputeOutcome:    normalizeComputeOutcome(response.Status),
+			HumanIntervention: intervention,
+			ForceIntervention: true,
+		})
+	}
 	return response, err
 }
 
@@ -368,9 +382,18 @@ func (ps *Service) ExecutionCancelV2(ctx context.Context, username, executionID 
 				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error; err != nil {
 				return err
 			}
-			return tx.Model(&model.ConversationMessageV2{}).
+			if err := tx.Model(&model.ConversationMessageV2{}).
 				Where("user_name = ? AND execution_id = ? AND message_type = ? AND delete_at IS NULL", username, executionID, "assistant").
-				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error
+				Updates(map[string]any{"status": "cancelled", "updated_at": now}).Error; err != nil {
+				return err
+			}
+			return updateReliabilityLedgerTx(ctx, tx, ReliabilityLedgerUpdate{
+				Username:        username,
+				ExecutionID:     executionID,
+				ComputeOutcome:  ReliabilityComputeCancelled,
+				DeliveryOutcome: ReliabilityDeliveryNotApplicable,
+				OccurredAt:      now,
+			})
 		})
 		if errors.Is(err, ErrExecutionCancelConflict) {
 			// A competing cancellation can commit between authorization and the conditional update.
@@ -387,7 +410,16 @@ func (ps *Service) ExecutionCancelV2(ctx context.Context, username, executionID 
 		}
 		return confirmed, nil
 	}
-	response, _, err := ps.executionRuntimeClient().CancelExecutionV2(ctx, username, executionID, request)
+	response, meta, err := ps.executionRuntimeClient().CancelExecutionV2(ctx, username, executionID, request)
+	if err == nil && response != nil && normalizeComputeOutcome(response.Status) == ReliabilityComputeCancelled {
+		_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+			Username:        username,
+			ExecutionID:     executionID,
+			BotRequestID:    meta.BotRequestID,
+			ComputeOutcome:  ReliabilityComputeCancelled,
+			DeliveryOutcome: ReliabilityDeliveryFailed,
+		})
+	}
 	return response, err
 }
 

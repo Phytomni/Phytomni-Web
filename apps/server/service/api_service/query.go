@@ -725,7 +725,7 @@ func (ps *Service) queryDataFromStoredRowWithDB(
 	if err := ps.decorateConversationQueryData(ctx, username, out); err != nil {
 		return nil, err
 	}
-	out.Answer, err = normalizeCitationAnswerForTool(out.ToolName, out.Answer)
+	out.Answer, err = ps.normalizeAndRedactCitationAnswerForTool(ctx, username, out.ToolName, out.Answer)
 	if err != nil {
 		return nil, err
 	}
@@ -762,6 +762,15 @@ func queryDataFromReplacementTerminal(
 	answer, err := normalizeCitationAnswerForTool(out.ToolName, out.Answer)
 	if err != nil {
 		return nil, err
+	}
+	switch out.ToolName {
+	case "KnowledgeAgent", "ReviewAgent", "BriefGeneAgent", "DeepGenomeAgent":
+		answer, err = redactCitedAnswerClaimEvidence(answer, func(docID string) bool {
+			return canViewSourceExcerptForUser(context.Background(), row.UserName, docID)
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	out.Answer = answer
 	return out, nil
@@ -1558,8 +1567,11 @@ func requestIDFromContext(ctx context.Context) string {
 	if ctx == nil {
 		return ""
 	}
-	if id, ok := utils.RequestID(ctx); ok {
+	if id, ok := utils.RequestID(ctx); ok && strings.TrimSpace(id) != "" {
 		return strings.TrimSpace(id)
+	}
+	if raw, ok := ctx.Value("x-request-id").(string); ok {
+		return strings.TrimSpace(raw)
 	}
 	return ""
 }
@@ -1749,6 +1761,32 @@ func formattedMetadata(formatted *rxBot.Formatted) json.RawMessage {
 // So Id=0 starts a new conversation (fresh dialogue_id), Id=N appends a child
 // to parent N, and RefreshId!=0 re-answers an existing row in place.
 func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*QueryData, error) {
+	ctx, webReqID := EnsureWebRequestID(ctx)
+	pipeline := ReliabilityPipelineFromContext(ctx)
+	if pipeline == "" {
+		if strings.TrimSpace(in.ClientTurnID) != "" {
+			pipeline = ReliabilityPipelineV2
+		} else {
+			pipeline = ReliabilityPipelineV1
+		}
+	}
+	ctx = WithReliabilityPipeline(ctx, pipeline)
+	recordQueryRejection := func(rejectErr error, executionID string) {
+		if rejectErr == nil || ReliabilityEntryRecorded(ctx) || errors.Is(rejectErr, ErrClientTurnSubmissionPending) {
+			return
+		}
+		reason := EntryRejectReasonForError(rejectErr)
+		_ = RecordReliabilityEntryRejection(ctx, ReliabilityEntryRejectionInput{
+			WebRequestID:      webReqID,
+			ExecutionID:       executionID,
+			Pipeline:          pipeline,
+			Mode:              in.Mode,
+			RequestedTool:     in.Tool,
+			EntryRejectReason: reason,
+			ErrorCode:         reason,
+		})
+	}
+
 	conversationV1 := conversationV1Enabled(in)
 	researchCandidate := isResearchProductTool(in.Tool) &&
 		(in.Surface == QuerySurfaceAgentProduct ||
@@ -1759,6 +1797,7 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 	}
 	attachments, err := validateQueryAttachmentsWithin(in.Attachments, attachmentLimit)
 	if err != nil {
+		recordQueryRejection(err, "")
 		return nil, err
 	}
 	in.Attachments = attachments
@@ -1767,17 +1806,20 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 	if in.Surface == QuerySurfaceChat {
 		if conversationV1 {
 			if err := normalizeV1ChatRouting(&in); err != nil {
+				recordQueryRejection(err, "")
 				return nil, err
 			}
 		} else {
 			decision, err := ValidateChatRouting(in.Mode, in.Tool)
 			if err != nil {
+				recordQueryRejection(err, "")
 				return nil, err
 			}
 			in.Mode = decision.Mode
 			in.Tool = decision.ForcedTool
 		}
 	} else if in.Surface != QuerySurfaceAgentProduct || !IsDedicatedAgentProductTool(in.Tool) {
+		recordQueryRejection(ErrRemoteProductForbidden, "")
 		return nil, ErrRemoteProductForbidden
 	}
 	researchRequest := isResearchProductTool(in.Tool) &&
@@ -1790,12 +1832,14 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		in.ClientTurnID = "turn-" + uuid.NewString()
 	}
 	if err := validateV1ClientTurnID(in.ClientTurnID); err != nil {
+		recordQueryRejection(err, "")
 		return nil, err
 	}
 	in.ClientTurnID = strings.TrimSpace(in.ClientTurnID)
 	ownerAllocated := true
 	if !researchRequest && conversationV1 {
 		if err := validateV1CurrentMessage(in.Query); err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 	}
@@ -1805,10 +1849,12 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 			rxBot.HardMaxUserQueryChars,
 			AllowsEmptyQueryWithAttachments(in),
 		); err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 	}
 	if rxBot.BotConfig == nil || !rxBot.BotConfig.ProxyEnabled {
+		recordQueryRejection(ErrGatewayDisabled, in.ClientTurnID)
 		return nil, ErrGatewayDisabled
 	}
 	var permissions AgentPermissionResolution
@@ -1816,6 +1862,7 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 	if in.Surface == QuerySurfaceChat {
 		permissions, err = ps.ResolveAgentPermissions(ctx, username)
 		if err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, fmt.Errorf("resolve agent permissions: %w", err)
 		}
 	}
@@ -1824,22 +1871,30 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 	// selections, rather than treating a browser hint as a product route.
 	if in.Surface == QuerySurfaceAgentProduct {
 		if admission, err = ps.ensureRemoteProductAccess(ctx, username, in.Tool); err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 	}
 	if in.Surface == QuerySurfaceChat {
 		if in.Mode == "instant" && !containsAgentTool(permissions.AllowedTools, "ChatAgent") {
-			return nil, permissionFailure(permissions, "ChatAgent")
+			permErr := permissionFailure(permissions, "ChatAgent")
+			recordQueryRejection(permErr, in.ClientTurnID)
+			return nil, permErr
 		}
 		if in.Mode == "expert" {
 			if len(permissions.AllowedTools) == 0 {
-				return nil, permissionFailure(permissions, "")
+				permErr := permissionFailure(permissions, "")
+				recordQueryRejection(permErr, in.ClientTurnID)
+				return nil, permErr
 			}
 			if in.Tool != "" && !containsAgentTool(permissions.AllowedTools, in.Tool) {
-				return nil, permissionFailure(permissions, in.Tool)
+				permErr := permissionFailure(permissions, in.Tool)
+				recordQueryRejection(permErr, in.ClientTurnID)
+				return nil, permErr
 			}
 			if in.Tool == "InSilicoResearchAgent" {
 				if admission, err = ps.ensureRemoteProductAccess(ctx, username, in.Tool); err != nil {
+					recordQueryRejection(err, in.ClientTurnID)
 					return nil, err
 				}
 			}
@@ -1854,7 +1909,9 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 			requestedInteropTargets,
 		)
 		if normalizeErr != nil {
-			return nil, fmt.Errorf("%w: invalid interop controls", ErrInteropTargetForbidden)
+			interopErr := fmt.Errorf("%w: invalid interop controls", ErrInteropTargetForbidden)
+			recordQueryRejection(interopErr, in.ClientTurnID)
+			return nil, interopErr
 		}
 		requestedSubmissionInput.InteropMode = normalizedMode
 		requestedSubmissionInput.InteropTargets = normalizedTargets
@@ -1863,6 +1920,7 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 	if ownerAllocated {
 		target, err = ps.resolveExecutionSubmissionTarget(ctx, username, in, conversationV1)
 		if err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 		in.Mode = target.mode
@@ -1875,7 +1933,9 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		var ok bool
 		preAdmissionSlug, ok = rxBot.SlugFor(in.Tool)
 		if !ok {
-			return nil, fmt.Errorf("%w %q", ErrUnknownTool, in.Tool)
+			unknownErr := fmt.Errorf("%w %q", ErrUnknownTool, in.Tool)
+			recordQueryRejection(unknownErr, in.ClientTurnID)
+			return nil, unknownErr
 		}
 	}
 	existing, lookupErr := ps.findExecutionAdmission(
@@ -1888,18 +1948,22 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		preAdmissionSlug,
 	)
 	if lookupErr != nil {
+		recordQueryRejection(lookupErr, in.ClientTurnID)
 		return nil, lookupErr
 	}
 	if existing != nil {
+		_ = IncrementReliabilityRetry(ctx, username, in.ClientTurnID, webReqID)
 		return existing, nil
 	}
 	if researchRequest {
 		admission, err = ps.completeRemoteProductAdmission(ctx, admission)
 		if err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 		maxQueryChars, maxAttachments, ok := researchInputLimits(admission)
 		if !ok {
+			recordQueryRejection(ErrResearchInputIncompatible, in.ClientTurnID)
 			return nil, ErrResearchInputIncompatible
 		}
 		if err := validateResearchMessageWithin(
@@ -1907,10 +1971,12 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 			maxQueryChars,
 			AllowsEmptyQueryWithAttachments(in),
 		); err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 		attachments, err = validateQueryAttachmentsWithin(in.Attachments, maxAttachments)
 		if err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
 		}
 		in.Attachments = attachments
@@ -1925,7 +1991,9 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		var ok bool
 		slug, ok = rxBot.SlugFor(in.Tool)
 		if !ok {
-			return nil, fmt.Errorf("%w %q", ErrUnknownTool, in.Tool)
+			unknownErr := fmt.Errorf("%w %q", ErrUnknownTool, in.Tool)
+			recordQueryRejection(unknownErr, in.ClientTurnID)
+			return nil, unknownErr
 		}
 	}
 	interop := localInteropDecision("off")
@@ -1937,6 +2005,7 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 	if in.Mode != "expert" || in.Tool != "" {
 		interop, err = ps.prepareInterop(ctx, username, slug, in.InteropMode, in.InteropTargets)
 		if err != nil {
+			recordQueryRejection(err, in.ClientTurnID)
 			failed := &QueryData{
 				Status:          "FAILED",
 				DegradedInterop: interop.Degraded,
@@ -1966,6 +2035,7 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		admissionAgentSlug,
 	)
 	if err != nil {
+		recordQueryRejection(err, in.ClientTurnID)
 		return nil, err
 	}
 	accepted := &QueryData{
@@ -2084,6 +2154,8 @@ func (ps *Service) QueryStream(
 	onReady func(StreamIdentity),
 	forward func(frame []byte) error,
 ) (*QueryData, error) {
+	ctx, _ = EnsureWebRequestID(ctx)
+	ctx = WithReliabilityPipeline(ctx, ReliabilityPipelineV1)
 	accepted, err := ps.Query(ctx, username, in)
 	if err != nil {
 		return nil, err
@@ -2101,6 +2173,13 @@ func (ps *Service) QueryStream(
 		accepted.EventCursor,
 	)
 	if err != nil {
+		_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+			Username:        username,
+			ExecutionID:     accepted.ExecutionID,
+			Pipeline:        ReliabilityPipelineV1,
+			DeliveryOutcome: ReliabilityDeliveryDegraded,
+			ErrorCode:       "stream_open_failed",
+		})
 		return accepted, err
 	}
 	defer stream.Close()
@@ -2108,15 +2187,45 @@ func (ps *Service) QueryStream(
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 	scanner.Split(splitSSEFrames)
+	framesForwarded := 0
 	for scanner.Scan() {
 		frame := append([]byte(nil), scanner.Bytes()...)
 		if err := forward(frame); err != nil {
+			delivery := ReliabilityDeliveryFailed
+			if framesForwarded > 0 {
+				delivery = ReliabilityDeliveryDegraded
+			}
+			_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+				Username:        username,
+				ExecutionID:     accepted.ExecutionID,
+				Pipeline:        ReliabilityPipelineV1,
+				DeliveryOutcome: delivery,
+				ErrorCode:       "stream_interrupted",
+			})
 			return accepted, err
 		}
+		framesForwarded++
 	}
 	if err := scanner.Err(); err != nil {
+		delivery := ReliabilityDeliveryFailed
+		if framesForwarded > 0 {
+			delivery = ReliabilityDeliveryDegraded
+		}
+		_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+			Username:        username,
+			ExecutionID:     accepted.ExecutionID,
+			Pipeline:        ReliabilityPipelineV1,
+			DeliveryOutcome: delivery,
+			ErrorCode:       "stream_interrupted",
+		})
 		return accepted, err
 	}
+	_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+		Username:        username,
+		ExecutionID:     accepted.ExecutionID,
+		Pipeline:        ReliabilityPipelineV1,
+		DeliveryOutcome: ReliabilityDeliveryReady,
+	})
 	return accepted, nil
 }
 

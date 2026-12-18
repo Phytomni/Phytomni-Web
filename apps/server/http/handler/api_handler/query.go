@@ -17,9 +17,11 @@ import (
 	rxBot "phytomni-server/external/bot"
 	rxLog "phytomni-server/log"
 	"phytomni-server/service/api_service"
+	"phytomni-server/utils"
 	"phytomni-server/utils/errs"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -353,10 +355,70 @@ func (ph *Handler) Query(ctx *gin.Context) {
 	ph.queryForSurface(ctx, api_service.QuerySurfaceChat, "")
 }
 
+func ensureWebRequestID(ctx *gin.Context) string {
+	if ctx == nil {
+		return "req-" + uuid.NewString()
+	}
+	if id := common.A2uiRequestID(ctx); id != "" {
+		return id
+	}
+	if ctx.Request != nil {
+		if headerID := strings.TrimSpace(ctx.GetHeader("X-Request-Id")); headerID != "" {
+			runes := []rune(headerID)
+			if len(runes) > common.A2uiRequestIDMaxChars {
+				headerID = string(runes[:common.A2uiRequestIDMaxChars])
+			}
+			ctx.Set("x-request-id", headerID)
+			return headerID
+		}
+	}
+	id := "req-" + uuid.NewString()
+	ctx.Set("x-request-id", id)
+	return id
+}
+
+func recordHandlerEntryRejection(
+	ctx *gin.Context,
+	webReqID string,
+	surface api_service.QuerySurface,
+	tool string,
+	mode string,
+	clientTurnID string,
+	reason string,
+) {
+	pipeline := api_service.ReliabilityPipelineV1
+	if strings.TrimSpace(clientTurnID) != "" && !wantsStream(ctx) {
+		pipeline = api_service.ReliabilityPipelineV2
+	}
+	execID := ""
+	if api_service.ValidateClientTurnID(strings.TrimSpace(clientTurnID)) == nil {
+		execID = strings.TrimSpace(clientTurnID)
+	}
+	if surface == api_service.QuerySurfaceAgentProduct && strings.TrimSpace(mode) == "" {
+		mode = "instant"
+	}
+	reqCtx := context.Background()
+	if ctx != nil && ctx.Request != nil && ctx.Request.Context() != nil {
+		reqCtx = ctx.Request.Context()
+	}
+	_ = api_service.RecordReliabilityEntryRejection(reqCtx, api_service.ReliabilityEntryRejectionInput{
+		WebRequestID:      webReqID,
+		ExecutionID:       execID,
+		Pipeline:          pipeline,
+		Mode:              mode,
+		RequestedTool:     tool,
+		EntryRejectReason: reason,
+		ErrorCode:         reason,
+	})
+}
+
 // AgentProductRun accepts a direct run for a route-owned dedicated product.
 func (ph *Handler) AgentProductRun(ctx *gin.Context) {
 	tool := ctx.Param("tool")
 	if !api_service.IsDedicatedAgentProductTool(tool) {
+		ctx.Set("query_handler_entered", true)
+		webReqID := ensureWebRequestID(ctx)
+		recordHandlerEntryRejection(ctx, webReqID, api_service.QuerySurfaceAgentProduct, "", "instant", ctx.GetHeader(clientTurnIDHeader), "unknown_agent_product")
 		writeQueryError(ctx, http.StatusBadRequest, "unknown agent product")
 		return
 	}
@@ -415,13 +477,17 @@ func clientTurnIDFromHeader(ctx *gin.Context) (string, bool, error) {
 }
 
 func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySurface, routeTool string) {
+	ctx.Set("query_handler_entered", true)
+	webReqID := ensureWebRequestID(ctx)
 	name, _ := ctx.Get("username")
 	email, _ := name.(string)
-	var serviceCtx context.Context = ctx
+	var serviceCtx context.Context = utils.WithRequestID(ctx, webReqID)
+	headerClientTurnID := strings.TrimSpace(ctx.GetHeader(clientTurnIDHeader))
 
 	// Reject inert accounts before any body parsing or Bot relay.
 	if email != "" {
-		if err := ph.service.CheckChatAllowed(ctx, email); err != nil {
+		if err := ph.service.CheckChatAllowed(serviceCtx, email); err != nil {
+			recordHandlerEntryRejection(ctx, webReqID, surface, routeTool, "", headerClientTurnID, "quota_exhausted")
 			ctx.JSON(http.StatusForbidden, gin.H{
 				"code":    http.StatusForbidden,
 				"message": i18n.T(ctx, "chat.quota_exhausted"),
@@ -436,8 +502,9 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	researchAdmission := false
 	if surface == api_service.QuerySurfaceAgentProduct {
 		var err error
-		serviceCtx, err = ph.service.AdmitRemoteProduct(ctx, email, routeTool)
+		serviceCtx, err = ph.service.AdmitRemoteProduct(serviceCtx, email, routeTool)
 		if err != nil {
+			recordHandlerEntryRejection(ctx, webReqID, surface, routeTool, "instant", headerClientTurnID, api_service.EntryRejectReasonForError(err))
 			status, message := localizedQueryErrorStatus(ctx, err)
 			writeQueryError(ctx, status, message)
 			return
@@ -449,15 +516,17 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 		var err error
 		researchIntent, err = explicitResearchIntent(ctx)
 		if err != nil {
+			recordHandlerEntryRejection(ctx, webReqID, surface, routeTool, "", headerClientTurnID, "invalid_routing")
 			status, message := queryErrorStatus(err)
 			writeQueryError(ctx, status, message)
 			return
 		}
 		if researchIntent {
 			serviceCtx, err = ph.service.AdmitRemoteProduct(
-				ctx, email, "InSilicoResearchAgent",
+				serviceCtx, email, "InSilicoResearchAgent",
 			)
 			if err != nil {
+				recordHandlerEntryRejection(ctx, webReqID, surface, "InSilicoResearchAgent", "expert", headerClientTurnID, api_service.EntryRejectReasonForError(err))
 				status, message := localizedQueryErrorStatus(ctx, err)
 				writeQueryError(ctx, status, message)
 				return
@@ -467,6 +536,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	}
 	clientTurnID, hasClientTurnID, err := clientTurnIDFromHeader(ctx)
 	if err != nil {
+		recordHandlerEntryRejection(ctx, webReqID, surface, routeTool, "", "", "invalid_client_turn_id")
 		status, message := queryErrorStatus(err)
 		writeQueryError(ctx, status, message)
 		return
@@ -481,6 +551,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 				clientTurnID,
 			)
 			if err != nil {
+				recordHandlerEntryRejection(ctx, webReqID, surface, routeTool, "", clientTurnID, api_service.EntryRejectReasonForError(err))
 				status, message := queryErrorStatus(err)
 				writeQueryError(ctx, status, message)
 				return
@@ -493,6 +564,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 				"InSilicoResearchAgent",
 			)
 			if err != nil {
+				recordHandlerEntryRejection(ctx, webReqID, surface, "InSilicoResearchAgent", "", clientTurnID, api_service.EntryRejectReasonForError(err))
 				status, message := localizedQueryErrorStatus(ctx, err)
 				writeQueryError(ctx, status, message)
 				return
@@ -521,6 +593,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	if formErr != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(formErr, &maxErr) || strings.Contains(formErr.Error(), "request body too large") {
+			recordHandlerEntryRejection(ctx, webReqID, surface, routeTool, "", clientTurnID, "body_too_large")
 			ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{"code": http.StatusRequestEntityTooLarge, "message": i18n.T(ctx, "query.upload_too_large")})
 			return
 		}
@@ -534,12 +607,14 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	}
 	attachments, ok := parseAssetAttachments(ctx.PostForm("attachments"))
 	if !ok {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_attachments")
 		status, message := queryErrorStatus(api_service.ErrInvalidQueryAttachments)
 		writeQueryError(ctx, status, message)
 		return
 	}
 	in.Attachments = attachments
 	if hasClientTurnID && in.ClientTurnID != clientTurnID {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, clientTurnID, "invalid_client_turn_id")
 		status, message := queryErrorStatus(api_service.ErrInvalidClientTurnID)
 		writeQueryError(ctx, status, message)
 		return
@@ -550,18 +625,23 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 			// Analyst and Research can inspect managed attachments when the user
 			// intentionally leaves the query blank.
 		} else if errors.Is(err, api_service.ErrQueryLimitExceeded) {
+			recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "body_too_large")
 			ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{"code": http.StatusRequestEntityTooLarge, "message": i18n.T(ctx, "query.upload_too_large")})
 			return
+		} else {
+			recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_input")
+			ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "query.query_empty")})
+			return
 		}
-		ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "query.query_empty")})
-		return
 	}
 	if hasForbiddenQueryAttachmentFields(ctx) {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_attachments")
 		writeQueryError(ctx, http.StatusBadRequest, "invalid query attachments")
 		return
 	}
 	geneID, toID, speciesCode, err := parseAgentProductResolver(ctx, surface, routeTool)
 	if err != nil {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_resolver")
 		status, message := queryErrorStatus(err)
 		writeQueryError(ctx, status, message)
 		return
@@ -570,6 +650,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	in.ToID = toID
 	in.SpeciesCode = speciesCode
 	if err := validateQueryClientTurn(in); err != nil {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, "", "invalid_client_turn_id")
 		status, message := queryErrorStatus(err)
 		writeQueryError(ctx, status, message)
 		return
@@ -582,6 +663,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 		}
 		decision, err := api_service.ValidateChatRouting(in.Mode, routingTool)
 		if err != nil {
+			recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_routing")
 			status, message := queryErrorStatus(err)
 			writeQueryError(ctx, status, message)
 			return
@@ -593,6 +675,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 		}
 		bodyResearchIntent := in.Mode == "expert" && in.Tool == "InSilicoResearchAgent"
 		if bodyResearchIntent != researchIntent {
+			recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_routing")
 			status, message := queryErrorStatus(api_service.ErrInvalidChatRouting)
 			writeQueryError(ctx, status, message)
 			return
@@ -604,17 +687,20 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	// overlong value fails closed at the HTTP boundary instead of being echoed
 	// by a downstream validation error.
 	if len([]rune(in.InteropMode)) > rxBot.MaxInteropModeLength {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_interop")
 		ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "query.invalid_interop_controls")})
 		return
 	}
 	interopTargets, ok := parseInteropTargets(ctx.PostForm("interop_targets"))
 	if !ok {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_interop")
 		ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "query.invalid_interop_controls")})
 		return
 	}
 	in.InteropTargets = interopTargets
 	artifactIDs, ok := parseArtifactIDs(ctx.PostForm("artifact_ids"))
 	if !ok {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_artifact_ids")
 		ctx.JSON(http.StatusBadRequest, gin.H{
 			"code":    http.StatusBadRequest,
 			"message": i18n.T(ctx, "query.invalid_artifact_ids"),
@@ -631,11 +717,13 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	}
 	in.Id, ok = parseNonnegativeInt64(pathID)
 	if !ok {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_input")
 		writeQueryError(ctx, http.StatusBadRequest, "invalid conversation id")
 		return
 	}
 	in.RefreshId, ok = parseNonnegativeInt64(ctx.DefaultPostForm("refresh_id", "0"))
 	if !ok {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_input")
 		writeQueryError(ctx, http.StatusBadRequest, "invalid refresh id")
 		return
 	}
@@ -643,6 +731,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	if form != nil {
 		for _, files := range form.File {
 			if len(files) > 0 {
+				recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "unsupported_media_type")
 				ctx.JSON(http.StatusUnsupportedMediaType, gin.H{
 					"code":    http.StatusUnsupportedMediaType,
 					"message": i18n.T(ctx, "query.file_parts_unsupported"),
@@ -693,7 +782,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 				flusher.Flush()
 				return nil
 			}
-			_, serr := ph.service.QueryStream(ctx, name.(string), in, onReady, forward)
+			_, serr := ph.service.QueryStream(serviceCtx, name.(string), in, onReady, forward)
 			if serr != nil {
 				rxLog.Sugar().Errorw("ApiQuery stream failed", queryFailureLogFields(ctx, name, serr)...)
 				status, msg := queryErrorStatus(serr)
