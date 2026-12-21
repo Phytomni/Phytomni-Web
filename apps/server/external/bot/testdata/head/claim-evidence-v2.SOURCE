@@ -1,0 +1,5 @@
+repo: Phytomni-Bot
+pack_path: docs/contracts/claim-evidence/v2
+def_sha: 9c698a87818d3b60ac213666bd996e46ce3acc77
+manifest_sha256: 42256b0015f75e91e1ce9ef3236a4654595b23eb60b61e6b00cd4e3a2e1e1e38
+vendored_to: apps/server/external/bot/testdata/head/claim-evidence/v2

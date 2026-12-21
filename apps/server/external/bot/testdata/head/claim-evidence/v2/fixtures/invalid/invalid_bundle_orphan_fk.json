@@ -1,0 +1,142 @@
+{
+  "schema_version": 2,
+  "answer_identity": {
+    "kind": "non_v2",
+    "answer_id": "ans-s4-001",
+    "answer_sha256": "be4ccd9493cf8415ecbce128739c94e479feedbac002e55a4fba6de8d8def339"
+  },
+  "verification_id": "ver-s4-001",
+  "record_kind": "initial",
+  "parent_verification_id": null,
+  "scope_summary": "All key claims in non-V2 answer ans-s4-001.",
+  "inventory_status": "complete",
+  "verification_status": "complete",
+  "incomplete_reason": null,
+  "claim_count": 2,
+  "row_count": 2,
+  "material_summary": [
+    {
+      "doc_id": "doc-rice-001",
+      "version": "v2025.04",
+      "version_source": "upstream",
+      "version_byte_length": null,
+      "material_type": "paper",
+      "source_channels": [
+        "retrieval"
+      ],
+      "acquisition_scope": "full_text"
+    }
+  ],
+  "claim_inventory": [
+    {
+      "claim_id": "claim-s4-001",
+      "text": "OsSYN1 promotes elongation.",
+      "qualifiers": [
+        "drought"
+      ],
+      "in_target_scope": true,
+      "scope_status": "in_scope",
+      "check_status": "complete",
+      "has_conflict": false,
+      "incomplete_reason": null,
+      "parent_binding": null,
+      "occurrences": [
+        {
+          "occurrence_id": "occ-s4-001",
+          "quote": "OsSYN1 promotes elongation [1].",
+          "context": "🌾水稻 OsSYN1 promotes elongation [1]. OsSYN1 peaks at panicle initiation [1].",
+          "start": 4,
+          "end": 35,
+          "section_id": "sec-results",
+          "candidate_locators": [],
+          "original_citations": [
+            {
+              "citation_ref": "[1]",
+              "doc_id": "doc-rice-001",
+              "version": "v2025.04",
+              "version_source": "upstream",
+              "version_byte_length": null,
+              "accessibility": "accessible",
+              "inaccessible_reason": null,
+              "relation": "supports"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "claim_id": "claim-s4-002",
+      "text": "OsSYN1 peaks at panicle initiation.",
+      "qualifiers": [],
+      "in_target_scope": true,
+      "scope_status": "in_scope",
+      "check_status": "complete",
+      "has_conflict": false,
+      "incomplete_reason": null,
+      "parent_binding": null,
+      "occurrences": [
+        {
+          "occurrence_id": "occ-s4-002",
+          "quote": "OsSYN1 peaks at panicle initiation [1].",
+          "context": "🌾水稻 OsSYN1 promotes elongation [1]. OsSYN1 peaks at panicle initiation [1].",
+          "start": 36,
+          "end": 75,
+          "section_id": "sec-results",
+          "candidate_locators": [],
+          "original_citations": [
+            {
+              "citation_ref": "[1]",
+              "doc_id": "doc-rice-001",
+              "version": "v2025.04",
+              "version_source": "upstream",
+              "version_byte_length": null,
+              "accessibility": "accessible",
+              "inaccessible_reason": null,
+              "relation": "supports"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "claim_evidence": [
+    {
+      "claim_id": "claim-missing",
+      "text": "OsSYN1 promotes elongation.",
+      "doc_id": "doc-rice-001",
+      "version": "v2025.04",
+      "version_source": "upstream",
+      "version_byte_length": null,
+      "locator": "section:results#p2",
+      "relation": "supports",
+      "snippet": "OsSYN1 increased internode elongation.",
+      "doc_title": "Rice Growth Pathways",
+      "verification_origin": "auto_suggested",
+      "associations": [
+        {
+          "occurrence_id": "occ-s4-001",
+          "source_scope": "original_citation"
+        }
+      ]
+    },
+    {
+      "claim_id": "claim-s4-002",
+      "text": "OsSYN1 peaks at panicle initiation.",
+      "doc_id": "doc-rice-001",
+      "version": "v2025.04",
+      "version_source": "upstream",
+      "version_byte_length": null,
+      "locator": "section:results#p5",
+      "relation": "supports",
+      "snippet": "Transcript peaked at panicle initiation.",
+      "doc_title": "Rice Growth Pathways",
+      "verification_origin": "auto_suggested",
+      "associations": [
+        {
+          "occurrence_id": "occ-s4-002",
+          "source_scope": "original_citation"
+        }
+      ]
+    }
+  ]
+}

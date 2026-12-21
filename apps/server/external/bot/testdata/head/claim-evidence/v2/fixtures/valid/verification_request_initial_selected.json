@@ -1,0 +1,13 @@
+{
+  "request_kind": "initial",
+  "mode": "selected",
+  "targets": {
+    "section_ids": [
+      "sec-abstract"
+    ],
+    "quotes": [],
+    "claim_ids": []
+  },
+  "supplement": true,
+  "recheck_of": null
+}

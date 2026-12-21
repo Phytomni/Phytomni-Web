@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "answer_identity": {
+    "kind": "v2",
+    "execution_id": "exec-empty-001",
+    "message_id": "msg-empty-001",
+    "output_revision": NaN,
+    "answer_sha256": "6aaa3f2ed13a8a2aaaff81a4cba42782a738681244212f37248a7bb72f7c6145"
+  },
+  "verification_id": "ver-empty-001",
+  "record_kind": "initial",
+  "parent_verification_id": null,
+  "scope_summary": "Complete extraction with zero key claims.",
+  "inventory_status": "complete",
+  "verification_status": "not_requested",
+  "incomplete_reason": null,
+  "claim_count": 0,
+  "row_count": 0,
+  "material_summary": [],
+  "claim_inventory": [],
+  "claim_evidence": []
+}

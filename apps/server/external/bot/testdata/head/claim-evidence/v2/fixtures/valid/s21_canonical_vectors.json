@@ -1,0 +1,20 @@
+{
+  "vectors": [
+    {
+      "id": "s21_master_vector_a",
+      "raw_json": "{\"a\":\"<>&\",\"z\":[\"甲\",null,false]}"
+    },
+    {
+      "id": "s21_master_vector_b",
+      "raw_json": "{\"a\":[0,1,2],\"b\":1.25}"
+    },
+    {
+      "id": "s21_cjk_emoji_controls",
+      "raw_json": "{\"中\":true,\"a\":\"甲\\n\\t\\r\\b\\f\\u0001\\u001f\\\"\\\\<>&🌾\",\"B\":0}"
+    },
+    {
+      "id": "s21_float_vs_int",
+      "raw_json": "{\"z\":-0.0,\"t\":600.0,\"i\":1,\"f\":1.0}"
+    }
+  ]
+}

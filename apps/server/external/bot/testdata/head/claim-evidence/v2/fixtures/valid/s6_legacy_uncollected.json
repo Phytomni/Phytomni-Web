@@ -1,0 +1,12 @@
+{
+  "status": "unverified",
+  "reason": "legacy_not_collected",
+  "answer_identity": {
+    "kind": "v2",
+    "execution_id": "exec-s6-legacy",
+    "message_id": "msg-s6-legacy",
+    "output_revision": 0,
+    "answer_sha256": "50c3f4725d015f2c1a221ee526cbdac7e6fb93104e319880a1deb92b8e2b6b64"
+  },
+  "source_schema_version": 1
+}

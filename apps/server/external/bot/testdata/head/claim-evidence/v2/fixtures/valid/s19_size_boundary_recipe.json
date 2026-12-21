@@ -1,0 +1,68 @@
+{
+  "recipe_version": 1,
+  "schema_version": 2,
+  "answer_identity_kind": "v2",
+  "execution_id": "exec-s19-001",
+  "message_id": "msg-s19-001",
+  "output_revision": 1,
+  "verification_id": "ver-s19-001",
+  "record_kind": "initial",
+  "parent_verification_id": null,
+  "scope_summary": "Deterministic S19 >16 KiB boundary bundle.",
+  "inventory_status": "complete",
+  "verification_status": "complete",
+  "incomplete_reason": null,
+  "material_summary": [],
+  "answer_text": "OsSYN1 modulates drought tolerance across studies.",
+  "claim_defaults": {
+    "claim_id": "claim-s19-001",
+    "text": "OsSYN1 modulates drought tolerance.",
+    "qualifiers": [],
+    "in_target_scope": true,
+    "scope_status": "in_scope",
+    "check_status": "complete",
+    "has_conflict": true,
+    "incomplete_reason": null,
+    "parent_binding": null
+  },
+  "occurrence_defaults": {
+    "occurrence_id": "occ-s19-001",
+    "quote": "OsSYN1 modulates drought tolerance across studies.",
+    "section_id": "sec-results",
+    "candidate_locators": [],
+    "original_citations": []
+  },
+  "pad_char": "x",
+  "snippet_pad_length": 200,
+  "row_defaults": {
+    "version": "v1",
+    "version_source": "upstream",
+    "version_byte_length": null,
+    "verification_origin": "auto_suggested",
+    "source_scope": "same_round_other"
+  },
+  "row_groups": [
+    {
+      "relation": "supports",
+      "count": 48,
+      "index_base": 0,
+      "index_width": 3,
+      "locator_index_offset": 1,
+      "doc_id_template": "doc-s19-sup-{index}",
+      "locator_template": "section:results#p{locator_index}",
+      "snippet_template": "Support {index}: {pad}",
+      "doc_title_template": "Synthetic Support Study {index}"
+    },
+    {
+      "relation": "contradicts",
+      "count": 8,
+      "index_base": 0,
+      "index_width": 3,
+      "locator_index_offset": 1,
+      "doc_id_template": "doc-s19-con-{index}",
+      "locator_template": "section:results#c{locator_index}",
+      "snippet_template": "Contradict {index}: {pad}",
+      "doc_title_template": "Synthetic Contradict Study {index}"
+    }
+  ]
+}

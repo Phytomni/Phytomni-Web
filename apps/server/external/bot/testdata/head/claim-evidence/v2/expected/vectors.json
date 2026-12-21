@@ -1,0 +1,604 @@
+{
+  "contract": "claim-evidence",
+  "schema_version": 2,
+  "status": "Draft",
+  "answers": {
+    "s4_non_v2": "🌾水稻 OsSYN1 promotes elongation [1]. OsSYN1 peaks at panicle initiation [1].",
+    "s5_v2": "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice.",
+    "empty_v2": "Brief conceptual definition with no key claim.",
+    "s20_rev1": "Draft revision 1 summary.",
+    "s20_rev2": "Revised revision 2 summary."
+  },
+  "s21_benchmark_vectors": [
+    {
+      "id": "s21_master_vector_a",
+      "raw_json": "{\"a\":\"<>&\",\"z\":[\"甲\",null,false]}",
+      "expected_canonical_utf8": "{\"a\":\"<>&\",\"z\":[\"甲\",null,false]}",
+      "expected_sha256": "dd6663387f285c5217540fdca12a6c77bba531ba7b0767bee4495eb8f585cabe"
+    },
+    {
+      "id": "s21_master_vector_b",
+      "raw_json": "{\"a\":[0,1,2],\"b\":1.25}",
+      "expected_canonical_utf8": "{\"a\":[0,1,2],\"b\":1.25}",
+      "expected_sha256": "382d0a49417bc00e5ce3e37696fb9c61b2815f6a512af56bb8e2785c762282d4"
+    },
+    {
+      "id": "s21_cjk_emoji_controls",
+      "raw_json": "{\"中\":true,\"a\":\"甲\\n\\t\\r\\b\\f\\u0001\\u001f\\\"\\\\<>&🌾\",\"B\":0}",
+      "expected_canonical_utf8": "{\"B\":0,\"a\":\"甲\\n\\t\\r\\b\\f\\u0001\\u001f\\\"\\\\<>&🌾\",\"中\":true}",
+      "expected_sha256": "3cd08835eec9f38d862d2a4878e542a3130abbbbe0221fb9b5657befffc06648"
+    },
+    {
+      "id": "s21_float_vs_int",
+      "raw_json": "{\"z\":-0.0,\"t\":600.0,\"i\":1,\"f\":1.0}",
+      "expected_canonical_utf8": "{\"f\":1.0,\"i\":1,\"t\":600.0,\"z\":-0.0}",
+      "expected_sha256": "dc333926ab476dcc2ede06d975c27a06d98ebed9f4694aa420ba5b6fe56b1b23"
+    }
+  ],
+  "s20_sequence": {
+    "arrival_order": [
+      "fixtures/valid/s20_cross_revision_bundle_rev2.json",
+      "fixtures/valid/s20_cross_revision_bundle_rev1.json"
+    ],
+    "active_revision": 2,
+    "active_verification_id": "ver-s20-r2",
+    "archived_revisions": [
+      1
+    ],
+    "archived_verification_ids": [
+      "ver-s20-r1"
+    ],
+    "overwrite_allowed": false
+  },
+  "s19_recipe_expected": {
+    "fixture": "fixtures/valid/s19_size_boundary_recipe.json",
+    "min_event_boundary_bytes": 16384,
+    "expected_claim_count": 1,
+    "expected_row_count": 56,
+    "expected_size_bytes": 35532,
+    "expected_content_sha256": "a9aad9dac3fd5eb5a1da148a8f011be95a9dfb2de4c8ae6ba8ef855264c808f3",
+    "supports_row_count": 48,
+    "contradicts_row_count": 8,
+    "first_contradicts_byte_offset_gt": 16384
+  },
+  "vectors": [
+    {
+      "id": "s4_two_claims_same_doc_bundle",
+      "path": "fixtures/valid/s4_two_claims_same_doc_bundle.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": true,
+      "validate_answer": true,
+      "answer_key": "s4_non_v2",
+      "expected_claim_count": 2,
+      "expected_row_count": 2,
+      "expected_size_bytes": 2971,
+      "expected_content_sha256": "0b2a52ffc2cc374e3c0e8178b2ffe87410309345a392d0ea23e4f527e3fc65a1",
+      "expected_relations": [
+        "supports"
+      ]
+    },
+    {
+      "id": "s5_contradict_and_unsupported_bundle",
+      "path": "fixtures/valid/s5_contradict_and_unsupported_bundle.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S5",
+        "D32",
+        "E1"
+      ],
+      "expected_valid": true,
+      "validate_answer": true,
+      "answer_key": "s5_v2",
+      "expected_claim_count": 6,
+      "expected_row_count": 4,
+      "expected_size_bytes": 6949,
+      "expected_content_sha256": "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533",
+      "expected_relations": [
+        "contradicts",
+        "supports",
+        "unsupported"
+      ]
+    },
+    {
+      "id": "empty_inventory_bundle",
+      "path": "fixtures/valid/empty_inventory_bundle.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": true,
+      "validate_answer": true,
+      "answer_key": "empty_v2",
+      "expected_claim_count": 0,
+      "expected_row_count": 0,
+      "expected_size_bytes": 550,
+      "expected_content_sha256": "8626fcbe5255b8a321bc6ffb90eecb1c406904de99c7059e44175b36fd0bd251",
+      "expected_relations": []
+    },
+    {
+      "id": "s20_cross_revision_bundle_rev1",
+      "path": "fixtures/valid/s20_cross_revision_bundle_rev1.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S20"
+      ],
+      "expected_valid": true,
+      "validate_answer": true,
+      "answer_key": "s20_rev1",
+      "expected_claim_count": 0,
+      "expected_row_count": 0,
+      "expected_size_bytes": 535,
+      "expected_content_sha256": "1a0a2931cc7057c7a343c3c3205eba279a106d4b0a5a38e04681d47df976c8b9",
+      "expected_relations": []
+    },
+    {
+      "id": "s20_cross_revision_bundle_rev2",
+      "path": "fixtures/valid/s20_cross_revision_bundle_rev2.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S20"
+      ],
+      "expected_valid": true,
+      "validate_answer": true,
+      "answer_key": "s20_rev2",
+      "expected_claim_count": 0,
+      "expected_row_count": 0,
+      "expected_size_bytes": 535,
+      "expected_content_sha256": "993dd03aa39d0565d48c526a1f47f5e98dd2f454c2fdb214556cf3e08b3877b6",
+      "expected_relations": []
+    },
+    {
+      "id": "s6_legacy_uncollected",
+      "path": "fixtures/valid/s6_legacy_uncollected.json",
+      "kind": "legacy_uncollected",
+      "scenarios": [
+        "S6"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "delivery_inline_non_v2",
+      "path": "fixtures/valid/delivery_inline_non_v2.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": true,
+      "expected_delivery_state": "inline"
+    },
+    {
+      "id": "delivery_reference_v2",
+      "path": "fixtures/valid/delivery_reference_v2.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S5",
+        "S19"
+      ],
+      "expected_valid": true,
+      "expected_delivery_state": "reference"
+    },
+    {
+      "id": "delivery_unavailable",
+      "path": "fixtures/valid/delivery_unavailable.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S19"
+      ],
+      "expected_valid": true,
+      "expected_delivery_state": "unavailable"
+    },
+    {
+      "id": "evidence_ref_v2",
+      "path": "fixtures/valid/evidence_ref_v2.json",
+      "kind": "ref",
+      "scenarios": [
+        "S5",
+        "S19"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "verification_request_initial_all",
+      "path": "fixtures/valid/verification_request_initial_all.json",
+      "kind": "verification_request",
+      "scenarios": [
+        "E3"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "verification_request_initial_selected",
+      "path": "fixtures/valid/verification_request_initial_selected.json",
+      "kind": "verification_request",
+      "scenarios": [
+        "E3"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "verification_request_recheck",
+      "path": "fixtures/valid/verification_request_recheck.json",
+      "kind": "verification_request",
+      "scenarios": [
+        "S20"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "evidence_page_inventory",
+      "path": "fixtures/valid/evidence_page_inventory.json",
+      "kind": "evidence_page",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": true,
+      "expected_page_sha256": "f3c5dd375a7e02538741477908853522eb48feb74eaf22561e0275ef01312575"
+    },
+    {
+      "id": "evidence_page_detail",
+      "path": "fixtures/valid/evidence_page_detail.json",
+      "kind": "evidence_page",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": true,
+      "expected_page_sha256": "56caf98f7ebf59f70cf2cf4b73a3de99295389d99bf7b8aa268ff7952c263cd4"
+    },
+    {
+      "id": "view_renewal_v2",
+      "path": "fixtures/valid/view_renewal_v2.json",
+      "kind": "view_renewal",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "review_binding_open_reference",
+      "path": "fixtures/valid/review_binding_open_reference.json",
+      "kind": "review_binding",
+      "scenarios": [
+        "E2"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "review_binding_closed_unavailable",
+      "path": "fixtures/valid/review_binding_closed_unavailable.json",
+      "kind": "review_binding",
+      "scenarios": [
+        "E2"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "web_export_sequence",
+      "path": "fixtures/valid/web_export_sequence.jsonl",
+      "kind": "jsonl_export",
+      "scenarios": [
+        "S4",
+        "S6"
+      ],
+      "expected_valid": true,
+      "expected_record_count": 3,
+      "expected_line_count": 10,
+      "expected_bundle_states": [
+        "present",
+        "empty",
+        "unverified"
+      ]
+    },
+    {
+      "id": "s19_size_boundary_recipe",
+      "path": "fixtures/valid/s19_size_boundary_recipe.json",
+      "kind": "s19_recipe",
+      "scenarios": [
+        "S19"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "s21_canonical_vectors",
+      "path": "fixtures/valid/s21_canonical_vectors.json",
+      "kind": "s21_vectors",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": true
+    },
+    {
+      "id": "invalid_bundle_legacy_alias",
+      "path": "fixtures/invalid/invalid_bundle_legacy_alias.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "claim_inventory[0].claim_text"
+    },
+    {
+      "id": "invalid_bundle_half_version_pair",
+      "path": "fixtures/invalid/invalid_bundle_half_version_pair.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "material_summary[0].version_source"
+    },
+    {
+      "id": "invalid_bundle_content_hash_no_length",
+      "path": "fixtures/invalid/invalid_bundle_content_hash_no_length.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "material_summary[1].version_byte_length"
+    },
+    {
+      "id": "invalid_bundle_unsupported_on_incomplete",
+      "path": "fixtures/invalid/invalid_bundle_unsupported_on_incomplete.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "claim_evidence[3].relation"
+    },
+    {
+      "id": "invalid_bundle_unsupported_with_doc",
+      "path": "fixtures/invalid/invalid_bundle_unsupported_with_doc.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S5"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "claim_evidence[3].doc_id"
+    },
+    {
+      "id": "invalid_bundle_orphan_fk",
+      "path": "fixtures/invalid/invalid_bundle_orphan_fk.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "claim_evidence[0].claim_id"
+    },
+    {
+      "id": "invalid_bundle_contradictory_row_key",
+      "path": "fixtures/invalid/invalid_bundle_contradictory_row_key.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "identifier_conflict",
+      "expected_field_path": "claim_evidence[1]"
+    },
+    {
+      "id": "invalid_bundle_duplicate_json_key",
+      "path": "fixtures/invalid/invalid_bundle_duplicate_json_key.txt",
+      "kind": "bundle",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "bundle"
+    },
+    {
+      "id": "invalid_bundle_answer_sha_mismatch",
+      "path": "fixtures/invalid/invalid_bundle_answer_sha_mismatch.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S20"
+      ],
+      "expected_valid": false,
+      "validate_answer": true,
+      "answer_key": "s4_non_v2",
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "answer_identity.answer_sha256"
+    },
+    {
+      "id": "invalid_bundle_bad_span",
+      "path": "fixtures/invalid/invalid_bundle_bad_span.json",
+      "kind": "bundle",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "validate_answer": true,
+      "answer_key": "s4_non_v2",
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "claim_inventory[0].occurrences[0].quote"
+    },
+    {
+      "id": "invalid_bundle_nan_literal",
+      "path": "fixtures/invalid/invalid_bundle_nan_literal.txt",
+      "kind": "bundle",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "bundle"
+    },
+    {
+      "id": "invalid_bundle_infinity_literal",
+      "path": "fixtures/invalid/invalid_bundle_infinity_literal.txt",
+      "kind": "bundle",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "bundle"
+    },
+    {
+      "id": "invalid_s21_negative_infinity",
+      "path": "fixtures/invalid/invalid_s21_negative_infinity.txt",
+      "kind": "s21_invalid_json",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "root"
+    },
+    {
+      "id": "invalid_s21_bom",
+      "path": "fixtures/invalid/invalid_s21_bom.txt",
+      "kind": "s21_invalid_json",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "root"
+    },
+    {
+      "id": "invalid_s21_lone_surrogate",
+      "path": "fixtures/invalid/invalid_s21_lone_surrogate.txt",
+      "kind": "s21_invalid_json",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "root"
+    },
+    {
+      "id": "invalid_delivery_reference_with_bundle",
+      "path": "fixtures/invalid/invalid_delivery_reference_with_bundle.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S19"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "delivery_state"
+    },
+    {
+      "id": "invalid_delivery_unavailable_with_empty_bundle",
+      "path": "fixtures/invalid/invalid_delivery_unavailable_with_empty_bundle.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S19"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "delivery_state"
+    },
+    {
+      "id": "invalid_delivery_v2_inline",
+      "path": "fixtures/invalid/invalid_delivery_v2_inline.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S19"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "delivery_state"
+    },
+    {
+      "id": "invalid_delivery_tampered_digest",
+      "path": "fixtures/invalid/invalid_delivery_tampered_digest.json",
+      "kind": "delivery_envelope",
+      "scenarios": [
+        "S19",
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "transport_metadata"
+    },
+    {
+      "id": "invalid_page_tampered_sha256",
+      "path": "fixtures/invalid/invalid_page_tampered_sha256.json",
+      "kind": "evidence_page",
+      "scenarios": [
+        "S21"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "page_sha256"
+    },
+    {
+      "id": "invalid_request_recheck_with_mode",
+      "path": "fixtures/invalid/invalid_request_recheck_with_mode.json",
+      "kind": "verification_request",
+      "scenarios": [
+        "E3"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "request_kind"
+    },
+    {
+      "id": "invalid_review_binding_v2_inline",
+      "path": "fixtures/invalid/invalid_review_binding_v2_inline.json",
+      "kind": "review_binding",
+      "scenarios": [
+        "E2"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "delivery_state"
+    },
+    {
+      "id": "invalid_review_binding_answer_sha_mismatch",
+      "path": "fixtures/invalid/invalid_review_binding_answer_sha_mismatch.json",
+      "kind": "review_binding",
+      "scenarios": [
+        "E2"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "identifier_conflict",
+      "expected_field_path": "answer_sha256"
+    },
+    {
+      "id": "invalid_export_unverified_complete",
+      "path": "fixtures/invalid/invalid_export_unverified_complete.jsonl",
+      "kind": "jsonl_export",
+      "scenarios": [
+        "S6"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "header.bundle_state"
+    },
+    {
+      "id": "invalid_export_count_mismatch",
+      "path": "fixtures/invalid/invalid_export_count_mismatch.jsonl",
+      "kind": "jsonl_export",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "counts"
+    },
+    {
+      "id": "invalid_export_empty_with_claim_line",
+      "path": "fixtures/invalid/invalid_export_empty_with_claim_line.jsonl",
+      "kind": "jsonl_export",
+      "scenarios": [
+        "S4"
+      ],
+      "expected_valid": false,
+      "expected_reason_code": "invalid_format",
+      "expected_field_path": "claim.bundle_state"
+    }
+  ]
+}

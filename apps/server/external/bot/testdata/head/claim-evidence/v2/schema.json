@@ -1,0 +1,2004 @@
+{
+  "$defs": {
+    "AnswerIdentityNonV2": {
+      "additionalProperties": false,
+      "description": "Non-V2 answer identity bound to one stable ID and UTF-8 digest.",
+      "properties": {
+        "answer_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Answer Id",
+          "type": "string"
+        },
+        "answer_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Answer Sha256",
+          "type": "string"
+        },
+        "kind": {
+          "const": "non_v2",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "answer_id",
+        "answer_sha256"
+      ],
+      "title": "AnswerIdentityNonV2",
+      "type": "object"
+    },
+    "AnswerIdentityV2": {
+      "additionalProperties": false,
+      "description": "Execution V2 answer identity bound to one frozen visible digest.",
+      "properties": {
+        "answer_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Answer Sha256",
+          "type": "string"
+        },
+        "execution_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Execution Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "v2",
+          "title": "Kind",
+          "type": "string"
+        },
+        "message_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Message Id",
+          "type": "string"
+        },
+        "output_revision": {
+          "minimum": 0,
+          "title": "Output Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "execution_id",
+        "message_id",
+        "output_revision",
+        "answer_sha256"
+      ],
+      "title": "AnswerIdentityV2",
+      "type": "object"
+    },
+    "CandidateLocator": {
+      "additionalProperties": false,
+      "description": "Unverified candidate location with no relation judgment attached.",
+      "properties": {
+        "doc_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Doc Id",
+          "type": "string"
+        },
+        "locator": {
+          "maxLength": 512,
+          "minLength": 1,
+          "title": "Locator",
+          "type": "string"
+        },
+        "status": {
+          "default": "candidate",
+          "enum": [
+            "candidate",
+            "unverified"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "version_byte_length": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Byte Length"
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "upstream",
+                "content_hash"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Source"
+        }
+      },
+      "required": [
+        "version",
+        "version_source",
+        "version_byte_length",
+        "doc_id",
+        "locator"
+      ],
+      "title": "CandidateLocator",
+      "type": "object"
+    },
+    "ClaimEvidenceDeliveryEnvelope": {
+      "additionalProperties": false,
+      "description": "Tri-state outer envelope enforcing inline/reference/unavailable.",
+      "properties": {
+        "bundle": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceBundle"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "claim_evidence_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delivery_state": {
+          "enum": [
+            "inline",
+            "reference",
+            "unavailable"
+          ],
+          "title": "Delivery State",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "transport_metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineTransportMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unavailable Reason"
+        }
+      },
+      "required": [
+        "schema_version",
+        "delivery_state"
+      ],
+      "title": "ClaimEvidenceDeliveryEnvelope",
+      "type": "object"
+    },
+    "ClaimEvidenceRow": {
+      "additionalProperties": false,
+      "description": "One flat claim x document-version x locator evidence record.",
+      "properties": {
+        "associations": {
+          "items": {
+            "$ref": "#/$defs/EvidenceAssociation"
+          },
+          "title": "Associations",
+          "type": "array"
+        },
+        "claim_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "doc_id": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Doc Id"
+        },
+        "doc_title": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Doc Title"
+        },
+        "locator": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Locator"
+        },
+        "relation": {
+          "enum": [
+            "supports",
+            "contradicts",
+            "related_only",
+            "unsupported"
+          ],
+          "title": "Relation",
+          "type": "string"
+        },
+        "snippet": {
+          "anyOf": [
+            {
+              "maxLength": 280,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Snippet"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "verification_origin": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto_suggested",
+                "human_verified"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verification Origin"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "version_byte_length": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Byte Length"
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "upstream",
+                "content_hash"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Source"
+        }
+      },
+      "required": [
+        "claim_id",
+        "text",
+        "doc_id",
+        "version",
+        "version_source",
+        "version_byte_length",
+        "locator",
+        "relation",
+        "associations"
+      ],
+      "title": "ClaimEvidenceRow",
+      "type": "object"
+    },
+    "ClaimExportClaimLine": {
+      "additionalProperties": false,
+      "description": "One exported claim inventory record within a JSONL batch.",
+      "properties": {
+        "batch_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "bundle_state": {
+          "enum": [
+            "present",
+            "empty",
+            "unverified"
+          ],
+          "title": "Bundle State",
+          "type": "string"
+        },
+        "claim": {
+          "$ref": "#/$defs/ClaimInventoryItem"
+        },
+        "line_seq": {
+          "minimum": 1,
+          "title": "Line Seq",
+          "type": "integer"
+        },
+        "line_type": {
+          "const": "claim",
+          "title": "Line Type",
+          "type": "string"
+        },
+        "provenance_scope": {
+          "enum": [
+            "stream",
+            "history"
+          ],
+          "title": "Provenance Scope",
+          "type": "string"
+        },
+        "record_seq": {
+          "minimum": 1,
+          "title": "Record Seq",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "batch_id",
+        "record_seq",
+        "line_seq",
+        "provenance_scope",
+        "bundle_state",
+        "line_type",
+        "verification_id",
+        "claim"
+      ],
+      "title": "ClaimExportClaimLine",
+      "type": "object"
+    },
+    "ClaimExportEndLine": {
+      "additionalProperties": false,
+      "description": "Final JSONL line sealing counts and digest for one record.",
+      "properties": {
+        "batch_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "bundle_state": {
+          "enum": [
+            "present",
+            "empty",
+            "unverified"
+          ],
+          "title": "Bundle State",
+          "type": "string"
+        },
+        "claim_count": {
+          "minimum": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Content Sha256"
+        },
+        "line_count": {
+          "minimum": 1,
+          "title": "Line Count",
+          "type": "integer"
+        },
+        "line_seq": {
+          "minimum": 1,
+          "title": "Line Seq",
+          "type": "integer"
+        },
+        "line_type": {
+          "const": "end",
+          "title": "Line Type",
+          "type": "string"
+        },
+        "provenance_scope": {
+          "enum": [
+            "stream",
+            "history"
+          ],
+          "title": "Provenance Scope",
+          "type": "string"
+        },
+        "record_seq": {
+          "minimum": 1,
+          "title": "Record Seq",
+          "type": "integer"
+        },
+        "row_count": {
+          "minimum": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "verification_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Verification Id"
+        }
+      },
+      "required": [
+        "schema_version",
+        "batch_id",
+        "record_seq",
+        "line_seq",
+        "provenance_scope",
+        "bundle_state",
+        "line_type",
+        "verification_id",
+        "claim_count",
+        "row_count",
+        "line_count",
+        "content_sha256"
+      ],
+      "title": "ClaimExportEndLine",
+      "type": "object"
+    },
+    "ClaimExportEvidenceLine": {
+      "additionalProperties": false,
+      "description": "One exported claim evidence row within a JSONL batch.",
+      "properties": {
+        "batch_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "bundle_state": {
+          "enum": [
+            "present",
+            "empty",
+            "unverified"
+          ],
+          "title": "Bundle State",
+          "type": "string"
+        },
+        "evidence": {
+          "$ref": "#/$defs/ClaimEvidenceRow"
+        },
+        "line_seq": {
+          "minimum": 1,
+          "title": "Line Seq",
+          "type": "integer"
+        },
+        "line_type": {
+          "const": "evidence",
+          "title": "Line Type",
+          "type": "string"
+        },
+        "provenance_scope": {
+          "enum": [
+            "stream",
+            "history"
+          ],
+          "title": "Provenance Scope",
+          "type": "string"
+        },
+        "record_seq": {
+          "minimum": 1,
+          "title": "Record Seq",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "batch_id",
+        "record_seq",
+        "line_seq",
+        "provenance_scope",
+        "bundle_state",
+        "line_type",
+        "verification_id",
+        "evidence"
+      ],
+      "title": "ClaimExportEvidenceLine",
+      "type": "object"
+    },
+    "ClaimExportHeaderLine": {
+      "additionalProperties": false,
+      "description": "First JSONL line summarizing one exported verification record.",
+      "properties": {
+        "answer_identity": {
+          "discriminator": {
+            "mapping": {
+              "non_v2": "#/$defs/AnswerIdentityNonV2",
+              "v2": "#/$defs/AnswerIdentityV2"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerIdentityV2"
+            },
+            {
+              "$ref": "#/$defs/AnswerIdentityNonV2"
+            }
+          ],
+          "title": "Answer Identity"
+        },
+        "batch_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Batch Id",
+          "type": "string"
+        },
+        "bundle_state": {
+          "enum": [
+            "present",
+            "empty",
+            "unverified"
+          ],
+          "title": "Bundle State",
+          "type": "string"
+        },
+        "claim_count": {
+          "minimum": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "content_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Content Sha256"
+        },
+        "incomplete_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Incomplete Reason"
+        },
+        "inventory_status": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "not_collected"
+          ],
+          "title": "Inventory Status",
+          "type": "string"
+        },
+        "line_seq": {
+          "minimum": 1,
+          "title": "Line Seq",
+          "type": "integer"
+        },
+        "line_type": {
+          "const": "header",
+          "title": "Line Type",
+          "type": "string"
+        },
+        "parent_verification_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Verification Id"
+        },
+        "provenance_scope": {
+          "enum": [
+            "stream",
+            "history"
+          ],
+          "title": "Provenance Scope",
+          "type": "string"
+        },
+        "record_kind": {
+          "anyOf": [
+            {
+              "enum": [
+                "initial",
+                "supplement",
+                "recheck"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Record Kind"
+        },
+        "record_seq": {
+          "minimum": 1,
+          "title": "Record Seq",
+          "type": "integer"
+        },
+        "row_count": {
+          "minimum": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "verification_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Verification Id"
+        },
+        "verification_status": {
+          "enum": [
+            "not_requested",
+            "running",
+            "complete",
+            "incomplete"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inventory_status",
+        "verification_status",
+        "incomplete_reason",
+        "claim_count",
+        "row_count",
+        "schema_version",
+        "batch_id",
+        "record_seq",
+        "line_seq",
+        "provenance_scope",
+        "bundle_state",
+        "line_type",
+        "answer_identity",
+        "verification_id",
+        "record_kind",
+        "parent_verification_id",
+        "content_sha256"
+      ],
+      "title": "ClaimExportHeaderLine",
+      "type": "object"
+    },
+    "ClaimInventoryItem": {
+      "additionalProperties": false,
+      "description": "One normalized claim entry with all occurrences in the answer.",
+      "properties": {
+        "check_status": {
+          "enum": [
+            "not_requested",
+            "out_of_scope",
+            "running",
+            "complete",
+            "incomplete",
+            "no_checkable_material"
+          ],
+          "title": "Check Status",
+          "type": "string"
+        },
+        "claim_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Claim Id",
+          "type": "string"
+        },
+        "has_conflict": {
+          "title": "Has Conflict",
+          "type": "boolean"
+        },
+        "in_target_scope": {
+          "title": "In Target Scope",
+          "type": "boolean"
+        },
+        "incomplete_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Incomplete Reason"
+        },
+        "occurrences": {
+          "items": {
+            "$ref": "#/$defs/ClaimOccurrence"
+          },
+          "minLength": 1,
+          "title": "Occurrences",
+          "type": "array"
+        },
+        "parent_binding": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ParentClaimBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "qualifiers": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Qualifiers",
+          "type": "array"
+        },
+        "scope_status": {
+          "enum": [
+            "in_scope",
+            "out_of_scope"
+          ],
+          "title": "Scope Status",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "claim_id",
+        "text",
+        "qualifiers",
+        "in_target_scope",
+        "scope_status",
+        "check_status",
+        "has_conflict",
+        "incomplete_reason",
+        "occurrences"
+      ],
+      "title": "ClaimInventoryItem",
+      "type": "object"
+    },
+    "ClaimOccurrence": {
+      "additionalProperties": false,
+      "description": "One Unicode code-point span where a claim appears in the answer.",
+      "properties": {
+        "candidate_locators": {
+          "items": {
+            "$ref": "#/$defs/CandidateLocator"
+          },
+          "title": "Candidate Locators",
+          "type": "array"
+        },
+        "context": {
+          "title": "Context",
+          "type": "string"
+        },
+        "end": {
+          "minimum": 1,
+          "title": "End",
+          "type": "integer"
+        },
+        "occurrence_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Occurrence Id",
+          "type": "string"
+        },
+        "original_citations": {
+          "items": {
+            "$ref": "#/$defs/OriginalCitationCheck"
+          },
+          "title": "Original Citations",
+          "type": "array"
+        },
+        "quote": {
+          "minLength": 1,
+          "title": "Quote",
+          "type": "string"
+        },
+        "section_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Section Id"
+        },
+        "start": {
+          "minimum": 0,
+          "title": "Start",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "occurrence_id",
+        "quote",
+        "context",
+        "start",
+        "end",
+        "section_id",
+        "candidate_locators",
+        "original_citations"
+      ],
+      "title": "ClaimOccurrence",
+      "type": "object"
+    },
+    "EvidenceAssociation": {
+      "additionalProperties": false,
+      "description": "Links one evidence row back to a claim occurrence and source scope.",
+      "properties": {
+        "occurrence_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Occurrence Id"
+        },
+        "source_scope": {
+          "enum": [
+            "original_citation",
+            "same_round_other",
+            "supplement"
+          ],
+          "title": "Source Scope",
+          "type": "string"
+        }
+      },
+      "required": [
+        "occurrence_id",
+        "source_scope"
+      ],
+      "title": "EvidenceAssociation",
+      "type": "object"
+    },
+    "EvidenceBundle": {
+      "additionalProperties": false,
+      "description": "Top-level closed C3 v2 verification bundle with two linked tables.",
+      "properties": {
+        "answer_identity": {
+          "discriminator": {
+            "mapping": {
+              "non_v2": "#/$defs/AnswerIdentityNonV2",
+              "v2": "#/$defs/AnswerIdentityV2"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerIdentityV2"
+            },
+            {
+              "$ref": "#/$defs/AnswerIdentityNonV2"
+            }
+          ],
+          "title": "Answer Identity"
+        },
+        "claim_count": {
+          "minimum": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "claim_evidence": {
+          "items": {
+            "$ref": "#/$defs/ClaimEvidenceRow"
+          },
+          "title": "Claim Evidence",
+          "type": "array"
+        },
+        "claim_inventory": {
+          "items": {
+            "$ref": "#/$defs/ClaimInventoryItem"
+          },
+          "title": "Claim Inventory",
+          "type": "array"
+        },
+        "incomplete_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Incomplete Reason"
+        },
+        "inventory_status": {
+          "enum": [
+            "complete",
+            "incomplete",
+            "not_collected"
+          ],
+          "title": "Inventory Status",
+          "type": "string"
+        },
+        "material_summary": {
+          "items": {
+            "$ref": "#/$defs/MaterialSummaryEntry"
+          },
+          "title": "Material Summary",
+          "type": "array"
+        },
+        "parent_verification_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Parent Verification Id"
+        },
+        "record_kind": {
+          "enum": [
+            "initial",
+            "supplement",
+            "recheck"
+          ],
+          "title": "Record Kind",
+          "type": "string"
+        },
+        "row_count": {
+          "minimum": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "scope_summary": {
+          "minLength": 1,
+          "title": "Scope Summary",
+          "type": "string"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        },
+        "verification_status": {
+          "enum": [
+            "not_requested",
+            "running",
+            "complete",
+            "incomplete"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "inventory_status",
+        "verification_status",
+        "incomplete_reason",
+        "claim_count",
+        "row_count",
+        "schema_version",
+        "answer_identity",
+        "verification_id",
+        "record_kind",
+        "parent_verification_id",
+        "scope_summary",
+        "material_summary",
+        "claim_inventory",
+        "claim_evidence"
+      ],
+      "title": "EvidenceBundle",
+      "type": "object"
+    },
+    "EvidencePage": {
+      "additionalProperties": false,
+      "description": "Authorized paginated inventory or per-claim evidence detail view.",
+      "properties": {
+        "answer_identity": {
+          "discriminator": {
+            "mapping": {
+              "non_v2": "#/$defs/AnswerIdentityNonV2",
+              "v2": "#/$defs/AnswerIdentityV2"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerIdentityV2"
+            },
+            {
+              "$ref": "#/$defs/AnswerIdentityNonV2"
+            }
+          ],
+          "title": "Answer Identity"
+        },
+        "claim_id": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Id"
+        },
+        "content_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "items": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ClaimInventoryItem"
+              },
+              {
+                "$ref": "#/$defs/ClaimEvidenceRow"
+              }
+            ]
+          },
+          "title": "Items",
+          "type": "array"
+        },
+        "limit": {
+          "minimum": 1,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "next_cursor": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Next Cursor"
+        },
+        "offset": {
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "page_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Page Sha256",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "inventory",
+            "detail"
+          ],
+          "title": "View",
+          "type": "string"
+        },
+        "view_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "View Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "view",
+        "answer_identity",
+        "verification_id",
+        "content_sha256",
+        "view_id",
+        "offset",
+        "limit",
+        "total",
+        "items",
+        "next_cursor",
+        "page_sha256"
+      ],
+      "title": "EvidencePage",
+      "type": "object"
+    },
+    "EvidenceRef": {
+      "additionalProperties": false,
+      "description": "Outer artifact reference for one authorized C3 v2 bundle view.",
+      "properties": {
+        "answer_identity": {
+          "discriminator": {
+            "mapping": {
+              "non_v2": "#/$defs/AnswerIdentityNonV2",
+              "v2": "#/$defs/AnswerIdentityV2"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerIdentityV2"
+            },
+            {
+              "$ref": "#/$defs/AnswerIdentityNonV2"
+            }
+          ],
+          "title": "Answer Identity"
+        },
+        "artifact_type": {
+          "const": "claim_evidence",
+          "title": "Artifact Type",
+          "type": "string"
+        },
+        "claim_count": {
+          "minimum": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "content_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "artifact",
+          "title": "Kind",
+          "type": "string"
+        },
+        "row_count": {
+          "minimum": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        },
+        "view_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "View Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "id",
+        "artifact_type",
+        "schema_version",
+        "answer_identity",
+        "verification_id",
+        "view_id",
+        "claim_count",
+        "row_count",
+        "size_bytes",
+        "content_sha256"
+      ],
+      "title": "EvidenceRef",
+      "type": "object"
+    },
+    "InlineTransportMetadata": {
+      "additionalProperties": false,
+      "description": "Transport metadata accompanying an inline C3 v2 bundle payload.",
+      "properties": {
+        "claim_count": {
+          "minimum": 0,
+          "title": "Claim Count",
+          "type": "integer"
+        },
+        "content_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Content Sha256",
+          "type": "string"
+        },
+        "row_count": {
+          "minimum": 0,
+          "title": "Row Count",
+          "type": "integer"
+        },
+        "size_bytes": {
+          "minimum": 0,
+          "title": "Size Bytes",
+          "type": "integer"
+        },
+        "view_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "View Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "size_bytes",
+        "content_sha256",
+        "claim_count",
+        "row_count",
+        "view_id"
+      ],
+      "title": "InlineTransportMetadata",
+      "type": "object"
+    },
+    "LegacyUncollectedEnvelope": {
+      "additionalProperties": false,
+      "description": "Outer marker for legacy messages collected prior to C3 v2.",
+      "properties": {
+        "answer_identity": {
+          "discriminator": {
+            "mapping": {
+              "non_v2": "#/$defs/AnswerIdentityNonV2",
+              "v2": "#/$defs/AnswerIdentityV2"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerIdentityV2"
+            },
+            {
+              "$ref": "#/$defs/AnswerIdentityNonV2"
+            }
+          ],
+          "title": "Answer Identity"
+        },
+        "reason": {
+          "const": "legacy_not_collected",
+          "title": "Reason",
+          "type": "string"
+        },
+        "source_schema_version": {
+          "anyOf": [
+            {
+              "const": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source Schema Version"
+        },
+        "status": {
+          "const": "unverified",
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "reason",
+        "answer_identity"
+      ],
+      "title": "LegacyUncollectedEnvelope",
+      "type": "object"
+    },
+    "MaterialSummaryEntry": {
+      "additionalProperties": false,
+      "description": "Public-safe material manifest entry without paths or private data.",
+      "properties": {
+        "acquisition_scope": {
+          "enum": [
+            "full_text",
+            "excerpt",
+            "metadata_only"
+          ],
+          "title": "Acquisition Scope",
+          "type": "string"
+        },
+        "doc_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Doc Id",
+          "type": "string"
+        },
+        "material_type": {
+          "enum": [
+            "paper",
+            "preprint",
+            "patent",
+            "book",
+            "database_annotation",
+            "uploaded_document"
+          ],
+          "title": "Material Type",
+          "type": "string"
+        },
+        "source_channels": {
+          "items": {
+            "enum": [
+              "retrieval",
+              "upload",
+              "database",
+              "supplement"
+            ],
+            "type": "string"
+          },
+          "minLength": 1,
+          "title": "Source Channels",
+          "type": "array"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "version_byte_length": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Byte Length"
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "upstream",
+                "content_hash"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Source"
+        }
+      },
+      "required": [
+        "version",
+        "version_source",
+        "version_byte_length",
+        "doc_id",
+        "material_type",
+        "source_channels",
+        "acquisition_scope"
+      ],
+      "title": "MaterialSummaryEntry",
+      "type": "object"
+    },
+    "OriginalCitationCheck": {
+      "additionalProperties": false,
+      "description": "Per-occurrence check outcome for one original cited document.",
+      "properties": {
+        "accessibility": {
+          "enum": [
+            "accessible",
+            "inaccessible",
+            "unattempted",
+            "transient_failure"
+          ],
+          "title": "Accessibility",
+          "type": "string"
+        },
+        "citation_ref": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Citation Ref",
+          "type": "string"
+        },
+        "doc_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Doc Id",
+          "type": "string"
+        },
+        "inaccessible_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Inaccessible Reason"
+        },
+        "relation": {
+          "anyOf": [
+            {
+              "enum": [
+                "supports",
+                "contradicts",
+                "related_only"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Relation"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "maxLength": 256,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version"
+        },
+        "version_byte_length": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Byte Length"
+        },
+        "version_source": {
+          "anyOf": [
+            {
+              "enum": [
+                "upstream",
+                "content_hash"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Version Source"
+        }
+      },
+      "required": [
+        "version",
+        "version_source",
+        "version_byte_length",
+        "citation_ref",
+        "doc_id",
+        "accessibility",
+        "inaccessible_reason",
+        "relation"
+      ],
+      "title": "OriginalCitationCheck",
+      "type": "object"
+    },
+    "ParentClaimBinding": {
+      "additionalProperties": false,
+      "description": "Traceability link from a supplement or recheck claim to its parent.",
+      "properties": {
+        "answer_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Answer Sha256",
+          "type": "string"
+        },
+        "parent_claim_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Parent Claim Id",
+          "type": "string"
+        },
+        "selected_occurrence_ids": {
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "minLength": 1,
+          "title": "Selected Occurrence Ids",
+          "type": "array"
+        }
+      },
+      "required": [
+        "parent_claim_id",
+        "selected_occurrence_ids",
+        "answer_sha256"
+      ],
+      "title": "ParentClaimBinding",
+      "type": "object"
+    },
+    "ReviewVerificationBinding": {
+      "additionalProperties": false,
+      "description": "Verification state attached to a Review pause or approval payload.",
+      "properties": {
+        "answer_identity": {
+          "discriminator": {
+            "mapping": {
+              "non_v2": "#/$defs/AnswerIdentityNonV2",
+              "v2": "#/$defs/AnswerIdentityV2"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/AnswerIdentityV2"
+            },
+            {
+              "$ref": "#/$defs/AnswerIdentityNonV2"
+            }
+          ],
+          "title": "Answer Identity"
+        },
+        "answer_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Answer Sha256",
+          "type": "string"
+        },
+        "claim_evidence_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvidenceRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "delivery_state": {
+          "enum": [
+            "inline",
+            "reference",
+            "unavailable"
+          ],
+          "title": "Delivery State",
+          "type": "string"
+        },
+        "incomplete_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Incomplete Reason"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "unavailable_reason": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unavailable Reason"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        },
+        "verification_status": {
+          "enum": [
+            "not_requested",
+            "running",
+            "complete",
+            "incomplete"
+          ],
+          "title": "Verification Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "answer_identity",
+        "verification_id",
+        "answer_sha256",
+        "delivery_state",
+        "verification_status"
+      ],
+      "title": "ReviewVerificationBinding",
+      "type": "object"
+    },
+    "VerificationRequest": {
+      "additionalProperties": false,
+      "description": "Mutually exclusive initial verification or recheck request.",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "auto",
+                "all",
+                "selected"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mode"
+        },
+        "recheck_of": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recheck Of"
+        },
+        "request_kind": {
+          "enum": [
+            "initial",
+            "recheck"
+          ],
+          "title": "Request Kind",
+          "type": "string"
+        },
+        "supplement": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supplement"
+        },
+        "targets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VerificationTargets"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "request_kind"
+      ],
+      "title": "VerificationRequest",
+      "type": "object"
+    },
+    "VerificationTargets": {
+      "additionalProperties": false,
+      "description": "Explicit scope selector for ``mode='selected'`` verification.",
+      "properties": {
+        "claim_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "title": "Claim Ids",
+          "type": "array"
+        },
+        "quotes": {
+          "default": [],
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Quotes",
+          "type": "array"
+        },
+        "section_ids": {
+          "default": [],
+          "items": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "type": "string"
+          },
+          "title": "Section Ids",
+          "type": "array"
+        }
+      },
+      "title": "VerificationTargets",
+      "type": "object"
+    },
+    "ViewRenewalResult": {
+      "additionalProperties": false,
+      "description": "Result of re-authorizing a view reference for an existing record.",
+      "properties": {
+        "claim_evidence_ref": {
+          "$ref": "#/$defs/EvidenceRef"
+        },
+        "missing_material_reasons": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Missing Material Reasons",
+          "type": "array"
+        },
+        "redacted_material_count": {
+          "minimum": 0,
+          "title": "Redacted Material Count",
+          "type": "integer"
+        },
+        "schema_version": {
+          "const": 2,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "verification_id": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+          "title": "Verification Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema_version",
+        "verification_id",
+        "claim_evidence_ref",
+        "redacted_material_count",
+        "missing_material_reasons"
+      ],
+      "title": "ViewRenewalResult",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Schema export root uniting all C3 claim-evidence v2 models.",
+  "properties": {
+    "bundle": {
+      "$ref": "#/$defs/EvidenceBundle"
+    },
+    "delivery_envelope": {
+      "$ref": "#/$defs/ClaimEvidenceDeliveryEnvelope"
+    },
+    "evidence_page": {
+      "$ref": "#/$defs/EvidencePage"
+    },
+    "evidence_ref": {
+      "$ref": "#/$defs/EvidenceRef"
+    },
+    "export_lines": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "claim": "#/$defs/ClaimExportClaimLine",
+            "end": "#/$defs/ClaimExportEndLine",
+            "evidence": "#/$defs/ClaimExportEvidenceLine",
+            "header": "#/$defs/ClaimExportHeaderLine"
+          },
+          "propertyName": "line_type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/ClaimExportHeaderLine"
+          },
+          {
+            "$ref": "#/$defs/ClaimExportClaimLine"
+          },
+          {
+            "$ref": "#/$defs/ClaimExportEvidenceLine"
+          },
+          {
+            "$ref": "#/$defs/ClaimExportEndLine"
+          }
+        ]
+      },
+      "title": "Export Lines",
+      "type": "array"
+    },
+    "legacy_uncollected": {
+      "$ref": "#/$defs/LegacyUncollectedEnvelope"
+    },
+    "review_binding": {
+      "$ref": "#/$defs/ReviewVerificationBinding"
+    },
+    "verification_request": {
+      "$ref": "#/$defs/VerificationRequest"
+    },
+    "view_renewal": {
+      "$ref": "#/$defs/ViewRenewalResult"
+    }
+  },
+  "required": [
+    "bundle",
+    "evidence_ref",
+    "delivery_envelope",
+    "legacy_uncollected",
+    "verification_request",
+    "evidence_page",
+    "view_renewal",
+    "review_binding",
+    "export_lines"
+  ],
+  "title": "ClaimEvidenceContractV2Schema",
+  "type": "object"
+}

@@ -1,0 +1,60 @@
+{
+  "schema_version": 2,
+  "view": "detail",
+  "claim_id": "claim-001",
+  "answer_identity": {
+    "kind": "v2",
+    "execution_id": "exec-s5-001",
+    "message_id": "msg-s5-001",
+    "output_revision": 1,
+    "answer_sha256": "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880"
+  },
+  "verification_id": "ver-s5-001",
+  "content_sha256": "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533",
+  "view_id": "view-s5-owner",
+  "offset": 0,
+  "limit": 10,
+  "total": 2,
+  "items": [
+    {
+      "claim_id": "claim-001",
+      "text": "OsSYN1 boosts stem length.",
+      "doc_id": "doc-rice-001",
+      "version": "v2025.04",
+      "version_source": "upstream",
+      "version_byte_length": null,
+      "locator": "section:results#p2",
+      "relation": "supports",
+      "snippet": "Stem length rose under mild drought.",
+      "doc_title": "Rice Growth Pathways",
+      "verification_origin": "auto_suggested",
+      "associations": [
+        {
+          "occurrence_id": "occ-s5-001",
+          "source_scope": "original_citation"
+        }
+      ]
+    },
+    {
+      "claim_id": "claim-001",
+      "text": "OsSYN1 boosts stem length.",
+      "doc_id": "doc-rice-002",
+      "version": "5204eb677e18b91f951eb037fef9278e379c18ea3d102ef39c061e11f5404415",
+      "version_source": "content_hash",
+      "version_byte_length": 2048,
+      "locator": "section:discussion#p4",
+      "relation": "contradicts",
+      "snippet": "Stem length declined in mutants.",
+      "doc_title": "Rice Growth Pathways",
+      "verification_origin": "human_verified",
+      "associations": [
+        {
+          "occurrence_id": "occ-s5-001",
+          "source_scope": "same_round_other"
+        }
+      ]
+    }
+  ],
+  "next_cursor": null,
+  "page_sha256": "56caf98f7ebf59f70cf2cf4b73a3de99295389d99bf7b8aa268ff7952c263cd4"
+}

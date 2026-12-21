@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "view": "inventory",
+  "claim_id": null,
+  "answer_identity": {
+    "kind": "v2",
+    "execution_id": "exec-s5-001",
+    "message_id": "msg-s5-001",
+    "output_revision": 1,
+    "answer_sha256": "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880"
+  },
+  "verification_id": "ver-s5-001",
+  "content_sha256": "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533",
+  "view_id": "view-s5-owner",
+  "offset": 0,
+  "limit": 2,
+  "total": 6,
+  "items": [
+    {
+      "claim_id": "claim-001",
+      "text": "OsSYN1 boosts stem length.",
+      "qualifiers": [
+        "drought"
+      ],
+      "in_target_scope": true,
+      "scope_status": "in_scope",
+      "check_status": "complete",
+      "has_conflict": true,
+      "incomplete_reason": null,
+      "parent_binding": null,
+      "occurrences": [
+        {
+          "occurrence_id": "occ-s5-001",
+          "quote": "OsSYN1 boosts stem length [1].",
+          "context": "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice.",
+          "start": 0,
+          "end": 30,
+          "section_id": "sec-abstract",
+          "candidate_locators": [
+            {
+              "doc_id": "doc-rice-001",
+              "version": "v2025.04",
+              "version_source": "upstream",
+              "version_byte_length": null,
+              "locator": "section:abstract#p1",
+              "status": "candidate"
+            }
+          ],
+          "original_citations": [
+            {
+              "citation_ref": "[1]",
+              "doc_id": "doc-rice-001",
+              "version": "v2025.04",
+              "version_source": "upstream",
+              "version_byte_length": null,
+              "accessibility": "accessible",
+              "inaccessible_reason": null,
+              "relation": "supports"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "claim_id": "claim-002",
+      "text": "OsSYN1 inhibits root growth.",
+      "qualifiers": [],
+      "in_target_scope": true,
+      "scope_status": "in_scope",
+      "check_status": "complete",
+      "has_conflict": false,
+      "incomplete_reason": null,
+      "parent_binding": null,
+      "occurrences": [
+        {
+          "occurrence_id": "occ-s5-002",
+          "quote": "OsSYN1 inhibits root growth.",
+          "context": "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice.",
+          "start": 31,
+          "end": 59,
+          "section_id": "sec-results",
+          "candidate_locators": [],
+          "original_citations": []
+        }
+      ]
+    }
+  ],
+  "next_cursor": "cur-s5-inv-2",
+  "page_sha256": "f3c5dd375a7e02538741477908853522eb48feb74eaf22561e0275ef01312575"
+}

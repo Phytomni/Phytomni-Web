@@ -1,0 +1,8 @@
+{
+  "schema_version": 2,
+  "delivery_state": "unavailable",
+  "bundle": null,
+  "transport_metadata": null,
+  "claim_evidence_ref": null,
+  "unavailable_reason": "artifact_expired"
+}

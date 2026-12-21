@@ -1,0 +1,22 @@
+{
+  "schema_version": 2,
+  "answer_identity": {
+    "kind": "v2",
+    "execution_id": "exec-s20-001",
+    "message_id": "msg-s20-001",
+    "output_revision": 2,
+    "answer_sha256": "3437b6660aff4c4e3b21d737967157d7eb00cc65839a3012107b111b3d35baf4"
+  },
+  "verification_id": "ver-s20-r2",
+  "record_kind": "initial",
+  "parent_verification_id": null,
+  "scope_summary": "Revision 2 verification snapshot.",
+  "inventory_status": "complete",
+  "verification_status": "not_requested",
+  "incomplete_reason": null,
+  "claim_count": 0,
+  "row_count": 0,
+  "material_summary": [],
+  "claim_inventory": [],
+  "claim_evidence": []
+}
