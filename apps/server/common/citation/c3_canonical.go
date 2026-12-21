@@ -394,6 +394,11 @@ func writeCanonicalC3Value(buf *bytes.Buffer, value any) error {
 		buf.WriteString("null")
 		return nil
 	}
+	rv := reflect.ValueOf(value)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		buf.WriteString("null")
+		return nil
+	}
 	if provider, ok := value.(c3CanonicalObjectProvider); ok {
 		obj, err := provider.c3CanonicalObject()
 		if err != nil {
@@ -479,7 +484,6 @@ func writeCanonicalC3Value(buf *bytes.Buffer, value any) error {
 		return nil
 	}
 
-	rv := reflect.ValueOf(value)
 	switch rv.Kind() {
 	case reflect.Pointer:
 		if rv.IsNil() {

@@ -675,6 +675,146 @@ func TestC3Vectors(t *testing.T) {
 		_, err = DecodeEvidenceBundle([]byte(`{"schema_version":2,"schema_version":2}`))
 		assertC3Error(t, err, C3ReasonInvalidFormat, "bundle")
 	})
+
+	t.Run("ReviewFixRegressions", func(t *testing.T) {
+		// Typed nil pointer implementing c3CanonicalObjectProvider must emit null without panicking.
+		var nilIdentity *C3AnswerIdentity
+		gotNil, err := CanonicalC3(nilIdentity)
+		if err != nil || string(gotNil) != "null" {
+			t.Fatalf("CanonicalC3(nil *C3AnswerIdentity) = %q, %v; want \"null\", nil", string(gotNil), err)
+		}
+		gotWrapped, err := CanonicalC3(map[string]any{"id": nilIdentity})
+		if err != nil || string(gotWrapped) != `{"id":null}` {
+			t.Fatalf("CanonicalC3(map with nil *C3AnswerIdentity) = %q, %v; want {\"id\":null}, nil", string(gotWrapped), err)
+		}
+
+		// Huge record_seq must fail cleanly without OOM slice allocation.
+		hugeSeq := []byte(`{"record_seq":1000000000,"line_seq":1,"line_type":"header"}` + "\n" + `{"record_seq":1000000000,"line_seq":2,"line_type":"end"}`)
+		_, err = DecodeClaimExportJSONL(hugeSeq)
+		assertC3Error(t, err, C3ReasonInvalidFormat, "record_seq")
+
+		// DecodeEvidencePage offset + len(items) must not overflow signed int64.
+		pageRaw, err := os.ReadFile(filepath.Join(c3TestPackRel, "fixtures/valid/evidence_page_inventory.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		overflowPage := bytes.Replace(pageRaw, []byte(`"offset": 0`), []byte(fmt.Sprintf(`"offset": %d`, int64(math.MaxInt64))), 1)
+		overflowPage = bytes.Replace(overflowPage, []byte(`"total": 6`), []byte(`"total": 0`), 1)
+		_, err = DecodeEvidencePage(overflowPage)
+		assertC3Error(t, err, C3ReasonInvalidFormat, "items")
+
+		// Load valid JSONL export lines for mutation-based cross-row/order checks.
+		exportRaw, err := os.ReadFile(filepath.Join(c3TestPackRel, "fixtures/valid/web_export_sequence.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exportLines := strings.Split(strings.TrimSuffix(string(exportRaw), "\n"), "\n")
+		if len(exportLines) != 10 {
+			t.Fatalf("expected 10 lines in web_export_sequence.jsonl, got %d", len(exportLines))
+		}
+		rec1 := exportLines[0:6]
+		rec2 := exportLines[6:8]
+
+		// Interleaved record_seq blocks (1, 2, 1) must be rejected.
+		interleaved := append([]string{rec1[0], rec2[0]}, rec1[1:]...)
+		interleaved = append(interleaved, rec2[1])
+		_, err = DecodeClaimExportJSONL([]byte(strings.Join(interleaved, "\n")))
+		assertC3Error(t, err, C3ReasonInvalidFormat, "record_seq")
+
+		// Out-of-order record_seq blocks (2, 1) must be rejected.
+		outOfOrder := append(slices.Clone(rec2), rec1...)
+		_, err = DecodeClaimExportJSONL([]byte(strings.Join(outOfOrder, "\n")))
+		assertC3Error(t, err, C3ReasonInvalidFormat, "record_seq")
+
+		// Duplicate claim_id inside one export record -> identifier_conflict.
+		dupClaimLine := strings.Replace(rec1[2], `"claim_id":"claim-s4-002"`, `"claim_id":"claim-s4-001"`, 1)
+		dupClaimRec := []string{rec1[0], rec1[1], dupClaimLine, rec1[3], rec1[4], rec1[5]}
+		_, err = DecodeClaimExportJSONL([]byte(strings.Join(dupClaimRec, "\n")))
+		assertC3Error(t, err, C3ReasonIdentifierConflict, "claim.claim.claim_id")
+
+		// Orphan evidence row (claim_id missing from claim lines) -> invalid_format.
+		orphanEvLine := strings.Replace(rec1[3], `"claim_id":"claim-s4-001"`, `"claim_id":"claim-orphan"`, 1)
+		orphanRec := []string{rec1[0], rec1[1], rec1[2], orphanEvLine, rec1[4], rec1[5]}
+		_, err = DecodeClaimExportJSONL([]byte(strings.Join(orphanRec, "\n")))
+		assertC3Error(t, err, C3ReasonInvalidFormat, "evidence.evidence.claim_id")
+
+		// Unsupported relation on non-complete claim -> invalid_format.
+		incClaim := mustDecodeMapForTest(t, rec1[1])
+		cObj := incClaim["claim"].(map[string]any)
+		cObj["check_status"] = "incomplete"
+		cObj["incomplete_reason"] = "timed_out"
+		unsupEv := mustDecodeMapForTest(t, rec1[3])
+		eObj := unsupEv["evidence"].(map[string]any)
+		eObj["doc_id"] = nil
+		eObj["version"] = nil
+		eObj["version_source"] = nil
+		eObj["version_byte_length"] = nil
+		eObj["locator"] = nil
+		eObj["snippet"] = nil
+		eObj["doc_title"] = nil
+		eObj["relation"] = "unsupported"
+		hdr1 := mustDecodeMapForTest(t, rec1[0])
+		hdr1["claim_count"] = 1
+		hdr1["row_count"] = 1
+		end1 := mustDecodeMapForTest(t, rec1[5])
+		end1["claim_count"] = 1
+		end1["row_count"] = 1
+		end1["line_count"] = 4
+		end1["line_seq"] = 4
+		unsupEv["line_seq"] = 3
+		unsupRec := []string{
+			mustCanonicalForTest(t, hdr1),
+			mustCanonicalForTest(t, incClaim),
+			mustCanonicalForTest(t, unsupEv),
+			mustCanonicalForTest(t, end1),
+		}
+		_, err = DecodeClaimExportJSONL([]byte(strings.Join(unsupRec, "\n")))
+		assertC3Error(t, err, C3ReasonInvalidFormat, "evidence.evidence.relation")
+
+		// Initial record with parent_verification_id -> invalid_format.
+		end2 := mustDecodeMapForTest(t, rec2[1])
+		end2["record_seq"] = 1
+		end2Raw := mustCanonicalForTest(t, end2)
+		badInitHdr := mustDecodeMapForTest(t, rec2[0])
+		badInitHdr["record_seq"] = 1
+		badInitHdr["parent_verification_id"] = "ver-parent-001"
+		_, err = DecodeClaimExportJSONL([]byte(mustCanonicalForTest(t, badInitHdr) + "\n" + end2Raw))
+		assertC3Error(t, err, C3ReasonInvalidFormat, "header.parent_verification_id")
+
+		// Recheck record self-linking parent_verification_id == verification_id -> identifier_conflict.
+		selfLinkHdr := mustDecodeMapForTest(t, rec2[0])
+		selfLinkHdr["record_seq"] = 1
+		selfLinkHdr["record_kind"] = "recheck"
+		selfLinkHdr["parent_verification_id"] = selfLinkHdr["verification_id"]
+		_, err = DecodeClaimExportJSONL([]byte(mustCanonicalForTest(t, selfLinkHdr) + "\n" + end2Raw))
+		assertC3Error(t, err, C3ReasonIdentifierConflict, "header.parent_verification_id")
+
+		// Incomplete inventory_status without incomplete_reason -> invalid_format.
+		badIncHdr := mustDecodeMapForTest(t, rec2[0])
+		badIncHdr["record_seq"] = 1
+		badIncHdr["inventory_status"] = "incomplete"
+		badIncHdr["incomplete_reason"] = nil
+		_, err = DecodeClaimExportJSONL([]byte(mustCanonicalForTest(t, badIncHdr) + "\n" + end2Raw))
+		assertC3Error(t, err, C3ReasonInvalidFormat, "header.incomplete_reason")
+	})
+}
+
+func mustDecodeMapForTest(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	val, err := DecodeStrictC3JSON([]byte(raw), "root")
+	if err != nil {
+		t.Fatalf("DecodeStrictC3JSON: %v", err)
+	}
+	return val.(map[string]any)
+}
+
+func mustCanonicalForTest(t *testing.T, v any) string {
+	t.Helper()
+	b, err := CanonicalC3(v)
+	if err != nil {
+		t.Fatalf("CanonicalC3: %v", err)
+	}
+	return string(b)
 }
 
 func cloneMapForTest(in map[string]any) map[string]any {

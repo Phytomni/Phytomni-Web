@@ -3,6 +3,7 @@ package citation
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"unicode/utf8"
 )
 
@@ -644,10 +645,11 @@ func DecodeEvidencePage(raw []byte) (EvidencePage, error) {
 	if err != nil {
 		return EvidencePage{}, err
 	}
-	if offset+int64(len(rawItems)) > total {
+	itemCount := int64(len(rawItems))
+	if offset > total || itemCount > total-offset {
 		return EvidencePage{}, newC3Error(C3ReasonInvalidFormat, "items", "offset + len(items) exceeds total")
 	}
-	if (offset+int64(len(rawItems)) == total) != (nextCursor == nil) {
+	if (total-offset == itemCount) != (nextCursor == nil) {
 		return EvidencePage{}, newC3Error(C3ReasonInvalidFormat, "next_cursor", "next_cursor must be null iff offset + len(items) == total")
 	}
 
@@ -909,8 +911,8 @@ func DecodeClaimExportJSONL(raw []byte) ([]ClaimExportRecord, error) {
 		lineSeq   int64
 		lineType  string
 	}
-	groups := make(map[int64][]lineEntry)
-	var maxRecordSeq int64
+	var groups [][]lineEntry
+	var expectedSeq int64
 	for i, lineBytes := range rawLines {
 		lineBytes = bytes.TrimSuffix(lineBytes, []byte("\r"))
 		if len(lineBytes) == 0 {
@@ -936,16 +938,31 @@ func DecodeClaimExportJSONL(raw []byte) ([]ClaimExportRecord, error) {
 		if err != nil {
 			return nil, err
 		}
-		if recSeq > maxRecordSeq {
-			maxRecordSeq = recSeq
+		entry := lineEntry{obj: obj, recordSeq: recSeq, lineSeq: lineSeq, lineType: lineType}
+		if len(groups) == 0 {
+			if recSeq != 1 {
+				return nil, newC3Error(C3ReasonInvalidFormat, "record_seq", "export must start at record_seq 1, got %d", recSeq)
+			}
+			expectedSeq = 1
+			groups = append(groups, []lineEntry{entry})
+			continue
 		}
-		groups[recSeq] = append(groups[recSeq], lineEntry{obj: obj, recordSeq: recSeq, lineSeq: lineSeq, lineType: lineType})
+		if recSeq == expectedSeq {
+			groups[len(groups)-1] = append(groups[len(groups)-1], entry)
+			continue
+		}
+		if expectedSeq < math.MaxInt64 && recSeq == expectedSeq+1 {
+			expectedSeq = recSeq
+			groups = append(groups, []lineEntry{entry})
+			continue
+		}
+		return nil, newC3Error(C3ReasonInvalidFormat, "record_seq", "non-contiguous or interleaved record_seq %d", recSeq)
 	}
-	records := make([]ClaimExportRecord, 0, maxRecordSeq)
-	for seq := int64(1); seq <= maxRecordSeq; seq++ {
-		entries, ok := groups[seq]
-		if !ok || len(entries) < 2 {
-			return nil, newC3Error(C3ReasonInvalidFormat, "record_seq", "missing or incomplete record_seq %d", seq)
+	records := make([]ClaimExportRecord, 0, len(groups))
+	for groupIdx, entries := range groups {
+		seq := int64(groupIdx + 1)
+		if len(entries) < 2 {
+			return nil, newC3Error(C3ReasonInvalidFormat, "record_seq", "incomplete record_seq %d", seq)
 		}
 		for idx, entry := range entries {
 			if entry.lineSeq != int64(idx+1) {
@@ -1011,6 +1028,11 @@ func DecodeClaimExportJSONL(raw []byte) ([]ClaimExportRecord, error) {
 		}
 		if end.LineCount != 2+header.ClaimCount+header.RowCount || end.LineCount != int64(len(entries)) {
 			return nil, newC3Error(C3ReasonInvalidFormat, "counts", "line_count does not match record lines")
+		}
+		if header.BundleState == "present" {
+			if err := validateClaimEvidenceTables(*header.RecordKind, claims, evidence, "claim.claim", "evidence.evidence", false); err != nil {
+				return nil, err
+			}
 		}
 		records = append(records, ClaimExportRecord{
 			BatchID:     header.BatchID,
@@ -1210,17 +1232,6 @@ func decodeEvidenceBundleObject(obj map[string]any, path string) (EvidenceBundle
 	if err != nil {
 		return EvidenceBundle{}, err
 	}
-	if recordKind == "initial" && parentVerID != nil {
-		return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "parent_verification_id"), "initial record forbids parent_verification_id")
-	}
-	if recordKind != "initial" {
-		if parentVerID == nil {
-			return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "parent_verification_id"), "%s record requires parent_verification_id", recordKind)
-		}
-		if *parentVerID == verificationID {
-			return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, c3JoinPath(path, "parent_verification_id"), "parent_verification_id cannot self-link")
-		}
-	}
 	scopeSummary, err := c3ReqNonBlankString(obj, path, "scope_summary")
 	if err != nil {
 		return EvidenceBundle{}, err
@@ -1237,8 +1248,8 @@ func decodeEvidenceBundleObject(obj map[string]any, path string) (EvidenceBundle
 	if err != nil {
 		return EvidenceBundle{}, err
 	}
-	if (invStatus == "incomplete" || verStatus == "incomplete") && incompleteReason == nil {
-		return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "incomplete_reason"), "incomplete status requires incomplete_reason")
+	if err := validateRecordLineage(path, recordKind, verificationID, parentVerID, invStatus, verStatus, incompleteReason); err != nil {
+		return EvidenceBundle{}, err
 	}
 	claimCount, err := c3ReqInt64(obj, path, "claim_count", 0)
 	if err != nil {
@@ -1270,9 +1281,6 @@ func decodeEvidenceBundleObject(obj map[string]any, path string) (EvidenceBundle
 		return EvidenceBundle{}, err
 	}
 	claims := make([]C3ClaimInventoryItem, 0, len(rawClaims))
-	claimMap := make(map[string]C3ClaimInventoryItem, len(rawClaims))
-	occOwner := make(map[string]string)
-	claimOccs := make(map[string]map[string]struct{}, len(rawClaims))
 	for i, rc := range rawClaims {
 		cPath := c3JoinPath(path, fmt.Sprintf("claim_inventory[%d]", i))
 		cObj, err := c3AsObject(rc, cPath)
@@ -1283,22 +1291,6 @@ func decodeEvidenceBundleObject(obj map[string]any, path string) (EvidenceBundle
 		if err != nil {
 			return EvidenceBundle{}, err
 		}
-		if recordKind == "initial" && item.ParentBinding != nil {
-			return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(cPath, "parent_binding"), "initial record forbids parent_binding")
-		}
-		if _, exists := claimMap[item.ClaimID]; exists {
-			return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, c3JoinPath(cPath, "claim_id"), "duplicate claim_id %q", item.ClaimID)
-		}
-		claimMap[item.ClaimID] = item
-		occSet := make(map[string]struct{}, len(item.Occurrences))
-		for j, occ := range item.Occurrences {
-			if _, exists := occOwner[occ.OccurrenceID]; exists {
-				return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, c3JoinPath(cPath, fmt.Sprintf("occurrences[%d].occurrence_id", j)), "duplicate occurrence_id %q", occ.OccurrenceID)
-			}
-			occOwner[occ.OccurrenceID] = item.ClaimID
-			occSet[occ.OccurrenceID] = struct{}{}
-		}
-		claimOccs[item.ClaimID] = occSet
 		claims = append(claims, item)
 	}
 	rawRows, err := c3ReqArray(obj, path, "claim_evidence")
@@ -1312,15 +1304,6 @@ func decodeEvidenceBundleObject(obj map[string]any, path string) (EvidenceBundle
 		return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "row_count"), "row_count %d != len(claim_evidence) %d", rowCount, len(rawRows))
 	}
 	rows := make([]C3ClaimEvidenceRow, 0, len(rawRows))
-	type rowKey struct {
-		claimID string
-		docID   string
-		version string
-		locator string
-	}
-	seenKeys := make(map[rowKey]struct{}, len(rawRows))
-	rowCountsByClaim := make(map[string]int)
-	unsupportedClaims := make(map[string]bool)
 	for i, rr := range rawRows {
 		rPath := c3JoinPath(path, fmt.Sprintf("claim_evidence[%d]", i))
 		rObj, err := c3AsObject(rr, rPath)
@@ -1331,49 +1314,10 @@ func decodeEvidenceBundleObject(obj map[string]any, path string) (EvidenceBundle
 		if err != nil {
 			return EvidenceBundle{}, err
 		}
-		claim, ok := claimMap[row.ClaimID]
-		if !ok {
-			return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "claim_id"), "orphan claim_id %q", row.ClaimID)
-		}
-		if row.Text != claim.Text {
-			return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, c3JoinPath(rPath, "text"), "row text does not match claim_inventory text")
-		}
-		if claim.CheckStatus == "not_requested" || claim.CheckStatus == "out_of_scope" || claim.CheckStatus == "no_checkable_material" {
-			return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "claim_id"), "evidence row forbidden for check_status %q", claim.CheckStatus)
-		}
-		if row.Relation == "unsupported" {
-			if claim.CheckStatus != "complete" {
-				return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "relation"), "unsupported requires claim check_status complete")
-			}
-			unsupportedClaims[row.ClaimID] = true
-		}
-		rk := rowKey{
-			claimID: row.ClaimID,
-			docID:   c3PtrStrVal(row.DocID),
-			version: c3PtrStrVal(row.Version),
-			locator: c3PtrStrVal(row.Locator),
-		}
-		if _, dup := seenKeys[rk]; dup {
-			return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, rPath, "duplicate claim_evidence key")
-		}
-		seenKeys[rk] = struct{}{}
-		rowCountsByClaim[row.ClaimID]++
-		for j, assoc := range row.Associations {
-			if recordKind == "initial" && assoc.SourceScope == "supplement" {
-				return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, fmt.Sprintf("associations[%d].source_scope", j)), "initial record forbids supplement source_scope")
-			}
-			if assoc.OccurrenceID != nil {
-				if _, ok := claimOccs[row.ClaimID][*assoc.OccurrenceID]; !ok {
-					return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, fmt.Sprintf("associations[%d].occurrence_id", j)), "unknown occurrence_id %q for claim %q", *assoc.OccurrenceID, row.ClaimID)
-				}
-			}
-		}
 		rows = append(rows, row)
 	}
-	for i, row := range rows {
-		if unsupportedClaims[row.ClaimID] && rowCountsByClaim[row.ClaimID] > 1 {
-			return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, fmt.Sprintf("claim_evidence[%d].claim_id", i)), "unsupported row cannot coexist with other rows for claim %q", row.ClaimID)
-		}
+	if err := validateClaimEvidenceTables(recordKind, claims, rows, c3JoinPath(path, "claim_inventory"), c3JoinPath(path, "claim_evidence"), true); err != nil {
+		return EvidenceBundle{}, err
 	}
 	return EvidenceBundle{
 		SchemaVersion:        schemaVer,
@@ -1988,15 +1932,24 @@ func decodeExportHeaderLine(obj map[string]any) (ClaimExportHeaderLine, error) {
 		if claimCount+rowCount == 0 || verID == nil || recKind == nil || contentSHA == nil {
 			return ClaimExportHeaderLine{}, newC3Error(C3ReasonInvalidFormat, "header.bundle_state", "present record requires metadata and positive counts")
 		}
+		if err := validateRecordLineage("header", *recKind, *verID, parentVerID, invStatus, verStatus, incReason); err != nil {
+			return ClaimExportHeaderLine{}, err
+		}
 	case "empty":
 		if claimCount != 0 || rowCount != 0 || verID == nil || recKind == nil || contentSHA == nil {
 			return ClaimExportHeaderLine{}, newC3Error(C3ReasonInvalidFormat, "header.bundle_state", "empty record requires metadata and zero counts")
+		}
+		if err := validateRecordLineage("header", *recKind, *verID, parentVerID, invStatus, verStatus, incReason); err != nil {
+			return ClaimExportHeaderLine{}, err
 		}
 	case "unverified":
 		if invStatus != "not_collected" || verStatus == "complete" || verStatus == "running" ||
 			verID != nil || recKind != nil || parentVerID != nil || contentSHA != nil ||
 			claimCount != 0 || rowCount != 0 {
 			return ClaimExportHeaderLine{}, newC3Error(C3ReasonInvalidFormat, "header.bundle_state", "unverified header violates uncollected invariants")
+		}
+		if verStatus == "incomplete" && incReason == nil {
+			return ClaimExportHeaderLine{}, newC3Error(C3ReasonInvalidFormat, "header.incomplete_reason", "incomplete status requires incomplete_reason")
 		}
 	}
 	return ClaimExportHeaderLine{
@@ -2150,6 +2103,115 @@ func checkExportLineEnvelope(obj map[string]any, path string, header ClaimExport
 	}
 	if batchID != header.BatchID || provScope != header.ProvenanceScope || bundleState != header.BundleState || !c3PtrStrEqual(&verID, header.VerificationID) {
 		return newC3Error(C3ReasonInvalidFormat, path, "export line envelope disagrees with header")
+	}
+	return nil
+}
+
+func validateRecordLineage(path, recordKind, verificationID string, parentVerID *string, invStatus, verStatus string, incompleteReason *string) error {
+	if recordKind == "initial" && parentVerID != nil {
+		return newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "parent_verification_id"), "initial record forbids parent_verification_id")
+	}
+	if recordKind != "initial" {
+		if parentVerID == nil {
+			return newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "parent_verification_id"), "%s record requires parent_verification_id", recordKind)
+		}
+		if *parentVerID == verificationID {
+			return newC3Error(C3ReasonIdentifierConflict, c3JoinPath(path, "parent_verification_id"), "parent_verification_id cannot self-link")
+		}
+	}
+	if (invStatus == "incomplete" || verStatus == "incomplete") && incompleteReason == nil {
+		return newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "incomplete_reason"), "incomplete status requires incomplete_reason")
+	}
+	return nil
+}
+
+func validateClaimEvidenceTables(recordKind string, claims []C3ClaimInventoryItem, rows []C3ClaimEvidenceRow, claimsPath, rowsPath string, indexed bool) error {
+	claimMap := make(map[string]C3ClaimInventoryItem, len(claims))
+	occOwner := make(map[string]string)
+	claimOccs := make(map[string]map[string]struct{}, len(claims))
+	for i, item := range claims {
+		cPath := claimsPath
+		if indexed {
+			cPath = fmt.Sprintf("%s[%d]", claimsPath, i)
+		}
+		if recordKind == "initial" && item.ParentBinding != nil {
+			return newC3Error(C3ReasonInvalidFormat, c3JoinPath(cPath, "parent_binding"), "initial record forbids parent_binding")
+		}
+		if _, exists := claimMap[item.ClaimID]; exists {
+			return newC3Error(C3ReasonIdentifierConflict, c3JoinPath(cPath, "claim_id"), "duplicate claim_id %q", item.ClaimID)
+		}
+		claimMap[item.ClaimID] = item
+		occSet := make(map[string]struct{}, len(item.Occurrences))
+		for j, occ := range item.Occurrences {
+			if _, exists := occOwner[occ.OccurrenceID]; exists {
+				return newC3Error(C3ReasonIdentifierConflict, c3JoinPath(cPath, fmt.Sprintf("occurrences[%d].occurrence_id", j)), "duplicate occurrence_id %q", occ.OccurrenceID)
+			}
+			occOwner[occ.OccurrenceID] = item.ClaimID
+			occSet[occ.OccurrenceID] = struct{}{}
+		}
+		claimOccs[item.ClaimID] = occSet
+	}
+
+	type rowKey struct {
+		claimID string
+		docID   string
+		version string
+		locator string
+	}
+	seenKeys := make(map[rowKey]struct{}, len(rows))
+	rowCountsByClaim := make(map[string]int)
+	unsupportedClaims := make(map[string]bool)
+	for i, row := range rows {
+		rPath := rowsPath
+		if indexed {
+			rPath = fmt.Sprintf("%s[%d]", rowsPath, i)
+		}
+		claim, ok := claimMap[row.ClaimID]
+		if !ok {
+			return newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "claim_id"), "orphan claim_id %q", row.ClaimID)
+		}
+		if row.Text != claim.Text {
+			return newC3Error(C3ReasonIdentifierConflict, c3JoinPath(rPath, "text"), "row text does not match claim_inventory text")
+		}
+		if claim.CheckStatus == "not_requested" || claim.CheckStatus == "out_of_scope" || claim.CheckStatus == "no_checkable_material" {
+			return newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "claim_id"), "evidence row forbidden for check_status %q", claim.CheckStatus)
+		}
+		if row.Relation == "unsupported" {
+			if claim.CheckStatus != "complete" {
+				return newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "relation"), "unsupported requires claim check_status complete")
+			}
+			unsupportedClaims[row.ClaimID] = true
+		}
+		rk := rowKey{
+			claimID: row.ClaimID,
+			docID:   c3PtrStrVal(row.DocID),
+			version: c3PtrStrVal(row.Version),
+			locator: c3PtrStrVal(row.Locator),
+		}
+		if _, dup := seenKeys[rk]; dup {
+			return newC3Error(C3ReasonIdentifierConflict, rPath, "duplicate claim_evidence key")
+		}
+		seenKeys[rk] = struct{}{}
+		rowCountsByClaim[row.ClaimID]++
+		for j, assoc := range row.Associations {
+			if recordKind == "initial" && assoc.SourceScope == "supplement" {
+				return newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, fmt.Sprintf("associations[%d].source_scope", j)), "initial record forbids supplement source_scope")
+			}
+			if assoc.OccurrenceID != nil {
+				if _, ok := claimOccs[row.ClaimID][*assoc.OccurrenceID]; !ok {
+					return newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, fmt.Sprintf("associations[%d].occurrence_id", j)), "unknown occurrence_id %q for claim %q", *assoc.OccurrenceID, row.ClaimID)
+				}
+			}
+		}
+	}
+	for i, row := range rows {
+		if unsupportedClaims[row.ClaimID] && rowCountsByClaim[row.ClaimID] > 1 {
+			rPath := rowsPath
+			if indexed {
+				rPath = fmt.Sprintf("%s[%d]", rowsPath, i)
+			}
+			return newC3Error(C3ReasonInvalidFormat, c3JoinPath(rPath, "claim_id"), "unsupported row cannot coexist with other rows for claim %q", row.ClaimID)
+		}
 	}
 	return nil
 }
