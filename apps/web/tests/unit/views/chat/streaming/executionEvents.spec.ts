@@ -1199,6 +1199,14 @@ describe("execution run reducer", () => {
         id: "art-s5-001",
         artifact_type: "claim_evidence",
         schema_version: 2,
+        answer_identity: {
+          kind: "v2",
+          execution_id: "exec-s5-001",
+          message_id: "msg-s5-001",
+          output_revision: 1,
+          answer_sha256:
+            "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880",
+        },
         verification_id: "ver-s5-001",
         view_id: "view-s5-owner",
         claim_count: 6,

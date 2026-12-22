@@ -342,13 +342,25 @@ is no anonymous entry point, and unknown or foreign owners receive `404`.
     `detail` requires `claim_id` (at most 128 characters); `renew` forbids
     paging parameters.
   - Omitting `view` streams the raw artifact bounded to the verified bundle size
-    with `Content-Disposition: attachment` and propagates
-    `X-Claim-Evidence-Sha256` and `X-Claim-Evidence-View-Id` when present.
-  - Paged and renewal JSON responses are capped at 2 MiB (`2,097,152` bytes),
-    verified against `X-Claim-Evidence-Sha256` and `X-Claim-Evidence-View-Id`
-    headers before returning, and served with `Cache-Control: private, no-store`
-    and `X-Content-Type-Options: nosniff`. Missing or mismatched headers fail
-    closed with `502`.
+    with `Content-Disposition: attachment`, `Cache-Control: private, no-store`,
+    and `X-Content-Type-Options: nosniff`. Upstream Bot canonical byte streams
+    emit `X-Claim-Evidence-Sha256`, `X-Claim-Evidence-View-Id`, and
+    `Cache-Control: no-store`; Web propagates both `X-Claim-Evidence-*` headers
+    when present.
+  - Paged and renewal JSON responses (`view=inventory|detail|renew`) follow a
+    two-hop header contract and are capped at 2 MiB (`2,097,152` bytes):
+    - **Bot to Web (upstream):** Bot returns the JSON body carrying
+      `content_sha256` and `view_id` (inside `claim_evidence_ref` for `renew`).
+      Web validates the JSON schema, `answer_identity`, `page_sha256` (for paged
+      views), and size cap, and fails closed with `502` on corrupt/oversized
+      JSON or on any present mismatched upstream `X-Claim-Evidence-Sha256` or
+      `X-Claim-Evidence-View-Id` header.
+    - **Web to browser (downstream):** After verification, Web attaches
+      `X-Claim-Evidence-Sha256`, `X-Claim-Evidence-View-Id`,
+      `Cache-Control: private, no-store`, and `X-Content-Type-Options: nosniff`
+      to outgoing responses. The browser client fails closed if either
+      `X-Claim-Evidence-*` header is missing or mismatched on paged views, view
+      renewals, or full-bundle downloads.
   - Upstream `400`, `403`, `404`, `409`, `410`, and `422` errors are preserved
     without exposing internal details: `403` (authorization changed), `409`
     (conflict), and `410` (expired or revoked view) trigger client-side view
