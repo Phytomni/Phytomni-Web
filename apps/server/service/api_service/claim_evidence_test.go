@@ -5,8 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -537,3 +541,666 @@ func TestClaimEvidenceFailClosedExcerptRedaction(t *testing.T) {
 }
 
 func stringPtr(value string) *string { return &value }
+
+func readVendoredC3Fixture(t *testing.T, name string) []byte {
+	t.Helper()
+	path := filepath.Join("..", "..", "external", "bot", "testdata", "head", "claim-evidence", "v2", "fixtures", "valid", name)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read vendored fixture %s: %v", name, err)
+	}
+	return raw
+}
+
+type fakeClaimEvidenceRuntimeV2 struct {
+	*fakeExecutionRuntimeV2
+	queryCalls  []rxBot.ClaimEvidenceContentQuery
+	queryOwners []string
+	queryBody   string
+	queryMeta   rxBot.ExecutionTargetContentMetadataV2
+	queryErr    error
+	nonV2Body   string
+	nonV2Meta   rxBot.ExecutionTargetContentMetadataV2
+	nonV2Err    error
+	nonV2IDs    []string
+}
+
+func (f *fakeClaimEvidenceRuntimeV2) OpenExecutionTargetContentWithQueryV2(
+	_ context.Context,
+	owner, _, _, _ string,
+	query rxBot.ClaimEvidenceContentQuery,
+) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, rxBot.ResponseMeta, error) {
+	f.queryOwners = append(f.queryOwners, owner)
+	f.queryCalls = append(f.queryCalls, query)
+	if f.queryErr != nil {
+		return nil, rxBot.ExecutionTargetContentMetadataV2{}, rxBot.ResponseMeta{}, f.queryErr
+	}
+	body := f.queryBody
+	meta := f.queryMeta
+	if body == "" {
+		body = f.targetBody
+		meta = f.targetMeta
+	}
+	return io.NopCloser(strings.NewReader(body)), meta, rxBot.ResponseMeta{}, nil
+}
+
+func (f *fakeClaimEvidenceRuntimeV2) OpenNonV2ClaimEvidenceArtifact(
+	_ context.Context,
+	artifactID string,
+	query rxBot.ClaimEvidenceContentQuery,
+) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, rxBot.ResponseMeta, error) {
+	f.nonV2IDs = append(f.nonV2IDs, artifactID)
+	f.queryCalls = append(f.queryCalls, query)
+	if f.nonV2Err != nil {
+		return nil, rxBot.ExecutionTargetContentMetadataV2{}, rxBot.ResponseMeta{}, f.nonV2Err
+	}
+	return io.NopCloser(strings.NewReader(f.nonV2Body)), f.nonV2Meta, rxBot.ResponseMeta{}, nil
+}
+
+func buildCanonicalEvidenceRef(t *testing.T, id, viewID string, b citation.EvidenceBundle) (citation.EvidenceRef, []byte, map[string]any) {
+	t.Helper()
+	canon, err := citation.CanonicalC3(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(canon))
+	ref := citation.EvidenceRef{
+		Kind: "artifact", ID: id, ArtifactType: "claim_evidence", SchemaVersion: 2,
+		AnswerIdentity: b.AnswerIdentity, VerificationID: b.VerificationID, ViewID: viewID,
+		ClaimCount: b.ClaimCount, RowCount: b.RowCount, SizeBytes: int64(len(canon)), ContentSHA256: digest,
+	}
+	rawRef, err := citation.CanonicalC3(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refMap map[string]any
+	if err := json.Unmarshal(rawRef, &refMap); err != nil {
+		t.Fatal(err)
+	}
+	return ref, canon, refMap
+}
+
+func buildS19LargeBundle(t *testing.T) (citation.EvidenceBundle, []byte, string) {
+	t.Helper()
+	answer := "🌾水稻 OsSYN1 modulates drought tolerance across studies."
+	answerSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
+	rev := int64(1)
+	pad := strings.Repeat("x", 200)
+	rows := make([]citation.C3ClaimEvidenceRow, 0, 56)
+	for i := 0; i < 48; i++ {
+		docID := fmt.Sprintf("doc-s19-sup-%03d", i)
+		loc := fmt.Sprintf("section:results#p%d", i+1)
+		ver, vs := "v1", "upstream"
+		snip := fmt.Sprintf("Support %03d 稻: %s", i, pad)
+		title := fmt.Sprintf("Synthetic Support Study %03d", i)
+		origin := "auto_suggested"
+		occID := "occ-s19-001"
+		rows = append(rows, citation.C3ClaimEvidenceRow{
+			ClaimID: "claim-s19-001", Text: "OsSYN1 modulates drought tolerance.",
+			DocID: &docID, Version: &ver, VersionSource: &vs, Locator: &loc,
+			Relation: citation.C3RelationSupports, Snippet: &snip, DocTitle: &title,
+			VerificationOrigin: &origin,
+			Associations:       []citation.C3EvidenceAssociation{{OccurrenceID: &occID, SourceScope: "same_round_other"}},
+		})
+	}
+	for i := 0; i < 8; i++ {
+		docID := fmt.Sprintf("doc-s19-con-%03d", i)
+		loc := fmt.Sprintf("section:results#c%d", i+1)
+		ver, vs := "v1", "upstream"
+		snip := fmt.Sprintf("Contradict %03d 稻: %s", i, pad)
+		title := fmt.Sprintf("Synthetic Contradict Study %03d", i)
+		origin := "auto_suggested"
+		occID := "occ-s19-001"
+		rows = append(rows, citation.C3ClaimEvidenceRow{
+			ClaimID: "claim-s19-001", Text: "OsSYN1 modulates drought tolerance.",
+			DocID: &docID, Version: &ver, VersionSource: &vs, Locator: &loc,
+			Relation: citation.C3RelationContradicts, Snippet: &snip, DocTitle: &title,
+			VerificationOrigin: &origin,
+			Associations:       []citation.C3EvidenceAssociation{{OccurrenceID: &occID, SourceScope: "same_round_other"}},
+		})
+	}
+	sec := "sec-results"
+	bundle := citation.EvidenceBundle{
+		SchemaVersion: 2,
+		AnswerIdentity: citation.C3AnswerIdentity{
+			Kind: "v2", ExecutionID: "exec-s19-001", MessageID: "msg-s19-001",
+			OutputRevision: &rev, AnswerSHA256: answerSHA,
+		},
+		VerificationID: "ver-s19-001", RecordKind: "initial",
+		ScopeSummary:    "Deterministic S19 >16 KiB boundary bundle.",
+		InventoryStatus: "complete", VerificationStatus: "complete",
+		ClaimCount: 1, RowCount: int64(len(rows)),
+		MaterialSummary: []citation.C3MaterialSummaryEntry{},
+		ClaimInventory: []citation.C3ClaimInventoryItem{{
+			ClaimID: "claim-s19-001", Text: "OsSYN1 modulates drought tolerance.",
+			Qualifiers: []string{}, InTargetScope: true, ScopeStatus: "in_scope",
+			CheckStatus: "complete", HasConflict: true,
+			Occurrences: []citation.C3ClaimOccurrence{{
+				OccurrenceID: "occ-s19-001", Quote: answer, Context: answer,
+				Start: 0, End: int64(len([]rune(answer))), SectionID: &sec,
+				CandidateLocators: []citation.C3CandidateLocator{},
+				OriginalCitations: []citation.C3OriginalCitationCheck{},
+			}},
+		}},
+		ClaimEvidence: rows,
+	}
+	canon, err := citation.CanonicalC3(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(canon) <= 16384 {
+		t.Fatalf("expected S19 canonical bundle > 16384 bytes, got %d", len(canon))
+	}
+	if err := citation.ValidateEvidenceBundleAnswer(bundle, answer); err != nil {
+		t.Fatal(err)
+	}
+	return bundle, canon, answer
+}
+
+func TestClaimEvidenceRevisionAndScope(t *testing.T) {
+	t.Run("request_scope_forwarding_and_recheck_without_splicing_brief_gene_id", func(t *testing.T) {
+		modeAll := "all"
+		supp := true
+		verAll := &citation.VerificationRequest{RequestKind: "initial", Mode: &modeAll, Supplement: &supp}
+		modeSel := "selected"
+		verSel := &citation.VerificationRequest{
+			RequestKind: "initial",
+			Mode:        &modeSel,
+			Targets: &citation.VerificationTargets{
+				SectionIDs: []string{"sec-abstract"},
+				Quotes:     []string{"OsSYN1 boosts stem length [1]."},
+				ClaimIDs:   []string{"claim-001"},
+			},
+		}
+		recheckID := "ver-orig-001"
+		verRecheck := &citation.VerificationRequest{RequestKind: "recheck", RecheckOf: &recheckID}
+
+		// BriefGene retains pure gene ID without splicing verification options.
+		bgCmd, err := canonicalExecutionCommand(
+			"alice",
+			QueryInput{Query: "Os01g0177400", Mode: "expert", Tool: "BriefGeneAgent", ClientTurnID: "turn-bg-ver", Locale: "zh-CN", Verification: verSel},
+			v1SubmissionTarget{dialogueID: "dlg-bg", mode: "expert", operation: "append"},
+			"brief_gene",
+			[]string{"BriefGeneAgent"},
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("canonicalExecutionCommand brief_gene failed: %v", err)
+		}
+		bgArgs, err := botArgumentsForCommand(bgCmd)
+		if err != nil {
+			t.Fatalf("botArgumentsForCommand brief_gene failed: %v", err)
+		}
+		if bgArgs["user_query"] != "Os01g0177400" {
+			t.Fatalf("brief_gene user_query spliced verification options: %#v", bgArgs["user_query"])
+		}
+		forwardedVer, ok := bgArgs["verification"].(*citation.VerificationRequest)
+		if !ok || forwardedVer.Mode == nil || *forwardedVer.Mode != "selected" ||
+			forwardedVer.Targets == nil || len(forwardedVer.Targets.ClaimIDs) != 1 || forwardedVer.Targets.ClaimIDs[0] != "claim-001" {
+			t.Fatalf("verification scope dropped or altered: %#v", bgArgs["verification"])
+		}
+
+		// Changing verification scope must change command fingerprint.
+		bgAllCmd, err := canonicalExecutionCommand(
+			"alice",
+			QueryInput{Query: "Os01g0177400", Mode: "expert", Tool: "BriefGeneAgent", ClientTurnID: "turn-bg-ver", Locale: "zh-CN", Verification: verAll},
+			v1SubmissionTarget{dialogueID: "dlg-bg", mode: "expert", operation: "append"},
+			"brief_gene",
+			[]string{"BriefGeneAgent"},
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bgCmd.Fingerprint == bgAllCmd.Fingerprint {
+			t.Fatal("different verification scopes collapsed to identical execution fingerprint")
+		}
+
+		// Recheck forwards strictly {"verification", "locale"} with no fake query/gene ID.
+		recheckCmd, err := canonicalExecutionCommand(
+			"alice",
+			QueryInput{Query: "", Mode: "expert", Tool: "ReviewAgent", ClientTurnID: "turn-recheck", Locale: "zh-CN", Verification: verRecheck},
+			v1SubmissionTarget{dialogueID: "dlg-recheck", mode: "expert", operation: "append"},
+			"review",
+			[]string{"ReviewAgent"},
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("canonicalExecutionCommand recheck failed: %v", err)
+		}
+		recheckArgs, err := botArgumentsForCommand(recheckCmd)
+		if err != nil {
+			t.Fatalf("botArgumentsForCommand recheck failed: %v", err)
+		}
+		if len(recheckArgs) != 2 || recheckArgs["locale"] != "zh-CN" {
+			t.Fatalf("recheck args leaked extra/fake fields: %#v", recheckArgs)
+		}
+		if _, hasQuery := recheckArgs["user_query"]; hasQuery {
+			t.Fatalf("recheck args fabricated user_query: %#v", recheckArgs)
+		}
+		rcVer, ok := recheckArgs["verification"].(*citation.VerificationRequest)
+		if !ok || rcVer.RequestKind != "recheck" || rcVer.RecheckOf == nil || *rcVer.RecheckOf != recheckID {
+			t.Fatalf("recheck verification altered: %#v", recheckArgs["verification"])
+		}
+
+		// Uncovered agent and mixed recheck inputs must fail closed.
+		if _, err := rxBot.BuildAgentArguments("data", rxBot.AgentArgumentInput{UserQuery: "q", Verification: verAll}); err == nil {
+			t.Fatal("BuildAgentArguments accepted verification for uncovered agent data")
+		}
+		if _, err := rxBot.BuildAgentArguments("review", rxBot.AgentArgumentInput{UserQuery: "extra query", Verification: verRecheck}); err == nil {
+			t.Fatal("BuildAgentArguments accepted mixed business query with recheck_of")
+		}
+	})
+
+	t.Run("v2_message_frame_accepts_c3_reference_and_rejects_inline_legacy_mix", func(t *testing.T) {
+		rawRef := readVendoredC3Fixture(t, "evidence_ref_v2.json")
+		var refMap map[string]any
+		if err := json.Unmarshal(rawRef, &refMap); err != nil {
+			t.Fatal(err)
+		}
+		answerID := refMap["answer_identity"].(map[string]any)
+		execID := answerID["execution_id"].(string)
+		msgID := answerID["message_id"].(string)
+		digest := answerID["answer_sha256"].(string)
+		answer := "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice."
+		payload := messageContentPayload(msgID, answer, 1, 0, int64(len([]rune(answer))), 0, 1, digest)
+		payload["claim_evidence_state"] = "reference"
+		payload["claim_evidence_ref"] = refMap
+		eventJSON, err := json.Marshal(map[string]any{
+			"schema_version": 2, "event_id": "evt-c3-ref-1", "execution_id": execID,
+			"seq": 1, "type": "message.completed", "status": "succeeded",
+			"occurred_at": "2026-12-21T00:00:00Z", "source": "message",
+			"span_id": "root", "attempt": 1,
+			"summary":        map[string]any{"key": "message.completed", "text": "Done"},
+			"public_payload": payload,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := append([]byte("event: execution_event\ndata: "), append(eventJSON, '\n', '\n')...)
+		out, err := rxBot.NormalizeExecutionEventFrameV2(frame, execID)
+		if err != nil {
+			t.Fatalf("NormalizeExecutionEventFrameV2 rejected valid C3 v2 reference frame: %v", err)
+		}
+		if !bytes.Contains(out, []byte(`"claim_evidence_state":"reference"`)) || !bytes.Contains(out, []byte(`"ver-s5-001"`)) {
+			t.Fatalf("normalized frame lost C3 v2 reference fields: %s", out)
+		}
+
+		// Mixing legacy inline claim_evidence array with C3 v2 fields must fail closed.
+		payload["claim_evidence"] = []any{}
+		mixJSON, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "event_id": "evt-c3-mix", "execution_id": execID,
+			"seq": 2, "type": "message.completed", "status": "succeeded",
+			"occurred_at": "2026-12-21T00:00:00Z", "source": "message",
+			"span_id": "root", "attempt": 1,
+			"summary":        map[string]any{"key": "message.completed", "text": "Done"},
+			"public_payload": payload,
+		})
+		if _, err := rxBot.NormalizeExecutionEventFrameV2(append([]byte("event: execution_event\ndata: "), append(mixJSON, '\n', '\n')...), execID); err == nil {
+			t.Fatal("NormalizeExecutionEventFrameV2 accepted mixed legacy claim_evidence + C3 v2 fields")
+		}
+
+		// Strict integer rejection on wire (6949.0 must be rejected inside claim_evidence_ref).
+		floatRefFrame := bytes.Replace(frame, []byte(`"size_bytes":6949`), []byte(`"size_bytes":6949.0`), 1)
+		if bytes.Equal(floatRefFrame, frame) {
+			t.Fatal("failed to inject float into claim_evidence_ref")
+		}
+		if _, err := rxBot.NormalizeExecutionEventFrameV2(floatRefFrame, execID); err == nil {
+			t.Fatal("NormalizeExecutionEventFrameV2 accepted float size_bytes inside claim_evidence_ref")
+		}
+	})
+
+	t.Run("non_v2_agui_and_shape_preserve_c3_v2_envelope_bytes_and_relations", func(t *testing.T) {
+		rawDelivery := readVendoredC3Fixture(t, "delivery_inline_non_v2.json")
+		frame := append([]byte("event: Custom\ndata: "), append([]byte(fmt.Sprintf(`{"type":"Custom","name":"phyto.claim_evidence","value":%s}`, rawDelivery)), '\n', '\n')...)
+		out, err := rxBot.NormalizeClaimEvidenceFrame(frame)
+		if err != nil {
+			t.Fatalf("NormalizeClaimEvidenceFrame failed on C3 v2 delivery envelope: %v", err)
+		}
+		if !bytes.Equal(out, frame) {
+			t.Fatalf("NormalizeClaimEvidenceFrame mutated C3 v2 envelope bytes:\ngot=%s\nwant=%s", out, frame)
+		}
+
+		// Legacy alias "claims" inside C3 v2 envelope must be rejected.
+		badAlias := []byte("event: Custom\ndata: {\"type\":\"Custom\",\"name\":\"phyto.claim_evidence\",\"value\":{\"schema_version\":2,\"delivery_state\":\"inline\",\"claims\":[]}}\n\n")
+		if _, err := rxBot.NormalizeClaimEvidenceFrame(badAlias); err == nil {
+			t.Fatal("NormalizeClaimEvidenceFrame accepted legacy claims alias in C3 v2 payload")
+		}
+
+		// ShapeAnswer preserves explicit empty C3 v2 bundle (S4/empty) vs S6 legacy uncollected.
+		rawEmpty := readVendoredC3Fixture(t, "empty_inventory_bundle.json")
+		shapedEmpty, err := rxBot.ShapeAnswer("knowledge", "Brief conceptual definition with no key claim.", &rxBot.Formatted{
+			References:    json.RawMessage(`[]`),
+			ClaimEvidence: rawEmpty,
+		})
+		if err != nil {
+			t.Fatalf("ShapeAnswer failed on explicit empty C3 v2 bundle: %v", err)
+		}
+		if !strings.Contains(shapedEmpty, `"claim_inventory":[]`) || !strings.Contains(shapedEmpty, `"inventory_status":"complete"`) {
+			t.Fatalf("ShapeAnswer dropped explicit empty C3 v2 fields: %s", shapedEmpty)
+		}
+
+		rawS6 := readVendoredC3Fixture(t, "s6_legacy_uncollected.json")
+		shapedS6, err := rxBot.ShapeAnswer("knowledge", "Legacy answer.", &rxBot.Formatted{
+			References:    json.RawMessage(`[]`),
+			ClaimEvidence: rawS6,
+		})
+		if err != nil {
+			t.Fatalf("ShapeAnswer failed on S6 legacy uncollected envelope: %v", err)
+		}
+		if !strings.Contains(shapedS6, `"status":"unverified"`) || !strings.Contains(shapedS6, `"reason":"legacy_not_collected"`) {
+			t.Fatalf("ShapeAnswer altered S6 legacy uncollected envelope: %s", shapedS6)
+		}
+
+		// ShapeAnswer and normalizeAndRedactCitationAnswerForTool preserve all exact S5 relations untouched.
+		rawS5 := readVendoredC3Fixture(t, "s5_contradict_and_unsupported_bundle.json")
+		shapedS5, err := rxBot.ShapeAnswer("review", "S5 answer.", &rxBot.Formatted{
+			References:    json.RawMessage(`[{"title":"Rice Growth Pathways","di":"10.1000/rice.1"}]`),
+			ClaimEvidence: rawS5,
+		})
+		if err != nil {
+			t.Fatalf("ShapeAnswer failed on S5 C3 v2 bundle: %v", err)
+		}
+		reNormalized, err := NewService().normalizeAndRedactCitationAnswerForTool(context.Background(), "alice", "ReviewAgent", shapedS5)
+		if err != nil {
+			t.Fatalf("normalizeAndRedactCitationAnswerForTool failed on S5 C3 v2 bundle: %v", err)
+		}
+		for _, rel := range []string{`"relation":"supports"`, `"relation":"contradicts"`, `"relation":"unsupported"`} {
+			if !strings.Contains(reNormalized, rel) {
+				t.Fatalf("citation normalization altered/dropped S5 relation %s: %s", rel, reNormalized)
+			}
+		}
+		// Verify related_only is also preserved verbatim without coercion by ShapeAnswer/normalize.
+		rawWithRelatedOnly := bytes.Replace(rawS5, []byte(`"relation": "supports"`), []byte(`"relation": "related_only"`), -1)
+		// Also align original_citations relation in claim_inventory if replaced, then verify via canonical round-trip.
+		relBundle, err := citation.DecodeEvidenceBundle(rawWithRelatedOnly)
+		if err != nil {
+			t.Fatalf("DecodeEvidenceBundle related_only bundle failed: %v", err)
+		}
+		relCanon, err := citation.CanonicalC3(relBundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		shapedRel, err := rxBot.ShapeAnswer("review", "S5 related_only.", &rxBot.Formatted{
+			References:    json.RawMessage(`[{"title":"Rice Growth Pathways","di":"10.1000/rice.1"}]`),
+			ClaimEvidence: relCanon,
+		})
+		if err != nil || !strings.Contains(shapedRel, `"relation":"related_only"`) {
+			t.Fatalf("ShapeAnswer altered related_only: err=%v out=%s", err, shapedRel)
+		}
+		// Generic citation relation helper must preserve all 4 C3 v2 relations and reject legacy aliases.
+		for _, rel := range []string{"supports", "contradicts", "related_only", "unsupported"} {
+			if got, err := citation.PreserveC3Relation(rel); err != nil || got != rel {
+				t.Fatalf("PreserveC3Relation(%q) = %q, %v", rel, got, err)
+			}
+		}
+		for _, legacy := range []string{"conflicts", "related", "unlocated"} {
+			if _, err := citation.PreserveC3Relation(legacy); err == nil {
+				t.Fatalf("PreserveC3Relation accepted legacy alias %q", legacy)
+			}
+		}
+	})
+
+	t.Run("f4_s20_late_older_revision_never_overwrites_newer_c3_ref_and_conflicts_fail", func(t *testing.T) {
+		setupExecutionRuntimeV2DB(t)
+		ctx := context.Background()
+		gdb := model.DB(ctx)
+		rawR1 := readVendoredC3Fixture(t, "s20_cross_revision_bundle_rev1.json")
+		rawR2 := readVendoredC3Fixture(t, "s20_cross_revision_bundle_rev2.json")
+		b1, err := citation.DecodeEvidenceBundle(rawR1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b2, err := citation.DecodeEvidenceBundle(rawR2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ans1 := "Draft revision 1 summary."
+		ans2 := "Revised revision 2 summary."
+		ref1, _, refMap1 := buildCanonicalEvidenceRef(t, "art-s20-r1", "view-r1", b1)
+		ref2, _, refMap2 := buildCanonicalEvidenceRef(t, "art-s20-r2", "view-r2", b2)
+		execID := b1.AnswerIdentity.ExecutionID
+		msgID := b1.AnswerIdentity.MessageID
+
+		admitted, err := NewService().admitExecutionCommand(
+			ctx, "alice",
+			QueryInput{Query: "s20?", Mode: "expert", Tool: "ReviewAgent", ClientTurnID: execID},
+			v1SubmissionTarget{dialogueID: "dlg-s20", mode: "expert", operation: "append"},
+			AgentPermissionResolution{AllowedTools: []string{"ReviewAgent"}}, false, "review",
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Force assistant message_id to match fixture identity so strict checks pass.
+		if err := gdb.Model(&model.ConversationMessageV2{}).
+			Where("message_id = ?", admitted.assistantMessageID).
+			Updates(map[string]any{"message_id": msgID, "source_message_id": msgID}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Model(&model.QuestionAgentExecutionAdmission{}).
+			Where("user_name = ? AND execution_id = ?", "alice", execID).
+			Update("assistant_message_id", msgID).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// Rev 2 arrives at seq=1; older Rev 1 arrives late at seq=2!
+		p2 := messageContentPayload(msgID, ans2, 2, 0, int64(len([]rune(ans2))), 0, 1, b2.AnswerIdentity.AnswerSHA256)
+		p2["claim_evidence_state"] = "reference"
+		p2["claim_evidence_ref"] = refMap2
+		p1 := messageContentPayload(msgID, ans1, 1, 0, int64(len([]rune(ans1))), 0, 1, b1.AnswerIdentity.AnswerSHA256)
+		p1["claim_evidence_state"] = "reference"
+		p1["claim_evidence_ref"] = refMap1
+
+		fakeRT := &fakeExecutionRuntimeV2{
+			admission: &rxBot.ExecutionAdmissionResponseV2{SchemaVersion: 2, ExecutionID: execID, RunID: "run-s20", AgentSlug: "review", Status: "queued", SupervisorRevision: 1},
+			page: &rxBot.ExecutionEventPageV2{
+				SchemaVersion: 2, ExecutionID: execID, NextAfterSeq: 2,
+				Items: []rxBot.ExecutionEventV2{
+					{
+						SchemaVersion: 2, ExecutionID: execID, EventID: "evt-s20-r2", Seq: 1,
+						Type: "message.completed", Status: "succeeded", OccurredAt: "2026-12-21T00:00:02Z",
+						Source: "message", SpanID: "root", Attempt: 1,
+						Summary: rxBot.ExecutionSafeSummaryV2{Key: "message.completed", Text: "Rev 2"}, PublicPayload: p2,
+					},
+					{
+						SchemaVersion: 2, ExecutionID: execID, EventID: "evt-s20-r1-late", Seq: 2,
+						Type: "message.completed", Status: "succeeded", OccurredAt: "2026-12-21T00:00:03Z",
+						Source: "message", SpanID: "root", Attempt: 1,
+						Summary: rxBot.ExecutionSafeSummaryV2{Key: "message.completed", Text: "Rev 1 late"}, PublicPayload: p1,
+					},
+				},
+			},
+			snapshot: &rxBot.ExecutionProjectionV2{
+				SchemaVersion: 2, ExecutionID: execID, RunID: "run-s20", AgentSlug: "review",
+				Status: "succeeded", LatestSeq: 2, OutputRevision: 2, OutputOffset: int64(len([]rune(ans2))),
+				TrackingHealth: "healthy",
+				Terminal:       &rxBot.ExecutionTerminalV2{Status: "succeeded", EventID: "evt-s20-r2", ResultRevision: 2},
+			},
+		}
+		workerSvc := &Service{runtimeClient: fakeRT}
+		if stats, err := workerSvc.DispatchExecutionOutboxOnce(ctx, "w-s20"); err != nil || stats.Acknowledged != 1 {
+			t.Fatalf("dispatch stats=%#v err=%v", stats, err)
+		}
+		if stats, err := workerSvc.ProjectExecutionsOnce(ctx); err != nil || stats.Projected != 1 {
+			t.Fatalf("project stats=%#v err=%v", stats, err)
+		}
+		history, err := workerSvc.ConversationHistoryV2(ctx, "alice", "dlg-s20")
+		if err != nil {
+			t.Fatalf("ConversationHistoryV2 failed: %v", err)
+		}
+		active, ok := history.ClaimEvidenceV2[msgID]
+		if !ok || active.OutputRevision != 2 || active.ClaimEvidenceRef == nil || active.ClaimEvidenceRef.VerificationID != ref2.VerificationID {
+			t.Fatalf("F4 violated: late rev 1 overwrote active rev 2: %#v (want %s)", active, ref2.VerificationID)
+		}
+		// Rev 1 event remains archived in events without clobbering active rev 2.
+		if len(history.Executions) != 1 || len(history.Executions[0].Events) != 2 {
+			t.Fatalf("expected both rev2 and archived late rev1 events, got %#v", history.Executions)
+		}
+		// Persisted ClaimEvidenceJSON must store only rev 2 ref metadata (never raw private document text).
+		var persisted model.ConversationMessageV2
+		if err := gdb.Where("message_id = ?", msgID).Take(&persisted).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(persisted.ClaimEvidenceJSON, ref2.VerificationID) || strings.Contains(persisted.ClaimEvidenceJSON, ref1.VerificationID) {
+			t.Fatalf("persisted ClaimEvidenceJSON wrong revision: %s", persisted.ClaimEvidenceJSON)
+		}
+
+		// Same-key different-bundle conflict on rev 2 must be rejected.
+		_, _, refMapConflict := buildCanonicalEvidenceRef(t, "art-s20-conflict", "view-conflict", b2)
+		p2Conflict := messageContentPayload(msgID, ans2, 2, 0, int64(len([]rune(ans2))), 0, 1, b2.AnswerIdentity.AnswerSHA256)
+		p2Conflict["claim_evidence_state"] = "reference"
+		p2Conflict["claim_evidence_ref"] = refMapConflict
+		_, err = reconstructProjectedMessage([]rxBot.ExecutionEventV2{
+			fakeRT.page.Items[0],
+			{
+				SchemaVersion: 2, ExecutionID: execID, EventID: "evt-s20-r2-conflict", Seq: 3,
+				Type: "message.completed", Status: "succeeded", OccurredAt: "2026-12-21T00:00:04Z",
+				Source: "message", SpanID: "root", Attempt: 1,
+				Summary: rxBot.ExecutionSafeSummaryV2{Key: "message.completed", Text: "Rev 2 conflict"}, PublicPayload: p2Conflict,
+			},
+		}, execID, msgID)
+		if !errors.Is(err, ErrClaimEvidenceConflict) {
+			t.Fatalf("expected ErrClaimEvidenceConflict for same-key different-bundle, got %v", err)
+		}
+	})
+
+	t.Run("resolve_paging_renewal_s19_utf8_cross_account_and_revoked_replay", func(t *testing.T) {
+		setupExecutionRuntimeV2DB(t)
+		ctx := context.Background()
+		gdb := model.DB(ctx)
+		s19Bundle, s19Canon, _ := buildS19LargeBundle(t)
+		s19Ref, _, _ := buildCanonicalEvidenceRef(t, "art-s19-001", "view-s19-owner", s19Bundle)
+		execID := s19Bundle.AnswerIdentity.ExecutionID
+		runID := "run-s19"
+		now := time.Now().UTC()
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: execID, RequestFingerprint: strings.Repeat("b", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		baseFake := &fakeExecutionRuntimeV2{
+			target: &rxBot.ExecutionTargetResolutionV2{
+				SchemaVersion: 2, ExecutionID: execID,
+				Target:     rxBot.ExecutionTargetV2{Kind: "artifact", ID: s19Ref.ID},
+				Resolution: "authorized", DeliveryAvailable: true,
+				Name: "claim-evidence.json", MediaType: "application/json", SizeBytes: s19Ref.SizeBytes,
+			},
+			targetBody: string(s19Canon),
+			targetMeta: rxBot.ExecutionTargetContentMetadataV2{
+				MediaType: "application/json", FileName: "claim-evidence.json",
+				HasContentLength: true, ContentLength: s19Ref.SizeBytes,
+				ClaimEvidenceSHA256: s19Ref.ContentSHA256, ClaimEvidenceViewID: s19Ref.ViewID,
+			},
+		}
+		fake := &fakeClaimEvidenceRuntimeV2{fakeExecutionRuntimeV2: baseFake}
+		svc := &Service{runtimeClient: fake}
+
+		// Bounded inline ResolveClaimEvidence succeeds for >16 KiB S19 UTF-8 bundle.
+		resolved, err := svc.ResolveClaimEvidence(ctx, "alice", s19Ref)
+		if err != nil {
+			t.Fatalf("ResolveClaimEvidence failed on valid S19 bundle: %v", err)
+		}
+		if resolved.RowCount != 56 || resolved.ClaimCount != 1 {
+			t.Fatalf("unexpected resolved S19 counts: %d/%d", resolved.ClaimCount, resolved.RowCount)
+		}
+
+		// Cross-account ResolveClaimEvidence and ReadClaimPage rejected.
+		if _, err := svc.ResolveClaimEvidence(ctx, "mallory", s19Ref); !errors.Is(err, ErrExecutionRunOwnership) {
+			t.Fatalf("cross-account ResolveClaimEvidence err=%v, want ErrExecutionRunOwnership", err)
+		}
+		if _, err := svc.ReadClaimPage(ctx, "mallory", execID, s19Ref, "", "", 10); !errors.Is(err, ErrExecutionRunOwnership) {
+			t.Fatalf("cross-account ReadClaimPage err=%v, want ErrExecutionRunOwnership", err)
+		}
+
+		// Oversized bundle (> MaxInlineClaimEvidenceBytes) rejected before buffering.
+		tooBigRef := s19Ref
+		tooBigRef.SizeBytes = MaxInlineClaimEvidenceBytes + 1
+		if _, err := svc.ResolveClaimEvidence(ctx, "alice", tooBigRef); !errors.Is(err, ErrClaimEvidenceTooLarge) {
+			t.Fatalf("oversized ref err=%v, want ErrClaimEvidenceTooLarge", err)
+		}
+
+		// Tampered / truncated / wrong-digest payloads rejected before projection.
+		tampered := append([]byte(nil), s19Canon...)
+		tampered[len(tampered)-2] = '!'
+		baseFake.targetBody = string(tampered)
+		if _, err := svc.ResolveClaimEvidence(ctx, "alice", s19Ref); !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("tampered bundle err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
+		baseFake.targetBody = string(s19Canon[:len(s19Canon)-10])
+		if _, err := svc.ResolveClaimEvidence(ctx, "alice", s19Ref); !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("truncated bundle err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
+		baseFake.targetBody = string(s19Canon)
+
+		// Authorized paging with vendored S5 inventory page.
+		rawS5Inv := readVendoredC3Fixture(t, "evidence_page_inventory.json")
+		rawS5Ref := readVendoredC3Fixture(t, "evidence_ref_v2.json")
+		s5Ref, err := citation.DecodeEvidenceRef(rawS5Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: s5Ref.AnswerIdentity.ExecutionID, RequestFingerprint: strings.Repeat("c", 64),
+			FingerprintVersion: 2, BotRunID: stringPtr("run-s5"), Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		baseFake.target = &rxBot.ExecutionTargetResolutionV2{
+			SchemaVersion: 2, ExecutionID: s5Ref.AnswerIdentity.ExecutionID,
+			Target:     rxBot.ExecutionTargetV2{Kind: "artifact", ID: s5Ref.ID},
+			Resolution: "authorized", DeliveryAvailable: true,
+			Name: "claim-evidence.json", MediaType: "application/json", SizeBytes: s5Ref.SizeBytes,
+		}
+		fake.queryBody = string(rawS5Inv)
+		page, err := svc.ReadClaimPage(ctx, "alice", s5Ref.AnswerIdentity.ExecutionID, s5Ref, "", "", 2)
+		if err != nil {
+			t.Fatalf("ReadClaimPage failed: %v", err)
+		}
+		if page.View != "inventory" || len(page.InventoryItems) != 2 || page.Total != 6 {
+			t.Fatalf("unexpected inventory page: %#v", page)
+		}
+
+		// Permission-revoked replay returns 403 error; view renewal succeeds with renewed ref.
+		fake.queryErr = &rxBot.APIError{Status: http.StatusForbidden, Code: "claim_view_authorization_changed"}
+		if _, err := svc.ReadClaimPage(ctx, "alice", s5Ref.AnswerIdentity.ExecutionID, s5Ref, "", "", 2); err == nil {
+			t.Fatal("expected error on permission-revoked page replay")
+		}
+		fake.queryErr = nil
+		fake.queryBody = string(readVendoredC3Fixture(t, "view_renewal_v2.json"))
+		renewed, err := svc.RenewClaimEvidenceView(ctx, "alice", s5Ref.AnswerIdentity.ExecutionID, s5Ref.ID, s5Ref.VerificationID)
+		if err != nil {
+			t.Fatalf("RenewClaimEvidenceView failed: %v", err)
+		}
+		if renewed.RedactedMaterialCount != 1 || renewed.ClaimEvidenceRef.ViewID != "view-s5-redacted" {
+			t.Fatalf("unexpected renewal result: %#v", renewed)
+		}
+		if _, err := svc.RenewClaimEvidenceView(ctx, "mallory", s5Ref.AnswerIdentity.ExecutionID, s5Ref.ID, s5Ref.VerificationID); !errors.Is(err, ErrExecutionRunOwnership) {
+			t.Fatalf("cross-account RenewClaimEvidenceView err=%v, want ErrExecutionRunOwnership", err)
+		}
+
+		// Non-V2 inline resolution verifies digest & exact canonical bytes.
+		rawDelivery := readVendoredC3Fixture(t, "delivery_inline_non_v2.json")
+		env, err := citation.DecodeDeliveryEnvelope(rawDelivery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonV2Canon, err := citation.CanonicalC3(*env.Bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonV2Ref, _, _ := buildCanonicalEvidenceRef(t, "art-nonv2-001", env.TransportMetadata.ViewID, *env.Bundle)
+		fake.nonV2Body = string(nonV2Canon)
+		fake.nonV2Meta = rxBot.ExecutionTargetContentMetadataV2{
+			MediaType: "application/json", FileName: "claim-evidence.json",
+			HasContentLength: true, ContentLength: nonV2Ref.SizeBytes,
+			ClaimEvidenceSHA256: nonV2Ref.ContentSHA256, ClaimEvidenceViewID: nonV2Ref.ViewID,
+		}
+		nonV2Resolved, err := svc.ResolveClaimEvidence(ctx, "alice", nonV2Ref)
+		if err != nil || nonV2Resolved.ClaimCount != 2 || nonV2Resolved.RowCount != 2 {
+			t.Fatalf("non-V2 ResolveClaimEvidence failed: bundle=%#v err=%v", nonV2Resolved, err)
+		}
+	})
+}

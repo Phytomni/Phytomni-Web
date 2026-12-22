@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
 
@@ -57,26 +58,28 @@ type canonicalMessageExecutionCommand struct {
 	GeneID             string                        `json:"gene_id,omitempty"`
 	ToID               string                        `json:"to_id,omitempty"`
 	SpeciesCode        string                        `json:"species_code,omitempty"`
+	Verification       *citation.VerificationRequest `json:"verification,omitempty"`
 	Conversation       *rxBot.ConversationEnvelopeV1 `json:"conversation,omitempty"`
 }
 
 type executionFingerprintPayload struct {
-	Version        int                        `json:"version"`
-	Operation      string                     `json:"operation"`
-	ParentID       int64                      `json:"parent_id"`
-	Mode           string                     `json:"mode"`
-	RequestedTool  string                     `json:"requested_tool"`
-	AgentSlug      string                     `json:"agent_slug"`
-	Query          string                     `json:"query"`
-	Locale         string                     `json:"locale"`
-	Attachments    []rxBot.AssetAttachmentRef `json:"attachments"`
-	ArtifactRefs   []rxBot.ArtifactRefV1      `json:"artifact_refs"`
-	AllowedTools   []string                   `json:"allowed_tools"`
-	InteropMode    string                     `json:"interop_mode"`
-	InteropTargets []string                   `json:"interop_targets"`
-	GeneID         string                     `json:"gene_id,omitempty"`
-	ToID           string                     `json:"to_id,omitempty"`
-	SpeciesCode    string                     `json:"species_code,omitempty"`
+	Version        int                           `json:"version"`
+	Operation      string                        `json:"operation"`
+	ParentID       int64                         `json:"parent_id"`
+	Mode           string                        `json:"mode"`
+	RequestedTool  string                        `json:"requested_tool"`
+	AgentSlug      string                        `json:"agent_slug"`
+	Query          string                        `json:"query"`
+	Locale         string                        `json:"locale"`
+	Attachments    []rxBot.AssetAttachmentRef    `json:"attachments"`
+	ArtifactRefs   []rxBot.ArtifactRefV1         `json:"artifact_refs"`
+	AllowedTools   []string                      `json:"allowed_tools"`
+	InteropMode    string                        `json:"interop_mode"`
+	InteropTargets []string                      `json:"interop_targets"`
+	GeneID         string                        `json:"gene_id,omitempty"`
+	ToID           string                        `json:"to_id,omitempty"`
+	SpeciesCode    string                        `json:"species_code,omitempty"`
+	Verification   *citation.VerificationRequest `json:"verification,omitempty"`
 }
 
 func normalizedLocale(value string) string {
@@ -108,6 +111,10 @@ func canonicalExecutionCommand(
 	if err != nil {
 		return canonicalMessageExecutionCommand{}, err
 	}
+	verification, err := rxBot.ValidateVerificationRequest(in.Verification)
+	if err != nil {
+		return canonicalMessageExecutionCommand{}, err
+	}
 	requestedTool := strings.TrimSpace(in.Tool)
 	if in.Surface == QuerySurfaceChat && strings.EqualFold(in.Mode, "instant") {
 		requestedTool = "ChatAgent"
@@ -121,6 +128,7 @@ func canonicalExecutionCommand(
 		AllowedTools: allowed, InteropMode: interopMode,
 		InteropTargets: append([]string(nil), interopTargets...),
 		GeneID:         in.GeneID, ToID: in.ToID, SpeciesCode: in.SpeciesCode,
+		Verification: verification,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -137,7 +145,8 @@ func canonicalExecutionCommand(
 		Attachments: payload.Attachments, ArtifactRefs: payload.ArtifactRefs,
 		AllowedTools: allowed, InteropMode: interopMode,
 		InteropTargets: payload.InteropTargets, GeneID: in.GeneID, ToID: in.ToID,
-		SpeciesCode: in.SpeciesCode, Conversation: conversation,
+		SpeciesCode: in.SpeciesCode, Verification: verification,
+		Conversation: conversation,
 	}, nil
 }
 

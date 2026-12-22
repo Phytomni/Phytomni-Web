@@ -40,6 +40,26 @@ type ExecutionWorkerStats struct {
 }
 
 func botArgumentsForCommand(command canonicalMessageExecutionCommand) (map[string]any, error) {
+	verification, err := rxBot.ValidateVerificationRequest(command.Verification)
+	if err != nil {
+		return nil, err
+	}
+	if verification != nil && verification.RequestKind == "recheck" {
+		if command.AgentSlug != expertRouterAgentSlug && !rxBot.IsCoveredClaimVerificationAgent(command.AgentSlug) {
+			return nil, fmt.Errorf("verification controls are not supported for %s", command.AgentSlug)
+		}
+		if strings.TrimSpace(command.Query) != "" || len(command.Attachments) > 0 ||
+			command.GeneID != "" || command.ToID != "" || command.SpeciesCode != "" ||
+			(command.InteropMode != "" && command.InteropMode != "off") ||
+			len(command.InteropTargets) > 0 {
+			return nil, errors.New("recheck verification forbids mixing business inputs")
+		}
+		args := map[string]any{"verification": verification}
+		if command.Locale == "en-US" || command.Locale == "zh-CN" {
+			args["locale"] = command.Locale
+		}
+		return args, nil
+	}
 	if command.AgentSlug == expertRouterAgentSlug {
 		args := map[string]any{
 			"__query":                command.Query,
@@ -56,12 +76,16 @@ func botArgumentsForCommand(command canonicalMessageExecutionCommand) (map[strin
 			args["__attachments"] = append([]rxBot.AssetAttachmentRef(nil), command.Attachments...)
 			args["__attachment_owner"] = command.OwnerRef
 		}
+		if verification != nil {
+			args["verification"] = verification
+		}
 		return args, nil
 	}
 	args, err := rxBot.BuildAgentArguments(command.AgentSlug, rxBot.AgentArgumentInput{
 		UserQuery: command.Query, HasAttachments: len(command.Attachments) > 0,
 		GeneID: command.GeneID, ToID: command.ToID, SpeciesCode: command.SpeciesCode,
 		InteropMode: command.InteropMode, InteropTargets: command.InteropTargets,
+		Verification: verification,
 	})
 	if err != nil {
 		return nil, err
@@ -448,17 +472,122 @@ func parseEventTime(value string) time.Time {
 	return parsed.UTC()
 }
 
+// C3MessageClaimEvidenceRecord stores the revision-bound authorized C3 v2
+// reference or unavailable state inside ConversationMessageV2.ClaimEvidenceJSON.
+// Raw document text and snippets are never copied into this column.
+type C3MessageClaimEvidenceRecord struct {
+	SchemaVersion     int64                 `json:"schema_version"`
+	OutputRevision    int64                 `json:"output_revision"`
+	AnswerSHA256      string                `json:"answer_sha256"`
+	DeliveryState     string                `json:"delivery_state"`
+	ClaimEvidenceRef  *citation.EvidenceRef `json:"claim_evidence_ref,omitempty"`
+	UnavailableReason *string               `json:"unavailable_reason,omitempty"`
+}
+
+func isC3MessageClaimEvidenceRecordJSON(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '{'
+}
+
+// DecodeC3MessageClaimEvidenceRecord strictly decodes a persisted C3 v2 message record.
+func DecodeC3MessageClaimEvidenceRecord(raw []byte) (*C3MessageClaimEvidenceRecord, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	var rec C3MessageClaimEvidenceRecord
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&rec); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if rec.SchemaVersion != 2 || rec.OutputRevision < 0 || len(rec.AnswerSHA256) != 64 {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	switch rec.DeliveryState {
+	case citation.C3DeliveryReference:
+		if rec.ClaimEvidenceRef == nil || rec.UnavailableReason != nil {
+			return nil, ErrClaimEvidenceIntegrity
+		}
+		if err := citation.ValidateEvidenceRef(*rec.ClaimEvidenceRef); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+		}
+		id := rec.ClaimEvidenceRef.AnswerIdentity
+		if id.Kind != "v2" || id.OutputRevision == nil ||
+			*id.OutputRevision != rec.OutputRevision || id.AnswerSHA256 != rec.AnswerSHA256 {
+			return nil, ErrClaimEvidenceIntegrity
+		}
+	case citation.C3DeliveryUnavailable:
+		if rec.ClaimEvidenceRef != nil || rec.UnavailableReason == nil || strings.TrimSpace(*rec.UnavailableReason) == "" {
+			return nil, ErrClaimEvidenceIntegrity
+		}
+	default:
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	return &rec, nil
+}
+
+func c3MessageRecordEqual(a, b *C3MessageClaimEvidenceRecord) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	if a.SchemaVersion != b.SchemaVersion ||
+		a.OutputRevision != b.OutputRevision ||
+		a.AnswerSHA256 != b.AnswerSHA256 ||
+		a.DeliveryState != b.DeliveryState {
+		return false
+	}
+	if (a.ClaimEvidenceRef == nil) != (b.ClaimEvidenceRef == nil) {
+		return false
+	}
+	if a.ClaimEvidenceRef != nil && !citation.EvidenceRefEqual(*a.ClaimEvidenceRef, *b.ClaimEvidenceRef) {
+		return false
+	}
+	if (a.UnavailableReason == nil) != (b.UnavailableReason == nil) {
+		return false
+	}
+	if a.UnavailableReason != nil && *a.UnavailableReason != *b.UnavailableReason {
+		return false
+	}
+	return true
+}
+
+func c3RecordFromEventState(state *rxBot.ExecutionClaimEvidenceStateV2, revision int64, digest string) *C3MessageClaimEvidenceRecord {
+	if state == nil {
+		return nil
+	}
+	rec := &C3MessageClaimEvidenceRecord{
+		SchemaVersion:  2,
+		OutputRevision: revision,
+		AnswerSHA256:   digest,
+		DeliveryState:  state.State,
+	}
+	if state.Ref != nil {
+		refCopy := *state.Ref
+		rec.ClaimEvidenceRef = &refCopy
+	}
+	if state.UnavailableReason != nil {
+		reasonCopy := *state.UnavailableReason
+		rec.UnavailableReason = &reasonCopy
+	}
+	return rec
+}
+
 type projectedMessageContent struct {
-	MessageID     string
-	Text          string
-	Revision      int64
-	Offset        int64
-	TotalLength   int64
-	ContentSHA    string
-	Complete      bool
-	SourceEvent   *string
-	References    []model.ConversationCitationReferenceV2
-	ClaimEvidence []citation.ClaimEvidenceItem
+	MessageID          string
+	Text               string
+	Revision           int64
+	Offset             int64
+	TotalLength        int64
+	ContentSHA         string
+	Complete           bool
+	SourceEvent        *string
+	References         []model.ConversationCitationReferenceV2
+	ClaimEvidence      []citation.ClaimEvidenceItem
+	ClaimEvidenceState *C3MessageClaimEvidenceRecord
 }
 
 type projectedMessageChunk struct {
@@ -502,6 +631,7 @@ func legacyDerivedAssistantMessageID(executionID string) string {
 func reconstructProjectedMessage(events []rxBot.ExecutionEventV2, executionID, expectedMessageID string) (*projectedMessageContent, error) {
 	chunksByRevision := map[int64]map[int64]projectedMessageChunk{}
 	claimEvidenceByRevision := map[int64][]citation.ClaimEvidenceItem{}
+	claimEvidenceStateByRevision := map[int64]*C3MessageClaimEvidenceRecord{}
 	var latestRevision int64
 	var projectedMessageID string
 	var projectedReferences []model.ConversationCitationReferenceV2
@@ -547,6 +677,17 @@ func reconstructProjectedMessage(events []rxBot.ExecutionEventV2, executionID, e
 		chunkIndex, hasIndex := payloadInt64(payload, "chunk_index")
 		chunkCount, hasCount := payloadInt64(payload, "chunk_count")
 		digest, hasDigest := payload["content_sha256"].(string)
+		c3State, err := rxBot.ExtractExecutionClaimEvidenceStateV2(event)
+		if err != nil {
+			return nil, err
+		}
+		if c3State != nil {
+			rec := c3RecordFromEventState(c3State, revision, digest)
+			if existingRec, exists := claimEvidenceStateByRevision[revision]; exists && !c3MessageRecordEqual(existingRec, rec) {
+				return nil, fmt.Errorf("%w: conflicting claim evidence state for revision %d", ErrClaimEvidenceConflict, revision)
+			}
+			claimEvidenceStateByRevision[revision] = rec
+		}
 		if event.Type == "message.completed" {
 			if rawReferences, present := payload["references"]; present {
 				references, err := decodeProjectedCitationReferences(rawReferences)
@@ -632,7 +773,13 @@ func reconstructProjectedMessage(events []rxBot.ExecutionEventV2, executionID, e
 	if complete && fmt.Sprintf("%x", sha256.Sum256([]byte(text))) != digest {
 		return nil, errors.New("message content digest mismatch")
 	}
-	return &projectedMessageContent{MessageID: projectedMessageID, Text: text, Revision: latestRevision, Offset: offset, TotalLength: totalLength, ContentSHA: digest, Complete: complete, SourceEvent: finalEvent, References: projectedReferences, ClaimEvidence: claimEvidenceByRevision[latestRevision]}, nil
+	return &projectedMessageContent{
+		MessageID: projectedMessageID, Text: text, Revision: latestRevision,
+		Offset: offset, TotalLength: totalLength, ContentSHA: digest,
+		Complete: complete, SourceEvent: finalEvent, References: projectedReferences,
+		ClaimEvidence:      claimEvidenceByRevision[latestRevision],
+		ClaimEvidenceState: claimEvidenceStateByRevision[latestRevision],
+	}, nil
 }
 
 func decodeProjectedClaimEvidence(value any) ([]citation.ClaimEvidenceItem, error) {
@@ -682,6 +829,9 @@ func normalizeProjectedEventCitationReferencesWithPolicy(event *rxBot.ExecutionE
 			return err
 		}
 		event.PublicPayload["claim_evidence"] = citation.RedactClaimEvidence(normalizedClaims, canViewSourceExcerpt)
+	}
+	if _, err := rxBot.ExtractExecutionClaimEvidenceStateV2(*event); err != nil {
+		return err
 	}
 	return nil
 }
@@ -1021,13 +1171,59 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 					}
 					timelineUpdates["references_json"] = string(encodedReferences)
 				}
-				if len(messageContent.ClaimEvidence) > 0 {
+				if messageContent.ClaimEvidenceState != nil {
+					var existingMsg model.ConversationMessageV2
+					if err := tx.WithContext(ctx).
+						Select("content_revision", "claim_evidence_json").
+						Where("user_name = ? AND execution_id = ? AND message_id = ? AND message_type = ? AND delete_at IS NULL", admission.UserName, admission.ExecutionID, *admission.AssistantMessageID, "assistant").
+						Take(&existingMsg).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+						return err
+					}
+					if existingMsg.ContentRevision == messageContent.Revision && isC3MessageClaimEvidenceRecordJSON(existingMsg.ClaimEvidenceJSON) {
+						existingRec, decErr := DecodeC3MessageClaimEvidenceRecord([]byte(existingMsg.ClaimEvidenceJSON))
+						if decErr != nil {
+							return decErr
+						}
+						if !c3MessageRecordEqual(existingRec, messageContent.ClaimEvidenceState) {
+							return fmt.Errorf("%w: persisted claim evidence conflicts with revision %d", ErrClaimEvidenceConflict, messageContent.Revision)
+						}
+					}
+					encodedState, err := json.Marshal(messageContent.ClaimEvidenceState)
+					if err != nil {
+						return err
+					}
+					timelineUpdates["claim_evidence_json"] = string(encodedState)
+					if messageContent.ClaimEvidenceState.DeliveryState == citation.C3DeliveryReference &&
+						messageContent.ClaimEvidenceState.ClaimEvidenceRef != nil {
+						targetJSON, err := json.Marshal(rxBot.ExecutionTargetV2{
+							Kind: "artifact",
+							ID:   messageContent.ClaimEvidenceState.ClaimEvidenceRef.ID,
+						})
+						if err != nil {
+							return err
+						}
+						timelineUpdates["target_json"] = string(targetJSON)
+					} else {
+						timelineUpdates["target_json"] = ""
+					}
+				} else if len(messageContent.ClaimEvidence) > 0 {
 					redactedClaims := citation.RedactClaimEvidence(messageContent.ClaimEvidence, ps.sourceExcerptPolicy(worker, admission.UserName))
 					encodedClaims, err := json.Marshal(redactedClaims)
 					if err != nil {
 						return err
 					}
 					timelineUpdates["claim_evidence_json"] = string(encodedClaims)
+				} else {
+					var existingMsg model.ConversationMessageV2
+					if err := tx.WithContext(ctx).
+						Select("content_revision", "claim_evidence_json").
+						Where("user_name = ? AND execution_id = ? AND message_id = ? AND message_type = ? AND delete_at IS NULL", admission.UserName, admission.ExecutionID, *admission.AssistantMessageID, "assistant").
+						Take(&existingMsg).Error; err == nil &&
+						existingMsg.ContentRevision < messageContent.Revision &&
+						isC3MessageClaimEvidenceRecordJSON(existingMsg.ClaimEvidenceJSON) {
+						timelineUpdates["claim_evidence_json"] = ""
+						timelineUpdates["target_json"] = ""
+					}
 				}
 				timelineQuery = timelineQuery.Where("content_revision < ? OR (content_revision = ? AND content_offset <= ?)", messageContent.Revision, messageContent.Revision, messageContent.Offset)
 			}

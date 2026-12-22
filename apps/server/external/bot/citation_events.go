@@ -41,6 +41,9 @@ func NormalizeExecutionEventFrameV2WithPolicy(frame []byte, expectedExecutionID 
 	if len(bytes.TrimSpace(data)) == 0 {
 		return nil, errors.New("invalid execution event frame v2")
 	}
+	if err := validateRawExecutionClaimEvidenceRefV2(data); err != nil {
+		return nil, err
+	}
 	var event ExecutionEventV2
 	if err := decodeFiniteV2(data, &event); err != nil {
 		return nil, err
@@ -178,11 +181,18 @@ func NormalizeActionReferences(body json.RawMessage) (json.RawMessage, error) {
 }
 
 func normalizeClaimEvidenceField(raw json.RawMessage, key string, canViewSourceExcerpt func(docID string) bool) (json.RawMessage, bool, error) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return raw, false, nil
+	}
+	if citation.IsC3V2Payload(trimmed) {
+		if _, err := citation.ValidateC3V2Payload(trimmed); err != nil {
+			return nil, false, err
+		}
 		return raw, false, nil
 	}
 	var envelope map[string]json.RawMessage
-	if json.Unmarshal(raw, &envelope) != nil || envelope == nil {
+	if json.Unmarshal(trimmed, &envelope) != nil || envelope == nil {
 		return nil, false, citation.ErrInvalidClaimEvidence
 	}
 	claimsRaw, exists := envelope[key]

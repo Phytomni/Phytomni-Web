@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
 	"phytomni-server/utils"
@@ -109,6 +110,7 @@ type QueryInput struct {
 	ToID           string
 	SpeciesCode    string
 	Locale         string
+	Verification   *citation.VerificationRequest
 	Surface        QuerySurface
 }
 
@@ -436,6 +438,7 @@ type submissionFingerprintPayload struct {
 	GeneID              string                          `json:"gene_id,omitempty"`
 	ToID                string                          `json:"to_id,omitempty"`
 	SpeciesCode         string                          `json:"species_code,omitempty"`
+	Verification        *citation.VerificationRequest   `json:"verification,omitempty"`
 }
 
 func submissionRequestFingerprint(in QueryInput, target v1SubmissionTarget, conversationV1 bool) string {
@@ -470,6 +473,7 @@ func submissionRequestFingerprint(in QueryInput, target v1SubmissionTarget, conv
 		GeneID:           in.GeneID,
 		ToID:             in.ToID,
 		SpeciesCode:      in.SpeciesCode,
+		Verification:     in.Verification,
 	}
 	if conversationV1 {
 		payload.ArtifactIDs = append([]string(nil), in.ArtifactIDs...)
@@ -1836,8 +1840,23 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		return nil, err
 	}
 	in.ClientTurnID = strings.TrimSpace(in.ClientTurnID)
+	normalizedVerification, err := rxBot.ValidateVerificationRequest(in.Verification)
+	if err != nil {
+		recordQueryRejection(err, in.ClientTurnID)
+		return nil, fmt.Errorf("%w: %v", ErrInvalidChatRouting, err)
+	}
+	in.Verification = normalizedVerification
+	isRecheck := in.Verification != nil && in.Verification.RequestKind == "recheck"
+	if isRecheck && (strings.TrimSpace(in.Query) != "" || len(in.Attachments) > 0 ||
+		in.GeneID != "" || in.ToID != "" || in.SpeciesCode != "" ||
+		(in.InteropMode != "" && in.InteropMode != "off") ||
+		len(in.InteropTargets) > 0) {
+		recheckErr := fmt.Errorf("%w: recheck verification forbids mixing business inputs", ErrInvalidChatRouting)
+		recordQueryRejection(recheckErr, in.ClientTurnID)
+		return nil, recheckErr
+	}
 	ownerAllocated := true
-	if !researchRequest && conversationV1 {
+	if !isRecheck && !researchRequest && conversationV1 {
 		if err := validateV1CurrentMessage(in.Query); err != nil {
 			recordQueryRejection(err, in.ClientTurnID)
 			return nil, err
@@ -1937,6 +1956,13 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 			recordQueryRejection(unknownErr, in.ClientTurnID)
 			return nil, unknownErr
 		}
+	}
+	if in.Verification != nil &&
+		preAdmissionSlug != expertRouterAgentSlug &&
+		!rxBot.IsCoveredClaimVerificationAgent(preAdmissionSlug) {
+		verErr := fmt.Errorf("%w: verification controls are not supported for %s", ErrInvalidChatRouting, preAdmissionSlug)
+		recordQueryRejection(verErr, in.ClientTurnID)
+		return nil, verErr
 	}
 	existing, lookupErr := ps.findExecutionAdmission(
 		ctx,

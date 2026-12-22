@@ -35,6 +35,21 @@ const (
 	ClaimRelationUnlocated = "unlocated"
 )
 
+// C3 v2 closed relation, delivery, and legacy-status constants.
+const (
+	C3RelationSupports    = "supports"
+	C3RelationContradicts = "contradicts"
+	C3RelationRelatedOnly = "related_only"
+	C3RelationUnsupported = "unsupported"
+
+	C3DeliveryInline      = "inline"
+	C3DeliveryReference   = "reference"
+	C3DeliveryUnavailable = "unavailable"
+
+	C3StatusUnverified         = "unverified"
+	C3ReasonLegacyNotCollected = "legacy_not_collected"
+)
+
 type ClaimEvidenceItem struct {
 	ClaimID         string `json:"claim_id"`
 	Text            string `json:"text"`

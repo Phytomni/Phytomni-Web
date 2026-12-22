@@ -3,6 +3,8 @@ package bot
 import (
 	"encoding/json"
 	"fmt"
+
+	"phytomni-server/common/citation"
 )
 
 const (
@@ -52,14 +54,15 @@ type ChatMessage struct {
 // is honored only by phyto-brief-gene (Bot rejects it with 400 for the other
 // chat models), so it stays omitempty and is set for brief_gene alone.
 type ChatCompletionRequest struct {
-	Model         string                  `json:"model"`
-	Messages      []ChatMessage           `json:"messages"`
-	Stream        bool                    `json:"stream"`
-	Attachments   []AssetAttachmentRef    `json:"attachments,omitempty"`
-	OwnerSubject  string                  `json:"owner_subject,omitempty"`
-	ResolveGeneID bool                    `json:"resolve_gene_id,omitempty"`
-	DialogueID    string                  `json:"dialogue_id,omitempty"`
-	Conversation  *ConversationEnvelopeV1 `json:"conversation,omitempty"`
+	Model         string                        `json:"model"`
+	Messages      []ChatMessage                 `json:"messages"`
+	Stream        bool                          `json:"stream"`
+	Attachments   []AssetAttachmentRef          `json:"attachments,omitempty"`
+	OwnerSubject  string                        `json:"owner_subject,omitempty"`
+	ResolveGeneID bool                          `json:"resolve_gene_id,omitempty"`
+	DialogueID    string                        `json:"dialogue_id,omitempty"`
+	Conversation  *ConversationEnvelopeV1       `json:"conversation,omitempty"`
+	Verification  *citation.VerificationRequest `json:"verification,omitempty"`
 	// ExecutionID is transport metadata and must never enter the JSON body.
 	ExecutionID string `json:"-"`
 }
@@ -67,13 +70,19 @@ type ChatCompletionRequest struct {
 // Formatted is the Phytomni-specific envelope Bot returns alongside the
 // OpenAI-shaped fields. Answer/FollowUpQuestions are what the Web app renders.
 type Formatted struct {
-	Answer            string          `json:"answer"`
-	FollowUpQuestions json.RawMessage `json:"follow_up_questions"`
-	Metadata          json.RawMessage `json:"metadata"`
-	References        json.RawMessage `json:"references"`
-	ClaimEvidence     json.RawMessage `json:"claim_evidence,omitempty"`
-	Tabular           json.RawMessage `json:"tabular"`
-	OutputDirs        json.RawMessage `json:"output_dirs"`
+	Answer                     string          `json:"answer"`
+	FollowUpQuestions          json.RawMessage `json:"follow_up_questions"`
+	Metadata                   json.RawMessage `json:"metadata"`
+	References                 json.RawMessage `json:"references"`
+	ClaimEvidence              json.RawMessage `json:"claim_evidence,omitempty"`
+	ClaimEvidenceSchemaVersion *int64          `json:"schema_version,omitempty"`
+	ClaimEvidenceInventory     json.RawMessage `json:"claim_inventory,omitempty"`
+	ClaimEvidenceDeliveryState string          `json:"delivery_state,omitempty"`
+	ClaimEvidenceRef           json.RawMessage `json:"claim_evidence_ref,omitempty"`
+	ClaimEvidenceTransportMeta json.RawMessage `json:"transport_metadata,omitempty"`
+	ClaimEvidenceUnavailable   *string         `json:"unavailable_reason,omitempty"`
+	Tabular                    json.RawMessage `json:"tabular"`
+	OutputDirs                 json.RawMessage `json:"output_dirs"`
 }
 
 // Choice is one OpenAI-style choice. In default (non-debug) mode Bot moves the
@@ -153,14 +162,15 @@ type AgentRunResponse struct {
 // router. AllowedTools preserves its caller-provided order; ForcedTool=nil
 // means autonomous routing (the v1 Expert contract).
 type RouteQueryRequest struct {
-	UserQuery    string                  `json:"user_query"`
-	History      []ChatMessage           `json:"history,omitempty"`
-	Attachments  []AssetAttachmentRef    `json:"attachments,omitempty"`
-	OwnerSubject string                  `json:"owner_subject,omitempty"`
-	DialogueID   string                  `json:"dialogue_id,omitempty"`
-	AllowedTools []string                `json:"allowed_tools,omitempty"`
-	ForcedTool   *string                 `json:"forced_tool"`
-	Conversation *ConversationEnvelopeV1 `json:"conversation,omitempty"`
+	UserQuery    string                        `json:"user_query"`
+	History      []ChatMessage                 `json:"history,omitempty"`
+	Attachments  []AssetAttachmentRef          `json:"attachments,omitempty"`
+	OwnerSubject string                        `json:"owner_subject,omitempty"`
+	DialogueID   string                        `json:"dialogue_id,omitempty"`
+	AllowedTools []string                      `json:"allowed_tools,omitempty"`
+	ForcedTool   *string                       `json:"forced_tool"`
+	Conversation *ConversationEnvelopeV1       `json:"conversation,omitempty"`
+	Verification *citation.VerificationRequest `json:"verification,omitempty"`
 	// ExecutionID is transport metadata and must never enter the JSON body.
 	ExecutionID string `json:"-"`
 }

@@ -326,3 +326,230 @@ func optionalClaimRefIndex(raw json.RawMessage) (*int, error) {
 	}
 	return &value, nil
 }
+
+// IsC3V2Payload reports whether raw JSON is a C3 v2 object payload (delivery
+// envelope, EvidenceBundle, or LegacyUncollectedEnvelope) rather than a legacy
+// v1 flat array.
+func IsC3V2Payload(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var probe struct {
+		SchemaVersion  *int64 `json:"schema_version"`
+		DeliveryState  string `json:"delivery_state"`
+		ClaimInventory any    `json:"claim_inventory"`
+		Status         string `json:"status"`
+		Reason         string `json:"reason"`
+		ClaimEvidence  any    `json:"claim_evidence"`
+		Claims         any    `json:"claims"`
+		EvidenceRef    any    `json:"claim_evidence_ref"`
+		Unavailable    any    `json:"unavailable_reason"`
+		TransportMeta  any    `json:"transport_metadata"`
+	}
+	if json.Unmarshal(trimmed, &probe) != nil {
+		return false
+	}
+	return (probe.SchemaVersion != nil && *probe.SchemaVersion == 2) ||
+		probe.DeliveryState != "" ||
+		probe.ClaimInventory != nil ||
+		probe.EvidenceRef != nil ||
+		probe.Unavailable != nil ||
+		probe.TransportMeta != nil ||
+		(probe.Status == C3StatusUnverified && probe.Reason == C3ReasonLegacyNotCollected)
+}
+
+// ValidateC3V2Payload strictly validates a C3 v2 delivery envelope, bundle, or
+// legacy uncollected object and returns the exact original raw bytes untouched.
+func ValidateC3V2Payload(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	parsed, err := DecodeStrictC3JSON(trimmed, "root")
+	if err != nil {
+		return nil, err
+	}
+	obj, err := c3AsObject(parsed, "root")
+	if err != nil {
+		return nil, err
+	}
+	if _, hasClaims := obj["claims"]; hasClaims {
+		return nil, newC3Error(C3ReasonInvalidFormat, "claims", "legacy alias claims is forbidden in C3 v2")
+	}
+	if _, hasDelivery := obj["delivery_state"]; hasDelivery {
+		if _, err := DecodeDeliveryEnvelope(trimmed); err != nil {
+			return nil, err
+		}
+		return append(json.RawMessage(nil), trimmed...), nil
+	}
+	if _, hasStatus := obj["status"]; hasStatus {
+		if _, err := DecodeLegacyUncollectedEnvelope(trimmed); err != nil {
+			return nil, err
+		}
+		return append(json.RawMessage(nil), trimmed...), nil
+	}
+	if _, err := DecodeEvidenceBundle(trimmed); err != nil {
+		return nil, err
+	}
+	return append(json.RawMessage(nil), trimmed...), nil
+}
+
+// ValidateEvidenceRef checks an in-memory EvidenceRef against the closed v2 schema.
+func ValidateEvidenceRef(ref EvidenceRef) error {
+	canon, err := CanonicalC3(ref)
+	if err != nil {
+		return err
+	}
+	decoded, err := DecodeEvidenceRef(canon)
+	if err != nil {
+		return err
+	}
+	if !EvidenceRefEqual(ref, decoded) {
+		return newC3Error(C3ReasonInvalidFormat, "claim_evidence_ref", "evidence ref failed canonical round-trip")
+	}
+	return nil
+}
+
+// EvidenceRefEqual reports exact field equality between two EvidenceRef values.
+func EvidenceRefEqual(a, b EvidenceRef) bool {
+	return a.Kind == b.Kind &&
+		a.ID == b.ID &&
+		a.ArtifactType == b.ArtifactType &&
+		a.SchemaVersion == b.SchemaVersion &&
+		c3AnswerIdentityEqual(a.AnswerIdentity, b.AnswerIdentity) &&
+		a.VerificationID == b.VerificationID &&
+		a.ViewID == b.ViewID &&
+		a.ClaimCount == b.ClaimCount &&
+		a.RowCount == b.RowCount &&
+		a.SizeBytes == b.SizeBytes &&
+		a.ContentSHA256 == b.ContentSHA256
+}
+
+// VerifyEvidenceBundleBytes validates canonical bundle bytes against ref before
+// returning the decoded EvidenceBundle. It rejects size, digest, canonical-byte,
+// schema, identity, and row/claim count mismatches without mutating raw bytes.
+func VerifyEvidenceBundleBytes(ref EvidenceRef, raw []byte) (EvidenceBundle, error) {
+	if err := ValidateEvidenceRef(ref); err != nil {
+		return EvidenceBundle{}, err
+	}
+	if int64(len(raw)) != ref.SizeBytes {
+		return EvidenceBundle{}, newC3Error(
+			C3ReasonInvalidFormat,
+			"size_bytes",
+			"bundle byte length %d != ref size_bytes %d",
+			len(raw),
+			ref.SizeBytes,
+		)
+	}
+	if gotSHA := c3SHA256Hex(raw); gotSHA != ref.ContentSHA256 {
+		return EvidenceBundle{}, newC3Error(
+			C3ReasonInvalidFormat,
+			"content_sha256",
+			"bundle digest mismatch",
+		)
+	}
+	bundle, err := DecodeEvidenceBundle(raw)
+	if err != nil {
+		return EvidenceBundle{}, err
+	}
+	canon, err := CanonicalC3(bundle)
+	if err != nil {
+		return EvidenceBundle{}, err
+	}
+	if !bytes.Equal(raw, canon) {
+		return EvidenceBundle{}, newC3Error(
+			C3ReasonInvalidFormat,
+			"bundle",
+			"bundle bytes are not canonical UTF-8 JSON",
+		)
+	}
+	if bundle.SchemaVersion != ref.SchemaVersion {
+		return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, "schema_version", "bundle schema_version mismatch")
+	}
+	if bundle.VerificationID != ref.VerificationID {
+		return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, "verification_id", "bundle verification_id mismatch")
+	}
+	if !c3AnswerIdentityEqual(bundle.AnswerIdentity, ref.AnswerIdentity) {
+		return EvidenceBundle{}, newC3Error(C3ReasonIdentifierConflict, "answer_identity", "bundle answer_identity mismatch")
+	}
+	if bundle.ClaimCount != ref.ClaimCount {
+		return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, "claim_count", "bundle claim_count mismatch")
+	}
+	if bundle.RowCount != ref.RowCount {
+		return EvidenceBundle{}, newC3Error(C3ReasonInvalidFormat, "row_count", "bundle row_count mismatch")
+	}
+	return bundle, nil
+}
+
+// VerifyEvidencePageMatchesRef ensures a decoded EvidencePage belongs strictly
+// to the requested EvidenceRef, view, and optional claim_id.
+func VerifyEvidencePageMatchesRef(ref EvidenceRef, page EvidencePage, wantView, wantClaimID string) error {
+	if err := ValidateEvidenceRef(ref); err != nil {
+		return err
+	}
+	if page.View != wantView {
+		return newC3Error(C3ReasonInvalidFormat, "view", "page view %q != %q", page.View, wantView)
+	}
+	if wantView == "inventory" && page.ClaimID != nil {
+		return newC3Error(C3ReasonInvalidFormat, "claim_id", "inventory page returned claim_id")
+	}
+	if wantView == "detail" && (page.ClaimID == nil || *page.ClaimID != wantClaimID) {
+		return newC3Error(C3ReasonIdentifierConflict, "claim_id", "detail page claim_id mismatch")
+	}
+	if page.VerificationID != ref.VerificationID {
+		return newC3Error(C3ReasonIdentifierConflict, "verification_id", "page verification_id mismatch")
+	}
+	if page.ViewID != ref.ViewID {
+		return newC3Error(C3ReasonIdentifierConflict, "view_id", "page view_id mismatch")
+	}
+	if page.ContentSHA256 != ref.ContentSHA256 {
+		return newC3Error(C3ReasonIdentifierConflict, "content_sha256", "page content_sha256 mismatch")
+	}
+	if !c3AnswerIdentityEqual(page.AnswerIdentity, ref.AnswerIdentity) {
+		return newC3Error(C3ReasonIdentifierConflict, "answer_identity", "page answer_identity mismatch")
+	}
+	return nil
+}
+
+// NormalizeVerificationRequest deep-copies req, normalizes nil target slices to
+// empty slices, and validates it strictly against VerificationRequest v2 rules.
+func NormalizeVerificationRequest(req *VerificationRequest) (*VerificationRequest, error) {
+	if req == nil {
+		return nil, nil
+	}
+	copied := VerificationRequest{
+		RequestKind: req.RequestKind,
+	}
+	if req.Mode != nil {
+		mode := *req.Mode
+		copied.Mode = &mode
+	}
+	if req.Supplement != nil {
+		supp := *req.Supplement
+		copied.Supplement = &supp
+	}
+	if req.RecheckOf != nil {
+		recheck := *req.RecheckOf
+		copied.RecheckOf = &recheck
+	}
+	if req.Targets != nil {
+		sec := make([]string, len(req.Targets.SectionIDs))
+		copy(sec, req.Targets.SectionIDs)
+		quotes := make([]string, len(req.Targets.Quotes))
+		copy(quotes, req.Targets.Quotes)
+		claims := make([]string, len(req.Targets.ClaimIDs))
+		copy(claims, req.Targets.ClaimIDs)
+		copied.Targets = &VerificationTargets{
+			SectionIDs: sec,
+			Quotes:     quotes,
+			ClaimIDs:   claims,
+		}
+	}
+	canon, err := CanonicalC3(copied)
+	if err != nil {
+		return nil, err
+	}
+	validated, err := DecodeVerificationRequest(canon)
+	if err != nil {
+		return nil, err
+	}
+	return &validated, nil
+}

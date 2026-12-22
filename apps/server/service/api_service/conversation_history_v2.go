@@ -33,10 +33,11 @@ type ConversationExecutionHistoryV2 struct {
 
 // ConversationHistoryV2 is the canonical ordered V2 hydration envelope.
 type ConversationHistoryV2 struct {
-	SchemaVersion  int                              `json:"schema_version"`
-	ConversationID string                           `json:"conversation_id"`
-	Messages       []model.ConversationMessageV2    `json:"messages"`
-	Executions     []ConversationExecutionHistoryV2 `json:"executions"`
+	SchemaVersion   int                                     `json:"schema_version"`
+	ConversationID  string                                  `json:"conversation_id"`
+	Messages        []model.ConversationMessageV2           `json:"messages"`
+	Executions      []ConversationExecutionHistoryV2        `json:"executions"`
+	ClaimEvidenceV2 map[string]C3MessageClaimEvidenceRecord `json:"claim_evidence_v2,omitempty"`
 }
 
 func stringPointerValue(value *string) string {
@@ -76,23 +77,42 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 		Order("message_index ASC").Find(&history.Messages).Error; err != nil {
 		return nil, err
 	}
+	msgRevisionByID := make(map[string]int64, len(history.Messages))
 	for index := range history.Messages {
-		if history.Messages[index].References != nil {
-			references, err := decodeProjectedCitationReferences(history.Messages[index].References)
+		msg := &history.Messages[index]
+		msgRevisionByID[msg.MessageID] = msg.ContentRevision
+		if msg.References != nil {
+			references, err := decodeProjectedCitationReferences(msg.References)
 			if err != nil {
 				return nil, err
 			}
-			history.Messages[index].References = references
+			msg.References = references
 		}
-		if strings.TrimSpace(history.Messages[index].ClaimEvidenceJSON) != "" {
-			claims, err := citation.NormalizeClaimEvidenceRows(json.RawMessage(history.Messages[index].ClaimEvidenceJSON))
+		trimmedClaims := strings.TrimSpace(msg.ClaimEvidenceJSON)
+		if trimmedClaims == "" {
+			continue
+		}
+		if isC3MessageClaimEvidenceRecordJSON(trimmedClaims) {
+			rec, err := DecodeC3MessageClaimEvidenceRecord([]byte(trimmedClaims))
 			if err != nil {
 				return nil, err
 			}
-			redacted := citation.RedactClaimEvidence(claims, ps.sourceExcerptPolicy(ctx, username))
-			if len(redacted) > 0 {
-				history.Messages[index].ClaimEvidence = redacted
+			if rec.OutputRevision < msg.ContentRevision {
+				continue
 			}
+			if history.ClaimEvidenceV2 == nil {
+				history.ClaimEvidenceV2 = make(map[string]C3MessageClaimEvidenceRecord)
+			}
+			history.ClaimEvidenceV2[msg.MessageID] = *rec
+			continue
+		}
+		claims, err := citation.NormalizeClaimEvidenceRows(json.RawMessage(msg.ClaimEvidenceJSON))
+		if err != nil {
+			return nil, err
+		}
+		redacted := citation.RedactClaimEvidence(claims, ps.sourceExcerptPolicy(ctx, username))
+		if len(redacted) > 0 {
+			msg.ClaimEvidence = redacted
 		}
 	}
 	var admissions []model.QuestionAgentExecutionAdmission
@@ -123,6 +143,27 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 			}
 			if err := normalizeProjectedEventCitationReferencesWithPolicy(&event, ps.sourceExcerptPolicy(ctx, username)); err != nil {
 				return nil, err
+			}
+			c3State, err := rxBot.ExtractExecutionClaimEvidenceStateV2(event)
+			if err != nil {
+				return nil, err
+			}
+			if c3State != nil {
+				msgID, _ := event.PublicPayload["message_id"].(string)
+				rev, _ := payloadInt64(event.PublicPayload, "output_revision")
+				digest, _ := event.PublicPayload["content_sha256"].(string)
+				rec := c3RecordFromEventState(c3State, rev, digest)
+				if rec != nil && msgID != "" && rev >= msgRevisionByID[msgID] {
+					if history.ClaimEvidenceV2 == nil {
+						history.ClaimEvidenceV2 = make(map[string]C3MessageClaimEvidenceRecord)
+					}
+					existing, exists := history.ClaimEvidenceV2[msgID]
+					if !exists || rev > existing.OutputRevision {
+						history.ClaimEvidenceV2[msgID] = *rec
+					} else if rev == existing.OutputRevision && !c3MessageRecordEqual(&existing, rec) {
+						return nil, ErrClaimEvidenceConflict
+					}
+				}
 			}
 			events = append(events, event)
 		}

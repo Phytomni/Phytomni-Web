@@ -10,8 +10,10 @@ import (
 	"mime"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
+	"phytomni-server/common/citation"
 	"phytomni-server/common/i18n"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/service/api_service"
@@ -255,24 +257,131 @@ func (ph *Handler) ExecutionTarget(ctx *gin.Context) {
 	ctx.JSON(errs.SucResp(target))
 }
 
+func claimEvidenceContentError(ctx *gin.Context, err error) {
+	if errors.Is(err, api_service.ErrExecutionRunOwnership) {
+		ctx.JSON(http.StatusNotFound, gin.H{"code": http.StatusNotFound, "message": i18n.T(ctx, "execution.resource_not_found")})
+		return
+	}
+	var apiErr *rxBot.APIError
+	if errors.As(err, &apiErr) {
+		switch apiErr.Status {
+		case http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound,
+			http.StatusConflict, http.StatusGone, http.StatusUnprocessableEntity:
+			msg := i18n.T(ctx, "execution.history_unavailable")
+			if apiErr.Status == http.StatusNotFound {
+				msg = i18n.T(ctx, "execution.resource_not_found")
+			} else if apiErr.Status == http.StatusForbidden || apiErr.Status == http.StatusConflict || apiErr.Status == http.StatusGone {
+				msg = i18n.T(ctx, "execution.control_rejected")
+			}
+			ctx.JSON(apiErr.Status, gin.H{"code": apiErr.Status, "message": msg})
+			return
+		}
+	}
+	ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
+}
+
+func parseClaimEvidenceContentQuery(ctx *gin.Context, kind string) (rxBot.ClaimEvidenceContentQuery, error) {
+	query := rxBot.ClaimEvidenceContentQuery{
+		View:    ctx.Query("view"),
+		ClaimID: ctx.Query("claim_id"),
+		Cursor:  ctx.Query("cursor"),
+	}
+	if rawSize := ctx.Query("page_size"); rawSize != "" {
+		size, err := strconv.Atoi(rawSize)
+		if err != nil || size < 1 || size > 200 {
+			return rxBot.ClaimEvidenceContentQuery{}, errors.New("invalid page_size")
+		}
+		query.PageSize = size
+	}
+	if query.View == "" {
+		if query.ClaimID != "" || query.Cursor != "" || query.PageSize != 0 {
+			return rxBot.ClaimEvidenceContentQuery{}, errors.New("view is required")
+		}
+		return query, nil
+	}
+	if kind != "artifact" {
+		return rxBot.ClaimEvidenceContentQuery{}, errors.New("invalid target kind")
+	}
+	switch query.View {
+	case "inventory":
+		if query.ClaimID != "" {
+			return rxBot.ClaimEvidenceContentQuery{}, errors.New("inventory forbids claim_id")
+		}
+	case "detail":
+		if strings.TrimSpace(query.ClaimID) == "" || len(query.ClaimID) > 128 {
+			return rxBot.ClaimEvidenceContentQuery{}, errors.New("detail requires claim_id")
+		}
+	case "renew":
+		if query.ClaimID != "" || query.Cursor != "" || query.PageSize != 0 {
+			return rxBot.ClaimEvidenceContentQuery{}, errors.New("renew forbids paging arguments")
+		}
+	default:
+		return rxBot.ClaimEvidenceContentQuery{}, errors.New("invalid view")
+	}
+	if len(query.Cursor) > 1024 {
+		return rxBot.ClaimEvidenceContentQuery{}, errors.New("invalid cursor")
+	}
+	return query, nil
+}
+
 func (ph *Handler) ExecutionTargetContent(ctx *gin.Context) {
 	username, executionID, ok := publicExecutionIdentity(ctx)
 	if !ok {
 		ctx.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "message": i18n.T(ctx, "execution.unauthorized")})
 		return
 	}
-	body, metadata, err := ph.service.OpenExecutionTargetContentV2(
-		ctx, username, executionID, ctx.Param("kind"), ctx.Param("target_id"),
+	kind := ctx.Param("kind")
+	targetID := ctx.Param("target_id")
+	query, err := parseClaimEvidenceContentQuery(ctx, kind)
+	if err != nil {
+		ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "execution.invalid_cursor")})
+		return
+	}
+	body, metadata, err := ph.service.OpenExecutionTargetContentWithQueryV2(
+		ctx, username, executionID, kind, targetID, query,
 	)
 	if err != nil {
-		executionEventError(ctx, err)
+		claimEvidenceContentError(ctx, err)
 		return
 	}
 	defer body.Close()
+	if query.View != "" {
+		raw, readErr := io.ReadAll(io.LimitReader(body, api_service.MaxClaimEvidencePageBytes+1))
+		if readErr != nil || int64(len(raw)) > api_service.MaxClaimEvidencePageBytes {
+			ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
+			return
+		}
+		if query.View == "renew" {
+			if _, decErr := citation.DecodeViewRenewalResult(raw); decErr != nil {
+				ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
+				return
+			}
+		} else {
+			page, decErr := citation.DecodeEvidencePage(raw)
+			if decErr != nil || page.View != query.View ||
+				(query.View == "detail" && (page.ClaimID == nil || *page.ClaimID != query.ClaimID)) {
+				ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
+				return
+			}
+		}
+		ctx.Header("Cache-Control", "private, no-store")
+		ctx.Header("X-Content-Type-Options", "nosniff")
+		ctx.Data(http.StatusOK, "application/json", raw)
+		return
+	}
 	ctx.Header("Content-Type", metadata.MediaType)
 	ctx.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": metadata.FileName}))
 	ctx.Header("Cache-Control", "private, no-store")
 	ctx.Header("X-Content-Type-Options", "nosniff")
+	if metadata.ClaimEvidenceSHA256 != "" {
+		ctx.Header("X-Claim-Evidence-Sha256", metadata.ClaimEvidenceSHA256)
+	}
+	if metadata.ClaimEvidenceViewID != "" {
+		ctx.Header("X-Claim-Evidence-View-Id", metadata.ClaimEvidenceViewID)
+	}
+	if metadata.HasContentLength {
+		ctx.Header("Content-Length", strconv.FormatInt(metadata.ContentLength, 10))
+	}
 	ctx.Status(http.StatusOK)
 	_, _ = io.Copy(ctx.Writer, body)
 }

@@ -251,8 +251,9 @@ func endsWithSentencePunctuation(text string) bool {
 	return false
 }
 
-// NormalizeClaimRelation validates and normalizes a claim-evidence relation.
+// NormalizeClaimRelation validates and normalizes a legacy v1 flat-row relation.
 // Any missing locator or unrecognized relation falls back safely to "unlocated".
+// C3 v2 payloads must never call this function; use PreserveC3Relation instead.
 func NormalizeClaimRelation(relation, locator string) string {
 	if strings.TrimSpace(locator) == "" {
 		return ClaimRelationUnlocated
@@ -269,4 +270,22 @@ func NormalizeClaimRelation(relation, locator string) string {
 	default:
 		return ClaimRelationUnlocated
 	}
+}
+
+// IsC3V2Relation reports whether relation is one of the four closed C3 v2 values.
+func IsC3V2Relation(relation string) bool {
+	switch relation {
+	case C3RelationSupports, C3RelationContradicts, C3RelationRelatedOnly, C3RelationUnsupported:
+		return true
+	default:
+		return false
+	}
+}
+
+// PreserveC3Relation validates a C3 v2 relation without coercing or rewriting it.
+func PreserveC3Relation(relation string) (string, error) {
+	if !IsC3V2Relation(relation) {
+		return "", newC3Error(C3ReasonInvalidFormat, "relation", "invalid C3 v2 relation %q", relation)
+	}
+	return relation, nil
 }

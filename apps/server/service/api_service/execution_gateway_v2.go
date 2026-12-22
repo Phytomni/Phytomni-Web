@@ -4,15 +4,50 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
+	"strings"
 	"time"
 
+	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
 
 	"gorm.io/gorm"
 )
+
+const (
+	// MaxInlineClaimEvidenceBytes caps bounded inline resolution in ResolveClaimEvidence.
+	// Larger bundles must stream via OpenExecutionTargetContentV2 and ReadClaimPage.
+	MaxInlineClaimEvidenceBytes int64 = 1 << 20
+	// MaxClaimEvidencePageBytes caps a single paged or view-renewal JSON response.
+	MaxClaimEvidencePageBytes int64 = 2 << 20
+)
+
+var (
+	// ErrClaimEvidenceTooLarge signals that a bundle exceeds the inline cap and
+	// must be streamed or read via authorized pagination.
+	ErrClaimEvidenceTooLarge = errors.New("claim evidence bundle exceeds inline limit")
+	// ErrClaimEvidenceIntegrity signals a digest, length, count, identity, or
+	// canonical-encoding mismatch for a C3 v2 payload.
+	ErrClaimEvidenceIntegrity = errors.New("claim evidence integrity check failed")
+	// ErrClaimEvidenceConflict signals conflicting C3 v2 payloads bound to the
+	// same (execution_id, message_id, output_revision) key.
+	ErrClaimEvidenceConflict = errors.New("claim evidence conflict for revision")
+)
+
+type claimEvidenceQueryClient interface {
+	OpenExecutionTargetContentWithQueryV2(
+		context.Context, string, string, string, string, rxBot.ClaimEvidenceContentQuery,
+	) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, rxBot.ResponseMeta, error)
+}
+
+type nonV2ClaimEvidenceClient interface {
+	OpenNonV2ClaimEvidenceArtifact(
+		context.Context, string, rxBot.ClaimEvidenceContentQuery,
+	) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, rxBot.ResponseMeta, error)
+}
 
 type WebExecutionSnapshotV2 struct {
 	rxBot.ExecutionProjectionV2
@@ -300,20 +335,227 @@ func (ps *Service) ExecutionTraceResolutionV1(ctx context.Context, username, exe
 	return trace, nil
 }
 
-func (ps *Service) OpenExecutionTargetContentV2(ctx context.Context, username, executionID, kind, targetID string) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, error) {
+func (ps *Service) authorizeClaimEvidenceTarget(ctx context.Context, username, executionID, kind, targetID string) error {
+	if strings.TrimSpace(username) == "" {
+		return ErrExecutionRunOwnership
+	}
 	admission, err := authorizeExecution(ctx, username, executionID)
 	if err != nil || admission.RunID == nil {
-		return nil, rxBot.ExecutionTargetContentMetadataV2{}, ErrExecutionRunOwnership
+		return ErrExecutionRunOwnership
 	}
 	resolution, _, err := ps.executionRuntimeClient().ResolveExecutionTargetV2(ctx, username, executionID, kind, targetID)
-	if err != nil || resolution == nil || !resolution.DeliveryAvailable {
-		if err != nil {
-			return nil, rxBot.ExecutionTargetContentMetadataV2{}, err
-		}
-		return nil, rxBot.ExecutionTargetContentMetadataV2{}, ErrExecutionRunOwnership
+	if err != nil {
+		return err
 	}
-	body, metadata, _, err := ps.executionRuntimeClient().OpenExecutionTargetContentV2(ctx, username, executionID, kind, targetID)
+	if resolution == nil || !resolution.DeliveryAvailable {
+		return ErrExecutionRunOwnership
+	}
+	return nil
+}
+
+func validateClaimEvidenceContentQuery(query rxBot.ClaimEvidenceContentQuery) error {
+	switch query.View {
+	case "":
+		if query.ClaimID != "" || query.Cursor != "" || query.PageSize != 0 {
+			return errors.New("invalid claim evidence query")
+		}
+		return nil
+	case "inventory":
+		if query.ClaimID != "" {
+			return errors.New("inventory view forbids claim_id")
+		}
+	case "detail":
+		if strings.TrimSpace(query.ClaimID) == "" || len(query.ClaimID) > 128 {
+			return errors.New("detail view requires claim_id")
+		}
+	case "renew":
+		if query.ClaimID != "" || query.Cursor != "" || query.PageSize != 0 {
+			return errors.New("renew view forbids paging arguments")
+		}
+		return nil
+	default:
+		return errors.New("invalid claim evidence view")
+	}
+	if len(query.Cursor) > 1024 {
+		return errors.New("invalid claim evidence cursor")
+	}
+	if query.PageSize < 0 || query.PageSize > 200 {
+		return errors.New("invalid claim evidence page_size")
+	}
+	return nil
+}
+
+func (ps *Service) OpenExecutionTargetContentV2(ctx context.Context, username, executionID, kind, targetID string) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, error) {
+	return ps.OpenExecutionTargetContentWithQueryV2(ctx, username, executionID, kind, targetID, rxBot.ClaimEvidenceContentQuery{})
+}
+
+// OpenExecutionTargetContentWithQueryV2 enforces the shared owner, execution,
+// and target authorization check for streaming downloads, paging, and view renewal.
+func (ps *Service) OpenExecutionTargetContentWithQueryV2(
+	ctx context.Context,
+	username, executionID, kind, targetID string,
+	query rxBot.ClaimEvidenceContentQuery,
+) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, error) {
+	if err := validateClaimEvidenceContentQuery(query); err != nil {
+		return nil, rxBot.ExecutionTargetContentMetadataV2{}, err
+	}
+	if err := ps.authorizeClaimEvidenceTarget(ctx, username, executionID, kind, targetID); err != nil {
+		return nil, rxBot.ExecutionTargetContentMetadataV2{}, err
+	}
+	client := ps.executionRuntimeClient()
+	if queryClient, ok := client.(claimEvidenceQueryClient); ok {
+		body, metadata, _, err := queryClient.OpenExecutionTargetContentWithQueryV2(ctx, username, executionID, kind, targetID, query)
+		return body, metadata, err
+	}
+	if query.View != "" {
+		return nil, rxBot.ExecutionTargetContentMetadataV2{}, errors.New("claim evidence query proxy unavailable")
+	}
+	body, metadata, _, err := client.OpenExecutionTargetContentV2(ctx, username, executionID, kind, targetID)
 	return body, metadata, err
+}
+
+func checkClaimEvidenceHeaders(ref citation.EvidenceRef, meta rxBot.ExecutionTargetContentMetadataV2) error {
+	if meta.ClaimEvidenceSHA256 != "" && meta.ClaimEvidenceSHA256 != ref.ContentSHA256 {
+		return fmt.Errorf("%w: header sha256 mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if meta.ClaimEvidenceViewID != "" && meta.ClaimEvidenceViewID != ref.ViewID {
+		return fmt.Errorf("%w: header view_id mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if meta.HasContentLength && meta.ContentLength != ref.SizeBytes {
+		return fmt.Errorf("%w: header content-length mismatch", ErrClaimEvidenceIntegrity)
+	}
+	return nil
+}
+
+// ResolveClaimEvidence resolves a bounded inline C3 v2 EvidenceRef after
+// enforcing owner/execution authorization and verifying exact size_bytes,
+// content_sha256, canonical JSON encoding, counts, identity, and schema.
+func ResolveClaimEvidence(ctx context.Context, owner string, ref citation.EvidenceRef) (citation.EvidenceBundle, error) {
+	return NewService().ResolveClaimEvidence(ctx, owner, ref)
+}
+
+// ResolveClaimEvidence resolves a bounded inline C3 v2 EvidenceRef using this
+// Service's configured runtime client.
+func (ps *Service) ResolveClaimEvidence(ctx context.Context, owner string, ref citation.EvidenceRef) (citation.EvidenceBundle, error) {
+	if strings.TrimSpace(owner) == "" {
+		return citation.EvidenceBundle{}, ErrExecutionRunOwnership
+	}
+	if err := citation.ValidateEvidenceRef(ref); err != nil {
+		return citation.EvidenceBundle{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if ref.SizeBytes > MaxInlineClaimEvidenceBytes {
+		return citation.EvidenceBundle{}, ErrClaimEvidenceTooLarge
+	}
+	var body io.ReadCloser
+	var meta rxBot.ExecutionTargetContentMetadataV2
+	var err error
+	if ref.AnswerIdentity.Kind == "v2" {
+		body, meta, err = ps.OpenExecutionTargetContentV2(ctx, owner, ref.AnswerIdentity.ExecutionID, "artifact", ref.ID)
+	} else {
+		client, ok := ps.executionRuntimeClient().(nonV2ClaimEvidenceClient)
+		if !ok {
+			return citation.EvidenceBundle{}, errors.New("non-v2 claim evidence client unavailable")
+		}
+		body, meta, _, err = client.OpenNonV2ClaimEvidenceArtifact(ctx, ref.ID, rxBot.ClaimEvidenceContentQuery{})
+	}
+	if err != nil {
+		return citation.EvidenceBundle{}, err
+	}
+	defer body.Close()
+	if err := checkClaimEvidenceHeaders(ref, meta); err != nil {
+		return citation.EvidenceBundle{}, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, ref.SizeBytes+1))
+	if err != nil {
+		return citation.EvidenceBundle{}, err
+	}
+	bundle, err := citation.VerifyEvidenceBundleBytes(ref, raw)
+	if err != nil {
+		return citation.EvidenceBundle{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	return bundle, nil
+}
+
+// ReadClaimPage fetches and strictly verifies one authorized inventory or detail
+// page bound to ref, owner, and executionID.
+func (ps *Service) ReadClaimPage(
+	ctx context.Context,
+	owner, executionID string,
+	ref citation.EvidenceRef,
+	claimID, cursor string,
+	pageSize int,
+) (citation.EvidencePage, error) {
+	if strings.TrimSpace(owner) == "" {
+		return citation.EvidencePage{}, ErrExecutionRunOwnership
+	}
+	if err := citation.ValidateEvidenceRef(ref); err != nil {
+		return citation.EvidencePage{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if ref.AnswerIdentity.Kind != "v2" || ref.AnswerIdentity.ExecutionID != executionID {
+		return citation.EvidencePage{}, ErrExecutionRunOwnership
+	}
+	view := "inventory"
+	if claimID != "" {
+		view = "detail"
+	}
+	query := rxBot.ClaimEvidenceContentQuery{
+		View: view, ClaimID: claimID, Cursor: cursor, PageSize: pageSize,
+	}
+	body, _, err := ps.OpenExecutionTargetContentWithQueryV2(ctx, owner, executionID, "artifact", ref.ID, query)
+	if err != nil {
+		return citation.EvidencePage{}, err
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(io.LimitReader(body, MaxClaimEvidencePageBytes+1))
+	if err != nil {
+		return citation.EvidencePage{}, err
+	}
+	if int64(len(raw)) > MaxClaimEvidencePageBytes {
+		return citation.EvidencePage{}, ErrClaimEvidenceTooLarge
+	}
+	page, err := citation.DecodeEvidencePage(raw)
+	if err != nil {
+		return citation.EvidencePage{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if err := citation.VerifyEvidencePageMatchesRef(ref, page, view, claimID); err != nil {
+		return citation.EvidencePage{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	return page, nil
+}
+
+// RenewClaimEvidenceView re-authorizes and renews an expired or permission-changed
+// C3 v2 view reference for the authenticated owner and execution.
+func (ps *Service) RenewClaimEvidenceView(
+	ctx context.Context,
+	owner, executionID, targetID, expectedVerificationID string,
+) (citation.ViewRenewalResult, error) {
+	body, _, err := ps.OpenExecutionTargetContentWithQueryV2(
+		ctx, owner, executionID, "artifact", targetID,
+		rxBot.ClaimEvidenceContentQuery{View: "renew"},
+	)
+	if err != nil {
+		return citation.ViewRenewalResult{}, err
+	}
+	defer body.Close()
+	raw, err := io.ReadAll(io.LimitReader(body, MaxClaimEvidencePageBytes+1))
+	if err != nil {
+		return citation.ViewRenewalResult{}, err
+	}
+	if int64(len(raw)) > MaxClaimEvidencePageBytes {
+		return citation.ViewRenewalResult{}, ErrClaimEvidenceTooLarge
+	}
+	result, err := citation.DecodeViewRenewalResult(raw)
+	if err != nil {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if expectedVerificationID != "" && result.VerificationID != expectedVerificationID {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: verification_id mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if result.ClaimEvidenceRef.AnswerIdentity.Kind != "v2" ||
+		result.ClaimEvidenceRef.AnswerIdentity.ExecutionID != executionID {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: renewed ref execution mismatch", ErrClaimEvidenceIntegrity)
+	}
+	return result, nil
 }
 
 func (ps *Service) ExecutionActionV2(ctx context.Context, username, executionID string, request rxBot.ExecutionActionRequestV2) (*rxBot.ExecutionOperationResponseV2, error) {

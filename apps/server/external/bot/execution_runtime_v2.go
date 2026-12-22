@@ -342,8 +342,29 @@ type ExecutionTargetResolutionV2 struct {
 }
 
 type ExecutionTargetContentMetadataV2 struct {
-	MediaType string
-	FileName  string
+	MediaType           string
+	FileName            string
+	HasContentLength    bool
+	ContentLength       int64
+	ClaimEvidenceSHA256 string
+	ClaimEvidenceViewID string
+}
+
+// ClaimEvidenceContentQuery carries optional paging or view-renewal arguments
+// for C3 target-content reads. An empty View requests a full streaming download.
+type ClaimEvidenceContentQuery struct {
+	View     string
+	ClaimID  string
+	Cursor   string
+	PageSize int
+}
+
+// ExecutionClaimEvidenceStateV2 represents the closed C3 v2 fields carried on
+// a final-chunk Execution V2 message event (reference or unavailable).
+type ExecutionClaimEvidenceStateV2 struct {
+	State             string
+	Ref               *citation.EvidenceRef
+	UnavailableReason *string
 }
 
 func executionServiceToken() string {
@@ -432,6 +453,9 @@ func validateExecutionEventV2(event ExecutionEventV2, executionID string) error 
 		if err := validateExecutionMessagePayloadV2(publicPayload); err != nil {
 			return err
 		}
+		if _, err := ExtractExecutionClaimEvidenceStateV2(event); err != nil {
+			return err
+		}
 		publicPayload = make(map[string]any, len(event.PublicPayload))
 		for key, value := range event.PublicPayload {
 			publicPayload[key] = value
@@ -439,12 +463,12 @@ func validateExecutionEventV2(event ExecutionEventV2, executionID string) error 
 		// The message contract independently bounds text to one 8K chunk. Keep
 		// every other public string under the shared 512-character safety rule.
 		publicPayload["text"] = ""
-		// References have already passed their dedicated strict field boundary
-		// and were replaced with Web-derived canonical presentation. Its safe,
-		// derived resolver links are deliberately outside the generic public
-		// payload rule that rejects every URL.
+		// References and claim_evidence_ref have already passed their dedicated
+		// strict field boundaries. Derived resolver links are deliberately
+		// outside the generic public payload rule that rejects every URL.
 		delete(publicPayload, "references")
 		delete(publicPayload, "claim_evidence")
+		delete(publicPayload, "claim_evidence_ref")
 	}
 	if err := validatePublicEventValue(map[string]any{"key": event.Summary.Key, "text": event.Summary.Text, "payload": publicPayload}); err != nil {
 		return err
@@ -487,7 +511,9 @@ func validateExecutionMessagePayloadV2(payload map[string]any) error {
 	})
 	allowed := stringSet([]string{
 		"output_revision", "message_id", "source_message_id", "base_offset", "offset",
-		"total_length", "chunk_index", "chunk_count", "content_sha256", "text", "references", "claim_evidence",
+		"total_length", "chunk_index", "chunk_count", "content_sha256", "text",
+		"references", "claim_evidence",
+		"claim_evidence_state", "claim_evidence_ref", "claim_evidence_unavailable_reason",
 	})
 	if len(payload) < len(required) || len(payload) > len(allowed) {
 		return errors.New("invalid execution message payload fields")
@@ -532,6 +558,9 @@ func validateExecutionMessagePayloadV2(payload map[string]any) error {
 		payload["references"] = normalized
 	}
 	if claimEvidence, ok := payload["claim_evidence"]; ok {
+		if hasNonNilC3V2MessageFields(payload) {
+			return errors.New("execution message cannot mix legacy claim_evidence with C3 v2 fields")
+		}
 		normalized, err := normalizeExecutionClaimEvidenceV2(claimEvidence, DefaultExecutionEventLimits.MaxEventBytes)
 		if err != nil {
 			return err
@@ -539,6 +568,125 @@ func validateExecutionMessagePayloadV2(payload map[string]any) error {
 		payload["claim_evidence"] = normalized
 	}
 	return nil
+}
+
+func hasNonNilC3V2MessageFields(payload map[string]any) bool {
+	for _, key := range []string{"claim_evidence_state", "claim_evidence_ref", "claim_evidence_unavailable_reason"} {
+		if val, exists := payload[key]; exists && val != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func validateRawExecutionClaimEvidenceRefV2(eventJSON []byte) error {
+	var envelope struct {
+		PublicPayload json.RawMessage `json:"public_payload"`
+	}
+	if json.Unmarshal(eventJSON, &envelope) != nil {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(envelope.PublicPayload)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	var payload map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &payload) != nil || payload == nil {
+		return nil
+	}
+	rawRef, exists := payload["claim_evidence_ref"]
+	if !exists {
+		return nil
+	}
+	trimmedRef := bytes.TrimSpace(rawRef)
+	if len(trimmedRef) == 0 || bytes.Equal(trimmedRef, []byte("null")) {
+		return nil
+	}
+	_, err := citation.DecodeEvidenceRef(trimmedRef)
+	return err
+}
+
+func decodeC3RefFromPayloadValue(value any) (*citation.EvidenceRef, error) {
+	if value == nil {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return nil, errors.New("invalid claim_evidence_ref")
+	}
+	ref, err := citation.DecodeEvidenceRef(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return &ref, nil
+}
+
+// ExtractExecutionClaimEvidenceStateV2 validates and extracts the closed C3 v2
+// state attached to an Execution V2 message event, enforcing final-chunk and
+// exact (execution_id, message_id, output_revision, answer_sha256) binding.
+func ExtractExecutionClaimEvidenceStateV2(event ExecutionEventV2) (*ExecutionClaimEvidenceStateV2, error) {
+	payload := event.PublicPayload
+	if payload == nil || (event.Type != "message.snapshot" && event.Type != "message.completed") {
+		return nil, nil
+	}
+	rawState, hasState := payload["claim_evidence_state"]
+	rawRef, hasRef := payload["claim_evidence_ref"]
+	rawReason, hasReason := payload["claim_evidence_unavailable_reason"]
+	if (!hasState || rawState == nil) && (!hasRef || rawRef == nil) && (!hasReason || rawReason == nil) {
+		return nil, nil
+	}
+	if _, hasLegacy := payload["claim_evidence"]; hasLegacy {
+		return nil, errors.New("execution message cannot mix legacy claim_evidence with C3 v2 fields")
+	}
+	if !hasState || rawState == nil {
+		return nil, errors.New("claim_evidence_state_required")
+	}
+	state, ok := rawState.(string)
+	if !ok || (state != citation.C3DeliveryReference && state != citation.C3DeliveryUnavailable) {
+		return nil, errors.New("invalid claim_evidence_state")
+	}
+	chunkIndex, idxOK := executionV2PayloadInt64(payload, "chunk_index")
+	chunkCount, cntOK := executionV2PayloadInt64(payload, "chunk_count")
+	if !idxOK || !cntOK || chunkCount < 1 || chunkIndex != chunkCount-1 {
+		return nil, errors.New("claim_evidence_requires_final_chunk")
+	}
+	switch state {
+	case citation.C3DeliveryReference:
+		if (hasReason && rawReason != nil) || !hasRef || rawRef == nil {
+			return nil, errors.New("claim_evidence_reference_invalid")
+		}
+		ref, err := decodeC3RefFromPayloadValue(rawRef)
+		if err != nil {
+			return nil, err
+		}
+		messageID, _ := payload["message_id"].(string)
+		digest, _ := payload["content_sha256"].(string)
+		revision, revOK := executionV2PayloadInt64(payload, "output_revision")
+		if ref.AnswerIdentity.Kind != "v2" {
+			return nil, errors.New("claim_evidence_requires_v2_identity")
+		}
+		if ref.AnswerIdentity.ExecutionID != event.ExecutionID {
+			return nil, errors.New("claim_evidence_execution_mismatch")
+		}
+		if !revOK || ref.AnswerIdentity.OutputRevision == nil ||
+			ref.AnswerIdentity.MessageID != messageID ||
+			*ref.AnswerIdentity.OutputRevision != revision ||
+			ref.AnswerIdentity.AnswerSHA256 != digest {
+			return nil, errors.New("claim_evidence_identity_mismatch")
+		}
+		return &ExecutionClaimEvidenceStateV2{State: state, Ref: ref}, nil
+	case citation.C3DeliveryUnavailable:
+		if (hasRef && rawRef != nil) || !hasReason || rawReason == nil {
+			return nil, errors.New("claim_evidence_unavailable_invalid")
+		}
+		reason, ok := rawReason.(string)
+		if !ok || strings.TrimSpace(reason) == "" || len([]rune(reason)) > 256 || validateClaimEvidencePublicString(reason) != nil {
+			return nil, errors.New("claim_evidence_unavailable_invalid")
+		}
+		return &ExecutionClaimEvidenceStateV2{State: state, UnavailableReason: &reason}, nil
+	default:
+		return nil, errors.New("invalid claim_evidence_state")
+	}
 }
 
 var executionClaimEvidenceShortFieldsV2 = stringSet([]string{
@@ -1044,16 +1192,79 @@ func (c *Client) ResolveExecutionTargetV2(ctx context.Context, owner, executionI
 }
 
 func (c *Client) OpenExecutionTargetContentV2(ctx context.Context, owner, executionID, kind, targetID string) (io.ReadCloser, ExecutionTargetContentMetadataV2, ResponseMeta, error) {
+	return c.OpenExecutionTargetContentWithQueryV2(ctx, owner, executionID, kind, targetID, ClaimEvidenceContentQuery{})
+}
+
+func appendClaimEvidenceQuery(values url.Values, query ClaimEvidenceContentQuery) {
+	if query.View != "" {
+		values.Set("view", query.View)
+	}
+	if query.ClaimID != "" {
+		values.Set("claim_id", query.ClaimID)
+	}
+	if query.Cursor != "" {
+		values.Set("cursor", query.Cursor)
+	}
+	if query.PageSize > 0 {
+		values.Set("page_size", strconv.Itoa(query.PageSize))
+	}
+}
+
+func parseTargetContentMetadata(resp *http.Response, requireDisposition bool) (ExecutionTargetContentMetadataV2, error) {
+	mediaType, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if parseErr != nil || mediaType == "" || len(mediaType) > 128 {
+		return ExecutionTargetContentMetadataV2{}, errors.New("invalid execution target content type")
+	}
+	meta := ExecutionTargetContentMetadataV2{
+		MediaType:           mediaType,
+		ClaimEvidenceSHA256: strings.TrimSpace(resp.Header.Get("X-Claim-Evidence-Sha256")),
+		ClaimEvidenceViewID: strings.TrimSpace(resp.Header.Get("X-Claim-Evidence-View-Id")),
+	}
+	if rawLen := strings.TrimSpace(resp.Header.Get("Content-Length")); rawLen != "" {
+		if parsedLen, err := strconv.ParseInt(rawLen, 10, 64); err == nil && parsedLen >= 0 {
+			meta.HasContentLength = true
+			meta.ContentLength = parsedLen
+		}
+	}
+	rawDisp := resp.Header.Get("Content-Disposition")
+	if rawDisp == "" && !requireDisposition {
+		return meta, nil
+	}
+	disposition, params, parseErr := mime.ParseMediaType(rawDisp)
+	fileName := params["filename"]
+	if parseErr != nil || (disposition != "attachment" && disposition != "inline") || fileName == "" || len(fileName) > 256 || strings.ContainsAny(fileName, "/\\\r\n") {
+		return ExecutionTargetContentMetadataV2{}, errors.New("invalid execution target content disposition")
+	}
+	meta.FileName = fileName
+	return meta, nil
+}
+
+// OpenExecutionTargetContentWithQueryV2 opens an authorized execution target
+// stream or C3 paging/view-renewal JSON response.
+func (c *Client) OpenExecutionTargetContentWithQueryV2(
+	ctx context.Context,
+	owner, executionID, kind, targetID string,
+	query ClaimEvidenceContentQuery,
+) (io.ReadCloser, ExecutionTargetContentMetadataV2, ResponseMeta, error) {
 	token := executionServiceToken()
 	if token == "" {
 		return nil, ExecutionTargetContentMetadataV2{}, ResponseMeta{}, ErrExecutionServiceTokenMissing
 	}
 	path := "/v2/executions/" + url.PathEscape(executionID) + "/targets/" + url.PathEscape(kind) + "/" + url.PathEscape(targetID) + "/content"
+	values := url.Values{}
+	appendClaimEvidenceQuery(values, query)
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
 	if err != nil {
 		return nil, ExecutionTargetContentMetadataV2{}, ResponseMeta{}, err
 	}
-	req.Header.Set("Accept", "application/octet-stream, */*")
+	if query.View != "" {
+		req.Header.Set("Accept", "application/json")
+	} else {
+		req.Header.Set("Accept", "application/octet-stream, */*")
+	}
 	req.Header.Set("X-Service-Token", token)
 	req.Header.Set("X-Phyto-Owner", owner)
 	req.Header.Set("X-Phyto-Execution-Schema", "2")
@@ -1072,18 +1283,61 @@ func (c *Client) OpenExecutionTargetContentV2(ctx context.Context, owner, execut
 		}
 		return nil, ExecutionTargetContentMetadataV2{}, meta, botError(http.MethodGet, path, resp.StatusCode, raw)
 	}
-	mediaType, _, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if parseErr != nil || mediaType == "" || len(mediaType) > 128 {
+	contentMeta, parseErr := parseTargetContentMetadata(resp, query.View == "")
+	if parseErr != nil {
 		resp.Body.Close()
-		return nil, ExecutionTargetContentMetadataV2{}, meta, errors.New("invalid execution target content type")
+		return nil, ExecutionTargetContentMetadataV2{}, meta, parseErr
 	}
-	disposition, params, parseErr := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
-	fileName := params["filename"]
-	if parseErr != nil || (disposition != "attachment" && disposition != "inline") || fileName == "" || len(fileName) > 256 || strings.ContainsAny(fileName, "/\\\r\n") {
+	return resp.Body, contentMeta, meta, nil
+}
+
+// OpenNonV2ClaimEvidenceArtifact fetches an authorized non-V2 C3 artifact from
+// Bot's /v1/claim-evidence/{artifact_id} route using the configured Bot key.
+func (c *Client) OpenNonV2ClaimEvidenceArtifact(
+	ctx context.Context,
+	artifactID string,
+	query ClaimEvidenceContentQuery,
+) (io.ReadCloser, ExecutionTargetContentMetadataV2, ResponseMeta, error) {
+	if strings.TrimSpace(c.userKey) == "" {
+		return nil, ExecutionTargetContentMetadataV2{}, ResponseMeta{}, errors.New("bot api key is not configured")
+	}
+	path := "/v1/claim-evidence/" + url.PathEscape(artifactID)
+	values := url.Values{}
+	appendClaimEvidenceQuery(values, query)
+	if encoded := values.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return nil, ExecutionTargetContentMetadataV2{}, ResponseMeta{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.userKey)
+	if query.View != "" {
+		req.Header.Set("Accept", "application/json")
+	} else {
+		req.Header.Set("Accept", "application/json, application/octet-stream")
+	}
+	downloadHTTP := *c.http
+	downloadHTTP.Timeout = 0
+	resp, err := downloadHTTP.Do(req)
+	if err != nil {
+		return nil, ExecutionTargetContentMetadataV2{}, ResponseMeta{}, wrapTransportError(err)
+	}
+	meta := responseMeta(resp)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		resp.Body.Close()
-		return nil, ExecutionTargetContentMetadataV2{}, meta, errors.New("invalid execution target content disposition")
+		if readErr != nil {
+			return nil, ExecutionTargetContentMetadataV2{}, meta, readErr
+		}
+		return nil, ExecutionTargetContentMetadataV2{}, meta, botError(http.MethodGet, path, resp.StatusCode, raw)
 	}
-	return resp.Body, ExecutionTargetContentMetadataV2{MediaType: mediaType, FileName: fileName}, meta, nil
+	contentMeta, parseErr := parseTargetContentMetadata(resp, query.View == "")
+	if parseErr != nil {
+		resp.Body.Close()
+		return nil, ExecutionTargetContentMetadataV2{}, meta, parseErr
+	}
+	return resp.Body, contentMeta, meta, nil
 }
 
 func (c *Client) PostExecutionActionV2(ctx context.Context, owner, executionID string, request ExecutionActionRequestV2) (*ExecutionOperationResponseV2, ResponseMeta, error) {

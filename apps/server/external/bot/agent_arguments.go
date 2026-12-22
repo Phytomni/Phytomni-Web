@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"phytomni-server/common/citation"
 )
 
 // AgentArgumentInput contains the Web-owned values that can be projected into
@@ -17,6 +19,23 @@ type AgentArgumentInput struct {
 	SpeciesCode    string
 	InteropMode    string
 	InteropTargets []string
+	Verification   *citation.VerificationRequest
+}
+
+// IsCoveredClaimVerificationAgent reports whether slug supports C3 claim verification.
+func IsCoveredClaimVerificationAgent(slug string) bool {
+	switch slug {
+	case "review", "knowledge", "brief_gene":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateVerificationRequest deep-copies and strictly validates an optional
+// structured C3 verification request before dispatch or fingerprinting.
+func ValidateVerificationRequest(req *citation.VerificationRequest) (*citation.VerificationRequest, error) {
+	return citation.NormalizeVerificationRequest(req)
 }
 
 var interopTargetIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -77,6 +96,22 @@ func ValidateInteropControls(mode string, targets []string) (string, []string, e
 func BuildAgentArguments(slug string, input AgentArgumentInput) (map[string]interface{}, error) {
 	if _, ok := CanonicalAgentTool[slug]; !ok {
 		return nil, fmt.Errorf("unknown agent slug %q", slug)
+	}
+	verification, err := ValidateVerificationRequest(input.Verification)
+	if err != nil {
+		return nil, fmt.Errorf("invalid verification request: %w", err)
+	}
+	if verification != nil && !IsCoveredClaimVerificationAgent(slug) {
+		return nil, fmt.Errorf("verification controls are not supported for %s", slug)
+	}
+	if verification != nil && verification.RequestKind == "recheck" {
+		if strings.TrimSpace(input.UserQuery) != "" || input.HasAttachments ||
+			input.GeneID != "" || input.ToID != "" || input.SpeciesCode != "" ||
+			(input.InteropMode != "" && input.InteropMode != "off") ||
+			len(input.InteropTargets) > 0 {
+			return nil, fmt.Errorf("recheck verification forbids mixing business inputs")
+		}
+		return map[string]interface{}{"verification": verification}, nil
 	}
 	if strings.TrimSpace(input.UserQuery) == "" &&
 		!(input.HasAttachments && (slug == "analyst" || slug == "research")) {
@@ -142,6 +177,9 @@ func BuildAgentArguments(slug string, input AgentArgumentInput) (map[string]inte
 		if slug == "chat" || slug == "knowledge" || slug == "review" {
 			args["obs_file_list"] = []string{}
 		}
+	}
+	if verification != nil {
+		args["verification"] = verification
 	}
 	return args, nil
 }
