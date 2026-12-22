@@ -600,16 +600,7 @@ func validateStrictEventObjectC3(eventObj map[string]any) error {
 	return err
 }
 
-func eventHasC3V2Keys(raw []byte) bool {
-	return bytes.Contains(raw, []byte("claim_evidence_ref")) ||
-		bytes.Contains(raw, []byte("claim_evidence_state")) ||
-		bytes.Contains(raw, []byte("claim_evidence_unavailable_reason"))
-}
-
 func validateRawExecutionClaimEvidenceRefV2(eventJSON []byte) error {
-	if !eventHasC3V2Keys(eventJSON) {
-		return nil
-	}
 	parsed, err := citation.DecodeStrictC3JSON(eventJSON, "event")
 	if err != nil {
 		return err
@@ -622,9 +613,6 @@ func validateRawExecutionClaimEvidenceRefV2(eventJSON []byte) error {
 }
 
 func validateRawExecutionEventPageClaimEvidenceRefV2(pageJSON []byte) error {
-	if !eventHasC3V2Keys(pageJSON) {
-		return nil
-	}
 	parsed, err := citation.DecodeStrictC3JSON(pageJSON, "page")
 	if err != nil {
 		return err

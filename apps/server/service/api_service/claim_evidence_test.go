@@ -1586,3 +1586,185 @@ func TestClaimEvidenceReviewFixRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestClaimEvidenceFixRound2Regressions(t *testing.T) {
+	t.Run("escape_like_pattern_uses_portable_bang_escape", func(t *testing.T) {
+		got := escapeLikePattern(`a!b%c_d`)
+		want := `a!!b!%c!_d`
+		if got != want {
+			t.Fatalf("escapeLikePattern = %q, want %q", got, want)
+		}
+		setupExecutionRuntimeV2DB(t)
+		ctx := context.Background()
+		gdb := model.DB(ctx)
+		rawDelivery := readVendoredC3Fixture(t, "delivery_inline_non_v2.json")
+		env, err := citation.DecodeDeliveryEnvelope(rawDelivery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canon, err := citation.CanonicalC3(*env.Bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Alice owns art_nonv2_1; artXnonv2X1 must NOT match via unescaped '_' wildcard.
+		ownedRef, _, _ := buildCanonicalEvidenceRef(t, "art_nonv2_1", env.TransportMetadata.ViewID, *env.Bundle)
+		ownedRefJSON, err := citation.CanonicalC3(ownedRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentLog{
+			Id: 903, DialogueId: "dlg-like-bang", FId: 0, UserName: "alice",
+			ToolName: "KnowledgeAgent", Status: statusSucceeded, TaskId: "task-like-1",
+			Answer: fmt.Sprintf(`{"content":"ok","doc_list":[],"delivery_state":"reference","claim_evidence_ref":%s}`, ownedRefJSON),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		fake := &fakeClaimEvidenceRuntimeV2{
+			fakeExecutionRuntimeV2: &fakeExecutionRuntimeV2{},
+			nonV2Body:              string(canon),
+			nonV2Meta: rxBot.ExecutionTargetContentMetadataV2{
+				MediaType: "application/json", FileName: "claim-evidence.json",
+				HasContentLength: true, ContentLength: ownedRef.SizeBytes,
+				ClaimEvidenceSHA256: ownedRef.ContentSHA256, ClaimEvidenceViewID: ownedRef.ViewID,
+			},
+		}
+		svc := &Service{runtimeClient: fake}
+		if gotBundle, err := svc.ResolveClaimEvidence(ctx, "alice", ownedRef); err != nil || gotBundle.ClaimCount != 2 {
+			t.Fatalf("owned underscore ref ResolveClaimEvidence err=%v bundle=%#v", err, gotBundle)
+		}
+		// Check SQLite literal wildcard escaping with '!' directly (including '!', '%', '_').
+		if err := gdb.Create(&model.QuestionAgentLog{
+			Id: 904, DialogueId: "dlg-like-bang", FId: 0, UserName: "alice",
+			ToolName: "KnowledgeAgent", Status: statusSucceeded, TaskId: "task-like-2",
+			Answer: `marker=a!b%c_d`,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentLog{
+			Id: 905, DialogueId: "dlg-like-bang", FId: 0, UserName: "alice",
+			ToolName: "KnowledgeAgent", Status: statusSucceeded, TaskId: "task-like-3",
+			Answer: `marker=a!bXYZcQd`,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		var count int64
+		pat := "%" + escapeLikePattern("a!b%c_d") + "%"
+		if err := gdb.WithContext(ctx).Table("question_agent_logs").
+			Where("user_name = ? AND delete_at IS NULL AND answer LIKE ? ESCAPE '!'", "alice", pat).
+			Count(&count).Error; err != nil {
+			t.Fatalf("ESCAPE '!' query failed on SQLite: %v", err)
+		}
+		if count != 1 {
+			t.Fatalf("ESCAPE '!' matched %d rows, want 1", count)
+		}
+	})
+
+	t.Run("standalone_s6_legacy_not_collected_envelope", func(t *testing.T) {
+		rawS6 := bytes.TrimSpace(readVendoredC3Fixture(t, "s6_legacy_uncollected.json"))
+		frame := append([]byte("event: Custom\ndata: {\"type\":\"Custom\",\"name\":\"phyto.claim_evidence\",\"value\":"), rawS6...)
+		frame = append(frame, []byte("}\n\n")...)
+		out, err := rxBot.NormalizeClaimEvidenceFrame(frame)
+		if err != nil || !bytes.Equal(out, frame) {
+			t.Fatalf("NormalizeClaimEvidenceFrame failed on standalone S6 envelope: err=%v out=%s", err, out)
+		}
+		// Malformed standalone S6 (missing answer_identity) must fail via LegacyUncollectedEnvelope validation.
+		badS6 := []byte(`{"status":"unverified","reason":"legacy_not_collected"}`)
+		_, err = citation.ValidateC3V2EnvelopeObject(badS6)
+		if err == nil || !strings.Contains(err.Error(), "answer_identity") {
+			t.Fatalf("ValidateC3V2EnvelopeObject malformed S6 err=%v, want answer_identity error", err)
+		}
+	})
+
+	t.Run("malformed_sibling_json_fails_closed_even_without_visible_report", func(t *testing.T) {
+		ver2 := int64(2)
+		malformed := &rxBot.Formatted{
+			ClaimEvidenceSchemaVersion: &ver2,
+			ClaimEvidenceInventory:     json.RawMessage(`{bad`),
+			ClaimEvidence:              json.RawMessage(`[]`),
+		}
+		if isV2, err := rxBot.ValidateFormattedClaimEvidence(malformed); err == nil || !isV2 {
+			t.Fatalf("ValidateFormattedClaimEvidence malformed sibling got isV2=%v err=%v, want true + error", isV2, err)
+		}
+		malformedRef := &rxBot.Formatted{
+			ClaimEvidenceDeliveryState: "reference",
+			ClaimEvidenceRef:           json.RawMessage(`{not-json`),
+		}
+		if isV2, err := rxBot.ValidateFormattedClaimEvidence(malformedRef); err == nil || !isV2 {
+			t.Fatalf("ValidateFormattedClaimEvidence malformed ref got isV2=%v err=%v, want true + error", isV2, err)
+		}
+		row := &model.QuestionAgentLog{UserName: "alice", BotRunId: "run-bad-sib", ToolName: "ReviewAgent", Status: statusSucceeded}
+		proj := BotRunProjection{RunID: "run-bad-sib", Agent: "review", Status: statusSucceeded, FinalReport: ""}
+		if ok, err := applyBotProjectionToHistoryRowWithFormatted(row, proj, malformed); err == nil || ok {
+			t.Fatalf("applyBotProjectionToHistoryRowWithFormatted accepted malformed sibling JSON with empty report: ok=%v err=%v", ok, err)
+		}
+	})
+
+	t.Run("unicode_escaped_claim_evidence_ref_key_rejected_on_sse_and_polling", func(t *testing.T) {
+		rawRef := readVendoredC3Fixture(t, "evidence_ref_v2.json")
+		var refMap map[string]any
+		if err := json.Unmarshal(rawRef, &refMap); err != nil {
+			t.Fatal(err)
+		}
+		answerID := refMap["answer_identity"].(map[string]any)
+		execID := answerID["execution_id"].(string)
+		msgID := answerID["message_id"].(string)
+		digest := answerID["answer_sha256"].(string)
+		answer := "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice."
+		payload := messageContentPayload(msgID, answer, 1, 0, int64(len([]rune(answer))), 0, 1, digest)
+		payload["claim_evidence_state"] = "reference"
+		payload["claim_evidence_ref"] = refMap
+		validEvent, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "event_id": "evt-uesc-1", "execution_id": execID,
+			"seq": 1, "type": "message.completed", "status": "succeeded",
+			"occurred_at": "2026-12-21T00:00:00Z", "source": "message",
+			"span_id": "root", "attempt": 1,
+			"summary":        map[string]any{"key": "message.completed", "text": "Done"},
+			"public_payload": payload,
+		})
+		// Escape 'c' in claim_evidence_ref and 'c' in claim_evidence_state, plus float size_bytes 6949.0.
+		escapedFloat := bytes.Replace(validEvent, []byte(`"claim_evidence_ref"`), []byte(`"\u0063laim_evidence_ref"`), 1)
+		escapedFloat = bytes.Replace(escapedFloat, []byte(`"claim_evidence_state"`), []byte(`"\u0063laim_evidence_state"`), 1)
+		escapedFloat = bytes.Replace(escapedFloat, []byte(`"size_bytes":6949`), []byte(`"size_bytes":6949.0`), 1)
+		// Also test unicode-escaped duplicate key without any literal key name.
+		escapedDupOnly := bytes.Replace(validEvent, []byte(`"claim_evidence_ref":{`), []byte(`"\u0063laim_evidence_ref":null,"\u0063laim_evidence_ref":{`), 1)
+		escapedDupOnly = bytes.Replace(escapedDupOnly, []byte(`"claim_evidence_state"`), []byte(`"\u0063laim_evidence_state"`), 1)
+		sseFloatFrame := append([]byte("event: execution_event\ndata: "), append(escapedFloat, '\n', '\n')...)
+		if _, err := rxBot.NormalizeExecutionEventFrameV2(sseFloatFrame, execID); err == nil {
+			t.Fatal("NormalizeExecutionEventFrameV2 accepted unicode-escaped claim_evidence_ref with float size_bytes")
+		}
+		sseDupFrame := append([]byte("event: execution_event\ndata: "), append(escapedDupOnly, '\n', '\n')...)
+		if _, err := rxBot.NormalizeExecutionEventFrameV2(sseDupFrame, execID); err == nil {
+			t.Fatal("NormalizeExecutionEventFrameV2 accepted unicode-escaped duplicate claim_evidence_ref")
+		}
+		t.Setenv("PHYTOMNI_BOT_SERVICE_TOKEN", "poll-test-token")
+		for _, tc := range []struct {
+			name string
+			body []byte
+		}{
+			{"unicode_escaped_float", escapedFloat},
+			{"unicode_escaped_dup", escapedDupOnly},
+		} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					_, _ = w.Write([]byte(fmt.Sprintf(`{"schema_version":2,"execution_id":%q,"items":[%s],"next_after_seq":1,"has_more":false,"gaps":[]}`, execID, tc.body)))
+					return
+				}
+				_, _ = w.Write(tc.body)
+			}))
+			prevCfg := rxBot.BotConfig
+			rxBot.BotConfig = &rxBot.Config{BaseURL: srv.URL, ProxyEnabled: true, TimeoutSeconds: 5}
+			client := rxBot.NewClient()
+			_, _, pageErr := client.GetExecutionEventsV2(context.Background(), "alice", execID, 0, 50)
+			_, _, detailErr := client.GetExecutionEventV2(context.Background(), "alice", execID, "evt-uesc-1")
+			rxBot.BotConfig = prevCfg
+			srv.Close()
+			if pageErr == nil {
+				t.Fatalf("GetExecutionEventsV2 accepted %s", tc.name)
+			}
+			if detailErr == nil {
+				t.Fatalf("GetExecutionEventV2 accepted %s", tc.name)
+			}
+		}
+	})
+}

@@ -619,6 +619,12 @@ func ValidateC3V2EnvelopeObject(raw json.RawMessage) (bool, error) {
 		_, err := ValidateC3V2Payload(trimmed)
 		return true, err
 	}
+	if status, _ := obj["status"].(string); status == C3StatusUnverified {
+		if reason, _ := obj["reason"].(string); reason == C3ReasonLegacyNotCollected {
+			_, err := ValidateC3V2Payload(trimmed)
+			return true, err
+		}
+	}
 	if verVal, hasVer := obj["schema_version"]; hasVer && verVal != nil {
 		ver, ok := verVal.(int64)
 		if !ok || ver != 2 {

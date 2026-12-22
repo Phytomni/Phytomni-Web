@@ -136,7 +136,14 @@ func ValidateFormattedClaimEvidence(f *Formatted) (bool, error) {
 	if err != nil {
 		return true, citation.ErrInvalidClaimEvidence
 	}
-	return citation.ValidateC3V2EnvelopeObject(encoded)
+	isV2, err := citation.ValidateC3V2EnvelopeObject(encoded)
+	if err != nil {
+		return true, err
+	}
+	if !isV2 {
+		return true, citation.ErrInvalidClaimEvidence
+	}
+	return true, nil
 }
 
 func hasFormattedC3V2Signals(f *Formatted) bool {

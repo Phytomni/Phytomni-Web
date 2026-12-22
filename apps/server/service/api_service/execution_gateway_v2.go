@@ -429,7 +429,7 @@ func checkClaimEvidenceHeaders(ref citation.EvidenceRef, meta rxBot.ExecutionTar
 }
 
 func escapeLikePattern(value string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	replacer := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
 	return replacer.Replace(value)
 }
 
@@ -484,7 +484,7 @@ func authorizeNonV2ClaimEvidenceOwner(ctx context.Context, owner string, ref cit
 	}
 	if err := gdb.WithContext(ctx).Table("question_agent_logs").
 		Select("answer").
-		Where(`user_name = ? AND delete_at IS NULL AND answer LIKE ? ESCAPE '\'`, owner, pattern).
+		Where("user_name = ? AND delete_at IS NULL AND answer LIKE ? ESCAPE '!'", owner, pattern).
 		Find(&logs).Error; err != nil {
 		return err
 	}
@@ -499,7 +499,7 @@ func authorizeNonV2ClaimEvidenceOwner(ctx context.Context, owner string, ref cit
 	}
 	if err := gdb.WithContext(ctx).Table("conversation_messages_v2").
 		Select("claim_evidence_json", "target_json").
-		Where(`user_name = ? AND delete_at IS NULL AND visibility <> ? AND (claim_evidence_json LIKE ? ESCAPE '\' OR target_json LIKE ? ESCAPE '\')`, owner, "internal", pattern, pattern).
+		Where("user_name = ? AND delete_at IS NULL AND visibility <> ? AND (claim_evidence_json LIKE ? ESCAPE '!' OR target_json LIKE ? ESCAPE '!')", owner, "internal", pattern, pattern).
 		Find(&messages).Error; err != nil {
 		return err
 	}
