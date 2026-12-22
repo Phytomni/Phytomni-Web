@@ -351,19 +351,28 @@ func (ph *Handler) ExecutionTargetContent(ctx *gin.Context) {
 			ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
 			return
 		}
+		var verifiedSHA, verifiedViewID string
 		if query.View == "renew" {
-			if _, decErr := api_service.VerifyClaimEvidenceRenewalBytes(executionID, "", metadata, raw); decErr != nil {
+			renewal, decErr := api_service.VerifyClaimEvidenceRenewalBytes(executionID, "", metadata, raw)
+			if decErr != nil {
 				ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
 				return
 			}
+			verifiedSHA = renewal.ClaimEvidenceRef.ContentSHA256
+			verifiedViewID = renewal.ClaimEvidenceRef.ViewID
 		} else {
-			if _, decErr := api_service.VerifyClaimEvidencePageBytes(executionID, query, metadata, raw); decErr != nil {
+			page, decErr := api_service.VerifyClaimEvidencePageBytes(executionID, query, metadata, raw)
+			if decErr != nil {
 				ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
 				return
 			}
+			verifiedSHA = page.ContentSHA256
+			verifiedViewID = page.ViewID
 		}
 		ctx.Header("Cache-Control", "private, no-store")
 		ctx.Header("X-Content-Type-Options", "nosniff")
+		ctx.Header("X-Claim-Evidence-Sha256", verifiedSHA)
+		ctx.Header("X-Claim-Evidence-View-Id", verifiedViewID)
 		ctx.Data(http.StatusOK, "application/json", raw)
 		return
 	}

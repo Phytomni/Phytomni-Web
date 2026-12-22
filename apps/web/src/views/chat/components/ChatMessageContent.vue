@@ -63,8 +63,11 @@
       :references="message.doc_list"
       :claim-evidence="message.claim_evidence"
       :claim-evidence-v2="message.claim_evidence_v2"
+      :claim-evidence-envelope="message.claim_evidence_envelope"
       :claim-evidence-verifying="message.claim_evidence_verifying"
       :draft-verification-context="message.draftVerificationContext"
+      :account-scope="accountScope"
+      :chat-id="chatId"
       :ns="message.doc_list?.length ? 'm' + index : undefined"
       :message-id="message.id"
       :stream-presentation-key="message.streamPresentationKey"
@@ -76,6 +79,9 @@
       @a2ui-action="(event) => emit('a2ui-action', event)"
       @a2ui-retry="(surfaceId) => emit('a2ui-retry', surfaceId)"
       @citation-activate="(activation) => emit('citation-activate', activation)"
+      @approve-draft="(binding) => emit('approve-draft', binding)"
+      @request-supplement="(req) => emit('request-supplement', req)"
+      @request-recheck="(req) => emit('request-recheck', req)"
     />
     <!-- GeneNetworkAgent image display -->
     <div
@@ -224,11 +230,26 @@
           embedded
         />
         <ClaimEvidencePanel
-          v-if="message.claim_evidence?.length"
+          v-if="
+            message.claim_evidence?.length ||
+            message.claim_evidence_v2 ||
+            message.claim_evidence_envelope ||
+            message.claim_evidence_verifying ||
+            message.draftVerificationContext
+          "
           :claim-evidence="message.claim_evidence"
+          :claim-evidence-v2="message.claim_evidence_v2"
+          :claim-evidence-envelope="message.claim_evidence_envelope"
+          :verifying="message.claim_evidence_verifying"
+          :draft-context="message.draftVerificationContext"
+          :account-scope="accountScope"
+          :chat-id="chatId"
           :references-count="message.doc_list?.length ?? 0"
           :ns="'m' + index"
           @focus-reference="focusDeepGenomeReference"
+          @approve-draft="(binding) => emit('approve-draft', binding)"
+          @request-supplement="(req) => emit('request-supplement', req)"
+          @request-recheck="(req) => emit('request-recheck', req)"
         />
       </template>
       <p
@@ -243,6 +264,7 @@
         ((message.doc_list && message.doc_list.length > 0) ||
           (message.claim_evidence && message.claim_evidence.length > 0) ||
           message.claim_evidence_v2 ||
+          message.claim_evidence_envelope ||
           message.claim_evidence_verifying ||
           message.draftVerificationContext) &&
         message.role === 'assistant'
@@ -251,12 +273,18 @@
       :references="message.doc_list"
       :claim-evidence="message.claim_evidence"
       :claim-evidence-v2="message.claim_evidence_v2"
+      :claim-evidence-envelope="message.claim_evidence_envelope"
       :claim-evidence-verifying="message.claim_evidence_verifying"
       :draft-verification-context="message.draftVerificationContext"
+      :account-scope="accountScope"
+      :chat-id="chatId"
       :ns="'m' + index"
       surface="chat"
       :instant-message="(message?.instantMessage && isLastMessage) || false"
       @finish="emit('finish')"
+      @approve-draft="(binding) => emit('approve-draft', binding)"
+      @request-supplement="(req) => emit('request-supplement', req)"
+      @request-recheck="(req) => emit('request-recheck', req)"
     />
     <template v-else-if="hidePlaceholderBody" />
     <ScientificMarkdownTypewriter
@@ -368,6 +396,10 @@ import {
   isCanonicalAgentTool,
 } from "@/constants/agents";
 import type { A2uiSurfaceActionEvent } from "../composables/useA2uiInteraction";
+import type {
+  DraftApprovalBinding,
+  VerificationRequest,
+} from "@/utils/claim-evidence-v2";
 import type { ScientificCitationActivation } from "@/utils/scientific-markdown/types";
 import { chatContentToRows, chatContentToText } from "../messageTypes";
 import { humanizeTableHeaderLabel } from "../utils/format";
@@ -400,6 +432,8 @@ const props = defineProps<{
   digitalDesignImagesLoading: Record<string, boolean>;
   lifecycle?: AgentTaskLifecycle;
   archiveRetrying?: boolean;
+  accountScope?: string;
+  chatId?: string;
 }>();
 
 const emit = defineEmits<{
@@ -411,6 +445,9 @@ const emit = defineEmits<{
   "a2ui-action": [event: A2uiSurfaceActionEvent];
   "a2ui-retry": [surfaceId: string];
   "citation-activate": [activation: ScientificCitationActivation];
+  "approve-draft": [payload: DraftApprovalBinding];
+  "request-supplement": [payload: VerificationRequest];
+  "request-recheck": [payload: VerificationRequest];
 }>();
 
 const { t, locale } = useI18n();

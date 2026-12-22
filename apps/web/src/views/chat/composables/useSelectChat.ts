@@ -350,10 +350,14 @@ function mergeLiveA2uiMessages(
       ...(() => {
         const liveV2 = liveMessage.claim_evidence_v2;
         const histV2 = message.claim_evidence_v2;
-        if (
-          liveV2 &&
-          (!histV2 || liveV2.output_revision > histV2.output_revision)
-        ) {
+        const histRev = message.contentRevision ?? 0;
+        if (!liveV2) return {};
+        if (!histV2) {
+          return liveV2.output_revision >= histRev
+            ? { claim_evidence_v2: liveV2 }
+            : {};
+        }
+        if (liveV2.output_revision > histV2.output_revision) {
           return { claim_evidence_v2: liveV2 };
         }
         return {};
@@ -431,7 +435,11 @@ export function useSelectChat(opts: {
 
   const reconcileAccountScopeSync = (): void => {
     const rawUser = usernameValue();
-    if (!rawUser) return;
+    if (!rawUser) {
+      clearClaimEvidenceCache();
+      lastAccountKey = "";
+      return;
+    }
     if (lastAccountKey && lastAccountKey !== rawUser) {
       clearClaimEvidenceCache();
     }
@@ -442,11 +450,14 @@ export function useSelectChat(opts: {
     dialogueId: string,
     executionId: string,
     messageId: string,
+    contentRevision: number,
     existing: C3MessageClaimEvidenceRecord | undefined,
     incoming: C3MessageClaimEvidenceRecord | undefined
   ): C3MessageClaimEvidenceRecord | undefined => {
     if (!incoming) return existing;
-    if (!existing) return incoming;
+    if (!existing) {
+      return incoming.output_revision >= contentRevision ? incoming : undefined;
+    }
     if (incoming.output_revision > existing.output_revision) {
       clearClaimEvidenceCache({ chatId: dialogueId, executionId, messageId });
       return incoming;
@@ -675,6 +686,7 @@ export function useSelectChat(opts: {
             capturedDialogueId,
             execution.execution_id,
             assistant.id ?? "",
+            assistant.contentRevision ?? 0,
             assistant.claim_evidence_v2,
             run.claimEvidenceV2
           );

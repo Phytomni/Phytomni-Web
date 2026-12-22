@@ -483,12 +483,28 @@ export default {
       downloadFailed: "下载校验失败：{reason}",
       draftApprovalTitle: "审批前当版草稿核验状态",
       draftRevisionLabel: "草稿修订版本：{revision}",
+      draftStatusLabel: "草稿核验状态：{status}",
       draftGapLabel: "核验缺口：{gap}",
       draftApprovalNotice: "人工批准仅确认正文内容，不替代事实核验。",
       approveDraftButton: "批准草稿（仅确认正文）",
       requestSupplementButton: "发起独立补查",
       requestRecheckButton: "发起历史复核",
       scopeEmpty: "当前类别暂无记录。",
+      statusPending: "核验状态加载中...",
+      partialInventoryNotice:
+        "当前仅加载部分清单（{loaded}/{total}条事实），比例与状态仅反映已加载范围。",
+      detailOriginalTitle: "原始引用证据行",
+      unsupportedTitle: "无支持证据或未关联行",
+      conflictUnloadedNotice:
+        "该事实标记存在证据冲突，请继续加载更多分页以查看双方证据。",
+      traceabilitySelectClaimHint: "点击事实以查看该事实的可追溯性统计。",
+      traceabilityScopeBreakdown:
+        "原引：{original} · 同轮：{sameRound} · 补查：{supplement}",
+      verificationOrigin: {
+        auto_suggested: "自动建议",
+        human_verified: "人工核对",
+      },
+      nonV2RefNotice: "非V2引用制品不支持通过Execution V2代理分页或下载。",
     },
     welcomeTitle: "今天想探索什么？",
     history: {

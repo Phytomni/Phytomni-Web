@@ -5,6 +5,11 @@ import { resolve } from "node:path";
 import { mountWithApp } from "../helpers/test-app-context";
 import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
 import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
+import { canonicalizeC3Json, sha256Hex } from "@/utils/claim-evidence-v2";
+import {
+  clearClaimEvidenceCache,
+  getClaimEvidenceCacheSize,
+} from "@/views/chat/claimEvidence";
 
 async function settleAsync(): Promise<void> {
   await flushPromises();
@@ -20,46 +25,15 @@ vi.mock("file-saver", () => ({
 }));
 
 async function sha256HexForTest(input: string | Uint8Array): Promise<string> {
-  const bytes =
-    typeof input === "string" ? new TextEncoder().encode(input) : input;
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy.buffer);
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0")
-  ).join("");
-}
-
-function canonicalForTest(value: unknown): string {
-  if (value === null) return "null";
-  if (typeof value === "boolean" || typeof value === "number") {
-    return JSON.stringify(value);
-  }
-  if (typeof value === "string") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalForTest(item)).join(",")}]`;
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record).sort((a, b) => {
-    const aa = Array.from(a, (ch) => ch.codePointAt(0) ?? 0);
-    const bb = Array.from(b, (ch) => ch.codePointAt(0) ?? 0);
-    const len = Math.min(aa.length, bb.length);
-    for (let i = 0; i < len; i += 1) {
-      if (aa[i] !== bb[i]) return aa[i] - bb[i];
-    }
-    return aa.length - bb.length;
-  });
-  return `{${keys
-    .map((key) => `${JSON.stringify(key)}:${canonicalForTest(record[key])}`)
-    .join(",")}}`;
+  return sha256Hex(input);
 }
 
 async function sealPageForTest(
   pageWithoutHash: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const page_sha256 = await sha256HexForTest(canonicalForTest(pageWithoutHash));
+  const page_sha256 = await sha256HexForTest(
+    canonicalizeC3Json(pageWithoutHash)
+  );
   return { ...pageWithoutHash, page_sha256 };
 }
 
@@ -269,10 +243,12 @@ describe("ClaimEvidencePanel", () => {
     const originalFetch = globalThis.fetch;
 
     beforeEach(() => {
+      clearClaimEvidenceCache();
       saveAsMock.mockReset();
     });
 
     afterEach(() => {
+      clearClaimEvidenceCache();
       globalThis.fetch = originalFetch;
     });
 
@@ -351,8 +327,8 @@ describe("ClaimEvidencePanel", () => {
                 occurrence_id: "occ-body",
                 quote: "OsSYN1 boosts stem length [2].",
                 context: "Results: OsSYN1 boosts stem length [2].",
-                start: 60,
-                end: 90,
+                start: 9,
+                end: 39,
                 section_id: "sec-results",
                 candidate_locators: [],
                 original_citations: [
@@ -378,15 +354,15 @@ describe("ClaimEvidencePanel", () => {
             scope_status: "in_scope",
             check_status: "no_checkable_material",
             has_conflict: false,
-            incomplete_reason: null,
+            incomplete_reason: "no_literature_material",
             parent_binding: null,
             occurrences: [
               {
                 occurrence_id: "occ-db",
                 quote: "OsSYN1 database note.",
                 context: "Note: OsSYN1 database note.",
-                start: 100,
-                end: 121,
+                start: 6,
+                end: 27,
                 section_id: "sec-notes",
                 candidate_locators: [],
                 original_citations: [],
@@ -601,17 +577,27 @@ describe("ClaimEvidencePanel", () => {
 
         // Separate categories visible: original, same-round other, supplement, conflict, traceability.
         expect(
+          wrapper.get('[data-testid="claim-detail-original"]').text()
+        ).toContain("doc-body-right");
+        expect(
           wrapper.get('[data-testid="claim-same-round-other"]').text()
         ).toContain("doc-other-contra");
         expect(
           wrapper.get('[data-testid="claim-supplement"]').text()
         ).toContain("doc-supp-1");
-        expect(wrapper.get('[data-testid="claim-conflicts"]').text()).toContain(
-          "doc-body-right"
-        );
-        expect(wrapper.get('[data-testid="claim-conflicts"]').text()).toContain(
-          "doc-other-contra"
-        );
+        const conflictText = wrapper
+          .get('[data-testid="claim-conflicts"]')
+          .text();
+        expect(conflictText).toContain("doc-body-right");
+        expect(conflictText).toContain("doc-other-contra");
+        expect(conflictText).toContain("Original citations");
+        expect(conflictText).toContain("Same-round other materials");
+        expect(conflictText).toContain("Auto-suggested");
+        expect(
+          wrapper
+            .get('[data-testid="claim-incomplete-reason-claim-002"]')
+            .text()
+        ).toContain("no_literature_material");
         expect(
           wrapper.get('[data-testid="claim-traceability-summary"]').text()
         ).toContain("Traceable");
@@ -918,6 +904,384 @@ describe("ClaimEvidencePanel", () => {
       } finally {
         wrapper.unmount();
       }
+    });
+
+    it("derives ref-only V2 D32 dual-state, partial inventory notice, unsupported rows, unloaded conflict notice, non-V2 restrictions, and E2 status without static props", async () => {
+      const ref = {
+        kind: "artifact",
+        id: "art-refonly",
+        artifact_type: "claim_evidence",
+        schema_version: 2,
+        answer_identity: {
+          kind: "v2",
+          execution_id: "exec-refonly",
+          message_id: "msg-refonly",
+          output_revision: 1,
+          answer_sha256: answerSha,
+        },
+        verification_id: "ver-refonly",
+        view_id: "view-refonly",
+        claim_count: 2,
+        row_count: 1,
+        size_bytes: 512,
+        content_sha256: contentSha,
+      };
+      const invPageComplete = await sealPageForTest({
+        schema_version: 2,
+        view: "inventory",
+        claim_id: null,
+        answer_identity: ref.answer_identity,
+        verification_id: ref.verification_id,
+        content_sha256: ref.content_sha256,
+        view_id: ref.view_id,
+        offset: 0,
+        limit: 1,
+        total: 1,
+        items: [
+          {
+            claim_id: "claim-refonly",
+            text: "Restricted claim with conflict [1].",
+            qualifiers: [],
+            in_target_scope: true,
+            scope_status: "in_scope",
+            check_status: "complete",
+            has_conflict: true,
+            incomplete_reason: null,
+            parent_binding: null,
+            occurrences: [
+              {
+                occurrence_id: "occ-ro",
+                quote: "Restricted claim with conflict [1].",
+                context: "Restricted claim with conflict [1].",
+                start: 0,
+                end: 35,
+                section_id: "sec-1",
+                candidate_locators: [],
+                original_citations: [
+                  {
+                    citation_ref: "[1]",
+                    doc_id: "doc-paywall-ro",
+                    version: "v1",
+                    version_source: "upstream",
+                    version_byte_length: null,
+                    accessibility: "inaccessible",
+                    inaccessible_reason: "paywall_no_access",
+                    relation: null,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+        next_cursor: null,
+      });
+      const invPagePartial = await sealPageForTest({
+        schema_version: 2,
+        view: "inventory",
+        claim_id: null,
+        answer_identity: ref.answer_identity,
+        verification_id: ref.verification_id,
+        content_sha256: ref.content_sha256,
+        view_id: ref.view_id,
+        offset: 0,
+        limit: 1,
+        total: 2,
+        items: invPageComplete.items,
+        next_cursor: "cur-inv-2",
+      });
+      const detailPage = await sealPageForTest({
+        schema_version: 2,
+        view: "detail",
+        claim_id: "claim-refonly",
+        answer_identity: ref.answer_identity,
+        verification_id: ref.verification_id,
+        content_sha256: ref.content_sha256,
+        view_id: ref.view_id,
+        offset: 0,
+        limit: 10,
+        total: 1,
+        items: [
+          {
+            claim_id: "claim-refonly",
+            text: "Restricted claim with conflict [1].",
+            doc_id: null,
+            version: null,
+            version_source: null,
+            version_byte_length: null,
+            locator: null,
+            relation: "unsupported",
+            snippet: null,
+            doc_title: null,
+            verification_origin: "auto_suggested",
+            associations: [],
+          },
+        ],
+        next_cursor: null,
+      });
+
+      let servePartial = false;
+      globalThis.fetch = vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        const body = url.includes("view=detail")
+          ? detailPage
+          : servePartial
+            ? invPagePartial
+            : invPageComplete;
+        return new Response(JSON.stringify(body), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Claim-Evidence-Sha256": ref.content_sha256,
+            "X-Claim-Evidence-View-Id": ref.view_id,
+          },
+        });
+      }) as unknown as typeof fetch;
+
+      const wrapper = mountPanel({
+        accountScope: "acct-alice",
+        chatId: "dlg-ro",
+        evidenceRef: ref,
+      });
+      try {
+        await settleAsync();
+        expect(
+          wrapper.get('[data-testid="claim-process-complete"]').text()
+        ).toContain("Check process complete");
+        expect(
+          wrapper.get('[data-testid="claim-original-unverified"]').text()
+        ).toContain("Original citation unverified");
+        expect(
+          wrapper.get('[data-testid="claim-d32-notice"]').text()
+        ).toContain("paywall_no_access");
+
+        await wrapper
+          .get('[data-testid="claim-inventory-item-claim-refonly"]')
+          .trigger("click");
+        await settleAsync();
+        expect(
+          wrapper.get('[data-testid="claim-unsupported"]').text()
+        ).toContain("Unsupported");
+        expect(
+          wrapper.get('[data-testid="claim-conflict-unloaded"]').exists()
+        ).toBe(true);
+      } finally {
+        wrapper.unmount();
+      }
+
+      clearClaimEvidenceCache();
+      servePartial = true;
+      const partialWrapper = mountPanel({
+        accountScope: "acct-alice",
+        chatId: "dlg-ro-partial",
+        evidenceRef: ref,
+        draftContext: {
+          draftRevision: 2,
+          answerSha256: answerSha,
+          verificationBinding: {
+            schema_version: 2,
+            answer_identity: ref.answer_identity,
+            verification_id: ref.verification_id,
+            answer_sha256: answerSha,
+            delivery_state: "reference",
+            claim_evidence_ref: ref,
+            unavailable_reason: null,
+            verification_status: "running",
+            incomplete_reason: null,
+          },
+          verificationGap: null,
+        },
+      });
+      try {
+        await settleAsync();
+        expect(
+          partialWrapper
+            .get('[data-testid="claim-partial-inventory-notice"]')
+            .exists()
+        ).toBe(true);
+        expect(
+          partialWrapper
+            .get('[data-testid="claim-draft-verification-status"]')
+            .text()
+        ).toContain("Verifying");
+      } finally {
+        partialWrapper.unmount();
+      }
+
+      const nonV2Ref = {
+        ...ref,
+        id: "art-nonv2",
+        answer_identity: {
+          kind: "non_v2",
+          answer_id: "ans-1",
+          answer_sha256: answerSha,
+        },
+      };
+      const nonV2Wrapper = mountPanel({
+        accountScope: "acct-alice",
+        chatId: "dlg-nonv2",
+        evidenceRef: nonV2Ref,
+      });
+      try {
+        await settleAsync();
+        expect(
+          nonV2Wrapper.get('[data-testid="claim-non-v2-notice"]').exists()
+        ).toBe(true);
+        expect(
+          nonV2Wrapper.find('[data-testid="claim-evidence-download"]').exists()
+        ).toBe(false);
+        expect(
+          nonV2Wrapper.find('[data-testid="claim-request-recheck"]').exists()
+        ).toBe(false);
+      } finally {
+        nonV2Wrapper.unmount();
+      }
+    });
+
+    it("clears the previous scope cache on account, chat, output_revision switch and unmount, and discards stale in-flight responses", async () => {
+      const makeTestRef = (id: string, outputRevision: number) => ({
+        kind: "artifact",
+        id,
+        artifact_type: "claim_evidence",
+        schema_version: 2,
+        answer_identity: {
+          kind: "v2",
+          execution_id: "exec-sw",
+          message_id: "msg-sw",
+          output_revision: outputRevision,
+          answer_sha256: answerSha,
+        },
+        verification_id: "ver-sw",
+        view_id: `view-${id}`,
+        claim_count: 1,
+        row_count: 0,
+        size_bytes: 512,
+        content_sha256: contentSha,
+      });
+      const makeInv = async (refVal: ReturnType<typeof makeTestRef>) =>
+        sealPageForTest({
+          schema_version: 2,
+          view: "inventory",
+          claim_id: null,
+          answer_identity: refVal.answer_identity,
+          verification_id: refVal.verification_id,
+          content_sha256: refVal.content_sha256,
+          view_id: refVal.view_id,
+          offset: 0,
+          limit: 10,
+          total: 1,
+          items: [
+            {
+              claim_id: `claim-${refVal.id}`,
+              text: `Claim from ${refVal.id}.`,
+              qualifiers: [],
+              in_target_scope: true,
+              scope_status: "in_scope",
+              check_status: "complete",
+              has_conflict: false,
+              incomplete_reason: null,
+              parent_binding: null,
+              occurrences: [
+                {
+                  occurrence_id: `occ-${refVal.id}`,
+                  quote: `Claim from ${refVal.id}.`,
+                  context: `Claim from ${refVal.id}.`,
+                  start: 0,
+                  end: `Claim from ${refVal.id}.`.length,
+                  section_id: null,
+                  candidate_locators: [],
+                  original_citations: [],
+                },
+              ],
+            },
+          ],
+          next_cursor: null,
+        });
+
+      const ref1 = makeTestRef("art-r1", 1);
+      const ref2 = makeTestRef("art-r2", 2);
+      const inv1 = await makeInv(ref1);
+      const inv2 = await makeInv(ref2);
+      let resolveStaleDetail: ((res: Response) => void) | null = null;
+      const staleDetailPromise = new Promise<Response>((resolve) => {
+        resolveStaleDetail = resolve;
+      });
+      const staleDetailPage = await sealPageForTest({
+        schema_version: 2,
+        view: "detail",
+        claim_id: "claim-art-r1",
+        answer_identity: ref1.answer_identity,
+        verification_id: ref1.verification_id,
+        content_sha256: ref1.content_sha256,
+        view_id: ref1.view_id,
+        offset: 0,
+        limit: 10,
+        total: 0,
+        items: [],
+        next_cursor: null,
+      });
+
+      globalThis.fetch = vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes("view=detail")) {
+          return staleDetailPromise;
+        }
+        const isR2 = url.includes("art-r2");
+        const targetRef = isR2 ? ref2 : ref1;
+        return new Response(JSON.stringify(isR2 ? inv2 : inv1), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Claim-Evidence-Sha256": targetRef.content_sha256,
+            "X-Claim-Evidence-View-Id": targetRef.view_id,
+          },
+        });
+      }) as unknown as typeof fetch;
+
+      const wrapper = mountPanel({
+        accountScope: "acct-alice",
+        chatId: "dlg-1",
+        evidenceRef: ref1,
+      });
+      await settleAsync();
+      expect(getClaimEvidenceCacheSize()).toBe(1);
+
+      // Start an in-flight detail fetch for ref1, then switch accountScope before it resolves.
+      await wrapper
+        .get('[data-testid="claim-inventory-item-claim-art-r1"]')
+        .trigger("click");
+      await wrapper.setProps({ accountScope: "acct-bob" });
+      await settleAsync();
+      expect(getClaimEvidenceCacheSize()).toBe(1);
+
+      // Resolve the stale response after switch -> must NOT overwrite UI or repopulate alice cache.
+      resolveStaleDetail?.(
+        new Response(JSON.stringify(staleDetailPage), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Claim-Evidence-Sha256": ref1.content_sha256,
+            "X-Claim-Evidence-View-Id": ref1.view_id,
+          },
+        })
+      );
+      await settleAsync();
+      expect(getClaimEvidenceCacheSize()).toBe(1);
+      expect(
+        wrapper.find('[data-testid="claim-detail-container"]').exists()
+      ).toBe(false);
+
+      // Switch chatId and output_revision -> previous scope cleared each time.
+      await wrapper.setProps({ chatId: "dlg-2" });
+      await settleAsync();
+      expect(getClaimEvidenceCacheSize()).toBe(1);
+      await wrapper.setProps({ evidenceRef: ref2 });
+      await settleAsync();
+      expect(getClaimEvidenceCacheSize()).toBe(1);
+      expect(wrapper.text()).toContain("Claim from art-r2");
+
+      // Unmount clears the active scope's cache.
+      wrapper.unmount();
+      expect(getClaimEvidenceCacheSize()).toBe(0);
     });
   });
 });

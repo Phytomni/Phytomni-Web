@@ -190,11 +190,13 @@ func TestExecutionTargetContentClaimEvidenceProxy(t *testing.T) {
 		t.Fatalf("stream resp code=%d headers=%v body=%s", streamResp.Code, streamResp.Header(), streamResp.Body.String())
 	}
 
-	// Authorized inventory paging succeeds and returns untouched validated bytes.
+	// Authorized inventory paging succeeds and returns untouched validated bytes and integrity headers.
 	invResp := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=inventory&page_size=2")
 	if invResp.Code != http.StatusOK || invResp.Body.String() != string(rawInv) ||
-		invResp.Header().Get("Cache-Control") != "private, no-store" {
-		t.Fatalf("inventory resp code=%d body=%s", invResp.Code, invResp.Body.String())
+		invResp.Header().Get("Cache-Control") != "private, no-store" ||
+		invResp.Header().Get("X-Claim-Evidence-Sha256") != "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533" ||
+		invResp.Header().Get("X-Claim-Evidence-View-Id") != "view-s5-owner" {
+		t.Fatalf("inventory resp code=%d headers=%v body=%s", invResp.Code, invResp.Header(), invResp.Body.String())
 	}
 
 	// Tampered page_sha256 fails closed with 502.
@@ -228,8 +230,10 @@ func TestExecutionTargetContentClaimEvidenceProxy(t *testing.T) {
 		t.Fatalf("revoked replay status=%d body=%s", w.Code, w.Body.String())
 	}
 	renewResp := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=renew")
-	if renewResp.Code != http.StatusOK || renewResp.Body.String() != string(rawRenew) {
-		t.Fatalf("renew resp code=%d body=%s", renewResp.Code, renewResp.Body.String())
+	if renewResp.Code != http.StatusOK || renewResp.Body.String() != string(rawRenew) ||
+		renewResp.Header().Get("X-Claim-Evidence-Sha256") != "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533" ||
+		renewResp.Header().Get("X-Claim-Evidence-View-Id") != "view-s5-redacted" {
+		t.Fatalf("renew resp code=%d headers=%v body=%s", renewResp.Code, renewResp.Header(), renewResp.Body.String())
 	}
 }
 

@@ -3,7 +3,7 @@ import i18n from "@/locales";
 import { getToken } from "@/utils/auth";
 import {
   answerIdentityEqual,
-  canonicalizeC3Json,
+  canonicalizeC3ObjectWithoutKeyFromRaw,
   decodeEvidencePage,
   decodeEvidenceRef,
   decodeViewRenewalResult,
@@ -137,6 +137,7 @@ interface CacheEntry {
 }
 
 const pageCache = new Map<string, CacheEntry>();
+let cacheEpoch = 0;
 
 function buildScopeKey(meta: {
   accountScope: string;
@@ -193,6 +194,7 @@ function refScopeMeta(
 export function clearClaimEvidenceCache(
   filter?: ClaimEvidenceCacheFilter
 ): void {
+  cacheEpoch += 1;
   if (!filter || Object.keys(filter).length === 0) {
     pageCache.clear();
     return;
@@ -269,17 +271,17 @@ function validateResponseHeaders(
   expectedViewId: string
 ): void {
   const headerSha = response.headers.get("X-Claim-Evidence-Sha256");
-  if (headerSha && headerSha !== expectedSha) {
+  if (!headerSha || headerSha !== expectedSha) {
     throw new ClaimEvidenceIntegrityError(
       "header_mismatch",
-      "Response digest header does not match expected reference"
+      "Response digest header is missing or does not match expected reference"
     );
   }
   const headerView = response.headers.get("X-Claim-Evidence-View-Id");
-  if (headerView && headerView !== expectedViewId) {
+  if (!headerView || headerView !== expectedViewId) {
     throw new ClaimEvidenceIntegrityError(
       "header_mismatch",
-      "Response view header does not match expected reference"
+      "Response view header is missing or does not match expected reference"
     );
   }
 }
@@ -317,7 +319,20 @@ function accessErrorFromStatus(status: number): ClaimEvidenceAccessError {
   );
 }
 
-async function readResponseBytes(response: Response): Promise<Uint8Array> {
+async function readResponseBytes(
+  response: Response,
+  maxBytes: number
+): Promise<Uint8Array> {
+  const contentLength = response.headers.get("Content-Length");
+  if (contentLength !== null && /^\d+$/.test(contentLength.trim())) {
+    const declared = Number(contentLength.trim());
+    if (Number.isSafeInteger(declared) && declared > maxBytes) {
+      throw new ClaimEvidenceIntegrityError(
+        "size_mismatch",
+        `Declared Content-Length ${declared} exceeds expected ${maxBytes} bytes`
+      );
+    }
+  }
   if (response.body && typeof response.body.getReader === "function") {
     const reader = response.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -325,8 +340,15 @@ async function readResponseBytes(response: Response): Promise<Uint8Array> {
     for (;;) {
       const part = await reader.read();
       if (part.done) break;
-      chunks.push(part.value);
       total += part.value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ClaimEvidenceIntegrityError(
+          "size_mismatch",
+          `Stream exceeded expected ${maxBytes} bytes`
+        );
+      }
+      chunks.push(part.value);
     }
     const merged = new Uint8Array(total);
     let offset = 0;
@@ -336,7 +358,14 @@ async function readResponseBytes(response: Response): Promise<Uint8Array> {
     }
     return merged;
   }
-  return new Uint8Array(await response.arrayBuffer());
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (bytes.byteLength > maxBytes) {
+    throw new ClaimEvidenceIntegrityError(
+      "size_mismatch",
+      `Response exceeded expected ${maxBytes} bytes`
+    );
+  }
+  return bytes;
 }
 
 /** Lazily load and verify one authorized inventory or per-claim detail page. */
@@ -383,6 +412,7 @@ export async function loadClaimPage(
     cursor,
     page_size: options?.pageSize,
   });
+  const epochAtStart = cacheEpoch;
   const fetcher = options?.fetcher ?? globalThis.fetch.bind(globalThis);
   const response = await fetcher(url, {
     method: "GET",
@@ -446,11 +476,19 @@ export async function loadClaimPage(
       "Claim-evidence page offset is not contiguous"
     );
   }
-  const pageWithoutDigest: Record<string, unknown> = {
-    ...(parsed as Record<string, unknown>),
-  };
-  delete pageWithoutDigest.page_sha256;
-  const computedSha = await sha256Hex(canonicalizeC3Json(pageWithoutDigest));
+  let canonicalWithoutDigest: string;
+  try {
+    canonicalWithoutDigest = canonicalizeC3ObjectWithoutKeyFromRaw(
+      rawText,
+      "page_sha256"
+    );
+  } catch {
+    throw new ClaimEvidenceIntegrityError(
+      "invalid_page",
+      "Claim-evidence page cannot be canonicalized"
+    );
+  }
+  const computedSha = await sha256Hex(canonicalWithoutDigest);
   if (computedSha !== page.page_sha256) {
     throw new ClaimEvidenceIntegrityError(
       "page_digest_mismatch",
@@ -458,7 +496,9 @@ export async function loadClaimPage(
     );
   }
 
-  pageCache.set(cacheKey, { meta: cacheMeta, page });
+  if (cacheEpoch === epochAtStart && !options?.signal?.aborted) {
+    pageCache.set(cacheKey, { meta: cacheMeta, page });
+  }
   return page;
 }
 
@@ -551,7 +591,12 @@ export async function downloadVerifiedClaimEvidenceBundle(
     headers: defaultAuthHeaders(),
   });
   if (!response.ok) {
-    if (response.status === 403) {
+    if (
+      response.status === 400 ||
+      response.status === 403 ||
+      response.status === 409 ||
+      response.status === 410
+    ) {
       clearClaimEvidenceCache({
         executionId: scope.executionId,
         artifactId: scope.artifactId,
@@ -561,7 +606,7 @@ export async function downloadVerifiedClaimEvidenceBundle(
     throw accessErrorFromStatus(response.status);
   }
   validateResponseHeaders(response, validRef.content_sha256, validRef.view_id);
-  const bytes = await readResponseBytes(response);
+  const bytes = await readResponseBytes(response, validRef.size_bytes);
   if (bytes.byteLength !== validRef.size_bytes) {
     throw new ClaimEvidenceIntegrityError(
       "size_mismatch",

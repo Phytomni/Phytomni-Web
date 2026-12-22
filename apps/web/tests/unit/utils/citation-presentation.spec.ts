@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { nextTick } from "vue";
 import { unified } from "unified";
@@ -18,13 +20,17 @@ import {
 } from "@/utils/citation-presentation";
 import {
   canonicalizeC3Json,
+  canonicalizeC3JsonFromRaw,
   decodeC3MessageClaimEvidenceRecord,
+  decodeEvidenceBundle,
   decodeEvidencePage,
   decodeEvidenceRef,
   decodeReviewVerificationBinding,
   decodeVerificationRequest,
   decodeViewRenewalResult,
   parseStrictC3Json,
+  sha256Hex,
+  verifyInlineClaimEvidenceEnvelope,
 } from "@/utils/claim-evidence-v2";
 import { decodeCitationDocuments } from "@/views/chat/utils/format";
 import { transformScientificCitations } from "@/utils/scientific-markdown/citations";
@@ -987,5 +993,314 @@ describe("C3 v2 closed contract decoding and S21 canonicalization", () => {
         page_sha256: "c".repeat(64),
       }).ok
     ).toBe(false);
+  });
+
+  it("matches vendored S21 benchmark vectors, float thresholds, depth limit, and safe integer bounds", async () => {
+    const vectorsPath = resolve(
+      __dirname,
+      "../../../../server/external/bot/testdata/head/claim-evidence/v2/expected/vectors.json"
+    );
+    const vectors = JSON.parse(readFileSync(vectorsPath, "utf8")) as {
+      s21_benchmark_vectors: Array<{
+        id: string;
+        raw_json: string;
+        expected_canonical_utf8: string;
+        expected_sha256: string;
+      }>;
+    };
+    for (const vec of vectors.s21_benchmark_vectors) {
+      const canonical = canonicalizeC3JsonFromRaw(vec.raw_json);
+      expect(canonical).toBe(vec.expected_canonical_utf8);
+      expect(await sha256Hex(canonical)).toBe(vec.expected_sha256);
+    }
+
+    expect(canonicalizeC3JsonFromRaw('{"a":1.0,"b":0.0,"c":-0.0}')).toBe(
+      '{"a":1.0,"b":0.0,"c":-0.0}'
+    );
+    expect(canonicalizeC3JsonFromRaw('{"lo":1e-5,"hi":1e16}')).toBe(
+      '{"hi":1e+16,"lo":1e-05}'
+    );
+
+    const deepJson = `${"[".repeat(129)}0${"]".repeat(129)}`;
+    expect(() => parseStrictC3Json(deepJson)).toThrow();
+    expect(() => parseStrictC3Json('{"n":9007199254740993}')).toThrow();
+  });
+
+  it("enforces Go c3.go invariants and verifies inline envelope digest and byte size", async () => {
+    const sha = "a".repeat(64);
+    const answerIdentity = {
+      kind: "v2" as const,
+      execution_id: "exec-1",
+      message_id: "msg-1",
+      output_revision: 1,
+      answer_sha256: sha,
+    };
+    const validOcc = {
+      occurrence_id: "occ-1",
+      quote: "OsSYN1 boosts yield.",
+      context: "Result: OsSYN1 boosts yield.",
+      start: 8,
+      end: 28,
+      section_id: "sec-1",
+      candidate_locators: [],
+      original_citations: [],
+    };
+    const validClaim = {
+      claim_id: "claim-1",
+      text: "OsSYN1 boosts yield.",
+      qualifiers: [],
+      in_target_scope: true,
+      scope_status: "in_scope",
+      check_status: "complete",
+      has_conflict: false,
+      incomplete_reason: null,
+      parent_binding: null,
+      occurrences: [validOcc],
+    };
+    const baseBundle = {
+      schema_version: 2,
+      answer_identity: answerIdentity,
+      verification_id: "ver-1",
+      record_kind: "initial",
+      parent_verification_id: null,
+      scope_summary: "All claims",
+      inventory_status: "complete",
+      verification_status: "complete",
+      incomplete_reason: null,
+      claim_count: 1,
+      row_count: 1,
+      material_summary: [],
+      claim_inventory: [validClaim],
+      claim_evidence: [
+        {
+          claim_id: "claim-1",
+          text: "OsSYN1 boosts yield.",
+          doc_id: null,
+          version: null,
+          version_source: null,
+          version_byte_length: null,
+          locator: null,
+          relation: "unsupported",
+          snippet: null,
+          doc_title: null,
+          verification_origin: "auto_suggested",
+          associations: [],
+        },
+      ],
+    };
+    expect(decodeEvidenceBundle(baseBundle).ok).toBe(true);
+
+    // scope_status mismatch with in_target_scope
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_inventory: [{ ...validClaim, in_target_scope: false }],
+      }).ok
+    ).toBe(false);
+    // out_of_scope requires check_status === out_of_scope
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_inventory: [
+          {
+            ...validClaim,
+            in_target_scope: false,
+            scope_status: "out_of_scope",
+            check_status: "complete",
+          },
+        ],
+      }).ok
+    ).toBe(false);
+    // quote/context slice mismatch
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_inventory: [
+          {
+            ...validClaim,
+            occurrences: [{ ...validOcc, start: 0, end: 20 }],
+          },
+        ],
+      }).ok
+    ).toBe(false);
+    // duplicate selected_occurrence_ids
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        record_kind: "recheck",
+        parent_verification_id: "ver-0",
+        claim_inventory: [
+          {
+            ...validClaim,
+            parent_binding: {
+              parent_claim_id: "p-1",
+              selected_occurrence_ids: ["occ-1", "occ-1"],
+              binding_reason: "selected",
+            },
+          },
+        ],
+      }).ok
+    ).toBe(false);
+    // incomplete claim/bundle/binding missing incomplete_reason
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_inventory: [
+          {
+            ...validClaim,
+            check_status: "incomplete",
+            incomplete_reason: null,
+          },
+        ],
+      }).ok
+    ).toBe(false);
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        verification_status: "incomplete",
+        incomplete_reason: null,
+      }).ok
+    ).toBe(false);
+    expect(
+      decodeReviewVerificationBinding({
+        schema_version: 2,
+        answer_identity: answerIdentity,
+        verification_id: "ver-1",
+        answer_sha256: sha,
+        delivery_state: "unavailable",
+        claim_evidence_ref: null,
+        unavailable_reason: "timeout",
+        verification_status: "incomplete",
+        incomplete_reason: null,
+      }).ok
+    ).toBe(false);
+    // unsupported cannot coexist with another row or non-complete claim
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        row_count: 2,
+        claim_evidence: [
+          ...baseBundle.claim_evidence,
+          {
+            claim_id: "claim-1",
+            text: "OsSYN1 boosts yield.",
+            doc_id: "doc-1",
+            version: "v1",
+            version_source: "upstream",
+            version_byte_length: null,
+            locator: "p1",
+            relation: "supports",
+            snippet: "yes",
+            doc_title: "Paper",
+            verification_origin: "auto_suggested",
+            associations: [
+              { occurrence_id: "occ-1", source_scope: "original_citation" },
+            ],
+          },
+        ],
+      }).ok
+    ).toBe(false);
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_inventory: [
+          {
+            ...validClaim,
+            check_status: "incomplete",
+            incomplete_reason: "timed_out",
+          },
+        ],
+      }).ok
+    ).toBe(false);
+    // globally duplicate occurrence_id across claims
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_count: 2,
+        claim_inventory: [
+          validClaim,
+          { ...validClaim, claim_id: "claim-2", text: "Other claim." },
+        ],
+      }).ok
+    ).toBe(false);
+    // associations[].occurrence_id FK check
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_evidence: [
+          {
+            claim_id: "claim-1",
+            text: "OsSYN1 boosts yield.",
+            doc_id: "doc-1",
+            version: "v1",
+            version_source: "upstream",
+            version_byte_length: null,
+            locator: "p1",
+            relation: "supports",
+            snippet: "yes",
+            doc_title: "Paper",
+            verification_origin: "auto_suggested",
+            associations: [
+              {
+                occurrence_id: "occ-missing",
+                source_scope: "original_citation",
+              },
+            ],
+          },
+        ],
+      }).ok
+    ).toBe(false);
+
+    // Inline envelope size & digest verification (inline is non_v2 only)
+    const inlineBundle = {
+      ...baseBundle,
+      answer_identity: {
+        kind: "non_v2" as const,
+        answer_id: "ans-inline-1",
+        answer_sha256: sha,
+      },
+    };
+    const canonicalBundle = canonicalizeC3Json(inlineBundle);
+    const bundleBytes = new TextEncoder().encode(canonicalBundle);
+    const bundleDigest = await sha256Hex(bundleBytes);
+    const inlineOk = await verifyInlineClaimEvidenceEnvelope({
+      schema_version: 2,
+      delivery_state: "inline",
+      bundle: inlineBundle,
+      transport_metadata: {
+        size_bytes: bundleBytes.byteLength,
+        content_sha256: bundleDigest,
+        claim_count: inlineBundle.claim_count,
+        row_count: inlineBundle.row_count,
+        view_id: "view-inline-1",
+      },
+    });
+    expect(inlineOk.ok).toBe(true);
+    const inlineBad = await verifyInlineClaimEvidenceEnvelope({
+      schema_version: 2,
+      delivery_state: "inline",
+      bundle: inlineBundle,
+      transport_metadata: {
+        size_bytes: bundleBytes.byteLength + 1,
+        content_sha256: bundleDigest,
+        claim_count: inlineBundle.claim_count,
+        row_count: inlineBundle.row_count,
+        view_id: "view-inline-1",
+      },
+    });
+    expect(inlineBad.ok).toBe(false);
+    const inlineDigestBad = await verifyInlineClaimEvidenceEnvelope({
+      schema_version: 2,
+      delivery_state: "inline",
+      bundle: inlineBundle,
+      transport_metadata: {
+        size_bytes: bundleBytes.byteLength,
+        content_sha256: "f".repeat(64),
+        claim_count: inlineBundle.claim_count,
+        row_count: inlineBundle.row_count,
+        view_id: "view-inline-1",
+      },
+    });
+    expect(inlineDigestBad.ok).toBe(false);
   });
 });

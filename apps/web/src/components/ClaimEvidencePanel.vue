@@ -74,15 +74,13 @@ export function buildClaimEvidenceEntryKey(
     </div>
 
     <div
-      v-if="claimEvidenceV2?.delivery_state === 'unavailable'"
+      v-if="unavailableReason"
       class="claim-v2-banner is-warning"
       data-testid="claim-evidence-unavailable"
       role="status"
     >
       <strong>{{ $t("chat.claimEvidence.unavailableTitle") }}</strong>
-      <span v-if="claimEvidenceV2.unavailable_reason">
-        ({{ claimEvidenceV2.unavailable_reason }})
-      </span>
+      <span> ({{ unavailableReason }})</span>
     </div>
 
     <div
@@ -101,12 +99,32 @@ export function buildClaimEvidenceEntryKey(
 
     <div v-if="hasV2Section" class="claim-v2-body">
       <div
-        v-if="effectiveInventoryStatus || effectiveVerificationStatus"
+        v-if="isNonV2Ref"
+        class="claim-v2-banner is-warning"
+        data-testid="claim-non-v2-notice"
+        role="status"
+      >
+        {{ $t("chat.claimEvidence.nonV2RefNotice") }}
+      </div>
+
+      <div
+        v-if="
+          effectiveInventoryStatus ||
+          effectiveVerificationStatus ||
+          isInventoryPending
+        "
         class="claim-v2-status-bar"
         data-testid="claim-check-status"
       >
         <span class="claim-v2-status-label">
           {{ $t("chat.claimEvidence.checkWorkflowTitle") }}:
+        </span>
+        <span
+          v-if="isInventoryPending && !effectiveVerificationStatus"
+          class="claim-v2-chip"
+          data-testid="claim-status-pending"
+        >
+          {{ $t("chat.claimEvidence.statusPending") }}
         </span>
         <span v-if="effectiveInventoryStatus" class="claim-v2-chip">
           {{
@@ -137,6 +155,20 @@ export function buildClaimEvidenceEntryKey(
       </div>
 
       <div
+        v-if="isPartialInventory"
+        class="claim-v2-banner is-muted"
+        data-testid="claim-partial-inventory-notice"
+        role="status"
+      >
+        {{
+          $t("chat.claimEvidence.partialInventoryNotice", {
+            loaded: inventoryItems.length,
+            total: inventoryTotal,
+          })
+        }}
+      </div>
+
+      <div
         v-if="hasD32InaccessibleOriginal"
         class="claim-v2-banner is-warning"
         data-testid="claim-d32-notice"
@@ -158,7 +190,7 @@ export function buildClaimEvidenceEntryKey(
         {{ errorMessage }}
       </div>
 
-      <div v-if="activeRef" class="claim-v2-actions">
+      <div v-if="activeRef && !isNonV2Ref" class="claim-v2-actions">
         <button
           type="button"
           class="claim-v2-btn"
@@ -269,18 +301,17 @@ export function buildClaimEvidenceEntryKey(
         </ul>
       </section>
 
-      <div class="claim-v2-section" data-testid="claim-traceability-summary">
+      <div
+        v-if="!activeClaimId && inventoryItems.length > 0"
+        class="claim-v2-section"
+        data-testid="claim-traceability-hint"
+      >
         <div class="claim-v2-section__header">
           <h4 class="claim-v2-section__title">
             {{ $t("chat.claimEvidence.traceabilityTitle") }}
           </h4>
-          <span class="claim-v2-chip">
-            {{
-              $t("chat.claimEvidence.traceableCount", {
-                traceable: traceabilityCounts.traceable,
-                supported: traceabilityCounts.supported,
-              })
-            }}
+          <span class="claim-v2-muted">
+            {{ $t("chat.claimEvidence.traceabilitySelectClaimHint") }}
           </span>
         </div>
       </div>
@@ -322,6 +353,13 @@ export function buildClaimEvidenceEntryKey(
                 >
                   {{ $t("chat.claimEvidence.relations.conflicts") }}
                 </span>
+                <span
+                  v-if="claim.incomplete_reason"
+                  class="claim-v2-muted"
+                  :data-testid="`claim-incomplete-reason-${claim.claim_id}`"
+                >
+                  ({{ claim.incomplete_reason }})
+                </span>
               </span>
               <span class="claim-evidence-item__text">{{ claim.text }}</span>
               <span class="claim-evidence-item__locate">
@@ -348,6 +386,32 @@ export function buildClaimEvidenceEntryKey(
                 </p>
 
                 <div
+                  class="claim-v2-bucket"
+                  data-testid="claim-traceability-summary"
+                >
+                  <h5 class="claim-v2-bucket__title">
+                    {{ $t("chat.claimEvidence.traceabilityTitle") }}
+                  </h5>
+                  <p class="claim-v2-section__meta">
+                    {{
+                      $t("chat.claimEvidence.traceableCount", {
+                        traceable: traceabilityCounts.traceable,
+                        supported: traceabilityCounts.supported,
+                      })
+                    }}
+                  </p>
+                  <p class="claim-v2-section__meta">
+                    {{
+                      $t("chat.claimEvidence.traceabilityScopeBreakdown", {
+                        original: traceabilityCounts.byScope.original_citation,
+                        sameRound: traceabilityCounts.byScope.same_round_other,
+                        supplement: traceabilityCounts.byScope.supplement,
+                      })
+                    }}
+                  </p>
+                </div>
+
+                <div
                   v-if="claim.has_conflict || conflictRows.length > 0"
                   class="claim-v2-bucket is-conflict"
                   data-testid="claim-conflicts"
@@ -372,6 +436,29 @@ export function buildClaimEvidenceEntryKey(
                       >
                         {{ $t(`chat.claimEvidence.relations.${row.relation}`) }}
                       </span>
+                      <span
+                        v-for="(assoc, aIdx) in row.associations"
+                        :key="`cassoc-${aIdx}`"
+                        class="claim-v2-chip"
+                      >
+                        {{ sourceScopeLabel(assoc.source_scope) }}
+                      </span>
+                      <span
+                        v-if="row.verification_origin"
+                        class="claim-v2-chip"
+                      >
+                        {{
+                          $t(
+                            `chat.claimEvidence.verificationOrigin.${row.verification_origin}`
+                          )
+                        }}
+                      </span>
+                      <span
+                        v-if="!isRowTraceable(row)"
+                        class="claim-v2-chip is-warning"
+                      >
+                        {{ $t("chat.claimEvidence.untraceableBadge") }}
+                      </span>
                       <code v-if="row.doc_id" class="claim-v2-mono">{{
                         row.doc_id
                       }}</code>
@@ -382,6 +469,74 @@ export function buildClaimEvidenceEntryKey(
                       }}</span>
                     </li>
                   </ul>
+                  <p
+                    v-else
+                    class="claim-v2-muted"
+                    data-testid="claim-conflict-unloaded"
+                  >
+                    {{ $t("chat.claimEvidence.conflictUnloadedNotice") }}
+                  </p>
+                </div>
+
+                <div
+                  class="claim-v2-bucket"
+                  data-testid="claim-detail-original"
+                >
+                  <h5 class="claim-v2-bucket__title">
+                    {{ $t("chat.claimEvidence.detailOriginalTitle") }}
+                  </h5>
+                  <ul
+                    v-if="originalDetailRows.length > 0"
+                    class="claim-v2-sublist"
+                  >
+                    <li
+                      v-for="(row, rIdx) in originalDetailRows"
+                      :key="`orig-${row.doc_id ?? 'none'}-${row.locator ?? 'none'}-${rIdx}`"
+                      class="claim-v2-subitem"
+                    >
+                      <span
+                        :class="[
+                          'claim-evidence-relation',
+                          `is-${row.relation}`,
+                        ]"
+                      >
+                        {{ $t(`chat.claimEvidence.relations.${row.relation}`) }}
+                      </span>
+                      <code v-if="row.doc_id" class="claim-v2-mono">{{
+                        row.doc_id
+                      }}</code>
+                      <span v-if="row.version_source" class="claim-v2-chip">
+                        {{
+                          $t(
+                            `chat.claimEvidence.versionSource.${row.version_source}`
+                          )
+                        }}
+                      </span>
+                      <span
+                        v-if="row.verification_origin"
+                        class="claim-v2-chip"
+                      >
+                        {{
+                          $t(
+                            `chat.claimEvidence.verificationOrigin.${row.verification_origin}`
+                          )
+                        }}
+                      </span>
+                      <span
+                        v-if="!isRowTraceable(row)"
+                        class="claim-v2-chip is-warning"
+                      >
+                        {{ $t("chat.claimEvidence.untraceableBadge") }}
+                      </span>
+                      <span v-if="row.locator">{{ row.locator }}</span>
+                      <span v-if="row.snippet" class="claim-v2-snippet">{{
+                        row.snippet
+                      }}</span>
+                    </li>
+                  </ul>
+                  <p v-else class="claim-v2-muted">
+                    {{ $t("chat.claimEvidence.scopeEmpty") }}
+                  </p>
                 </div>
 
                 <div
@@ -468,6 +623,39 @@ export function buildClaimEvidenceEntryKey(
                   </p>
                 </div>
 
+                <div
+                  v-if="unsupportedOrUnassociatedRows.length > 0"
+                  class="claim-v2-bucket"
+                  data-testid="claim-unsupported"
+                >
+                  <h5 class="claim-v2-bucket__title">
+                    {{ $t("chat.claimEvidence.unsupportedTitle") }}
+                  </h5>
+                  <ul class="claim-v2-sublist">
+                    <li
+                      v-for="(row, rIdx) in unsupportedOrUnassociatedRows"
+                      :key="`unsupp-${row.claim_id}-${rIdx}`"
+                      class="claim-v2-subitem"
+                    >
+                      <span
+                        :class="[
+                          'claim-evidence-relation',
+                          `is-${row.relation}`,
+                        ]"
+                      >
+                        {{ $t(`chat.claimEvidence.relations.${row.relation}`) }}
+                      </span>
+                      <code v-if="row.doc_id" class="claim-v2-mono">{{
+                        row.doc_id
+                      }}</code>
+                      <span v-if="row.locator">{{ row.locator }}</span>
+                      <span v-if="row.snippet" class="claim-v2-snippet">{{
+                        row.snippet
+                      }}</span>
+                    </li>
+                  </ul>
+                </div>
+
                 <button
                   v-if="activeDetailNextCursor"
                   type="button"
@@ -512,6 +700,19 @@ export function buildClaimEvidenceEntryKey(
         <code class="claim-v2-mono">{{
           draftContext.answerSha256.slice(0, 12)
         }}</code>
+      </p>
+      <p
+        v-if="draftContext.verificationBinding"
+        class="claim-v2-section__meta"
+        data-testid="claim-draft-verification-status"
+      >
+        {{
+          $t("chat.claimEvidence.draftStatusLabel", {
+            status: $t(
+              `chat.claimEvidence.verificationStatus.${draftContext.verificationBinding.verification_status}`
+            ),
+          })
+        }}
       </p>
       <p v-if="effectiveDraftGap" class="claim-v2-banner is-warning">
         {{
@@ -653,6 +854,7 @@ import {
 } from "@/utils/citation-presentation";
 import type {
   C3MessageClaimEvidenceRecord,
+  ClaimEvidenceDeliveryEnvelope,
   ClaimEvidenceRow,
   ClaimInventoryItem,
   DraftApprovalBinding,
@@ -687,6 +889,7 @@ const props = withDefaults(
     evidenceRef?: EvidenceRef | null;
     bundle?: EvidenceBundle | null;
     claimEvidenceV2?: C3MessageClaimEvidenceRecord | null;
+    claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope | null;
     legacyUncollected?: boolean;
     verifying?: boolean;
     inventoryStatus?: InventoryStatus;
@@ -703,6 +906,7 @@ const props = withDefaults(
     evidenceRef: null,
     bundle: null,
     claimEvidenceV2: null,
+    claimEvidenceEnvelope: null,
     legacyUncollected: false,
     verifying: false,
     draftContext: null,
@@ -725,12 +929,23 @@ const { t } = useI18n();
 const panelRef = ref<HTMLElement | null>(null);
 const activeKey = ref<string>();
 
-const activeRef = ref<EvidenceRef | null>(
-  props.evidenceRef ?? props.claimEvidenceV2?.claim_evidence_ref ?? null
+const resolvedInitialBundle = computed<EvidenceBundle | null>(
+  () => props.bundle ?? props.claimEvidenceEnvelope?.bundle ?? null
 );
+
+const resolvedInitialRef = computed<EvidenceRef | null>(
+  () =>
+    props.evidenceRef ??
+    props.claimEvidenceV2?.claim_evidence_ref ??
+    props.claimEvidenceEnvelope?.claim_evidence_ref ??
+    null
+);
+
+const activeRef = ref<EvidenceRef | null>(resolvedInitialRef.value);
 const inventoryItems = ref<ClaimInventoryItem[]>([]);
 const inventoryTotal = ref(0);
 const inventoryNextCursor = ref<string | null>(null);
+const inventoryLoading = ref(false);
 const activeClaimId = ref<string | null>(null);
 const detailRowsByClaim = ref<Record<string, ClaimEvidenceRow[]>>({});
 const detailTotalByClaim = ref<Record<string, number>>({});
@@ -740,6 +955,31 @@ const errorMessage = ref("");
 const renewalNotice = ref<{ count: number; reasons: string[] } | null>(null);
 const downloadState = ref<"idle" | "loading" | "complete" | "failed">("idle");
 const downloadErrorReason = ref("");
+
+let disposed = false;
+let loadGen = 0;
+let activeController: AbortController | null = null;
+let lastRefSnapshot: EvidenceRef | null = null;
+
+function beginGeneration(): { gen: number; signal: AbortSignal } {
+  activeController?.abort();
+  activeController = new AbortController();
+  loadGen += 1;
+  return { gen: loadGen, signal: activeController.signal };
+}
+
+function isSameRef(
+  left: EvidenceRef | null,
+  right: EvidenceRef | null
+): boolean {
+  if (!left || !right) return false;
+  return (
+    left.id === right.id &&
+    left.view_id === right.view_id &&
+    left.content_sha256 === right.content_sha256 &&
+    left.verification_id === right.verification_id
+  );
+}
 
 const entries = computed<ClaimEvidenceEntry[]>(() => {
   const decoded = decodeClaimEvidenceList(props.claimEvidence) ?? [];
@@ -752,27 +992,87 @@ const entries = computed<ClaimEvidenceEntry[]>(() => {
   }));
 });
 
-const hasV2Section = computed(() => Boolean(activeRef.value || props.bundle));
+const unavailableReason = computed<string | null>(() => {
+  if (props.claimEvidenceV2?.delivery_state === "unavailable") {
+    return props.claimEvidenceV2.unavailable_reason ?? "unavailable";
+  }
+  if (props.claimEvidenceEnvelope?.delivery_state === "unavailable") {
+    return props.claimEvidenceEnvelope.unavailable_reason ?? "unavailable";
+  }
+  return null;
+});
+
+const isNonV2Ref = computed(
+  () =>
+    activeRef.value !== null && activeRef.value.answer_identity.kind !== "v2"
+);
+
+const hasV2Section = computed(() =>
+  Boolean(activeRef.value || resolvedInitialBundle.value)
+);
 
 const hasAnyContent = computed(
   () =>
     entries.value.length > 0 ||
     hasV2Section.value ||
     Boolean(props.claimEvidenceV2) ||
+    Boolean(props.claimEvidenceEnvelope) ||
     props.legacyUncollected ||
     props.verifying ||
     Boolean(props.draftContext)
 );
 
+const isPartialInventory = computed(
+  () => activeRef.value !== null && inventoryNextCursor.value !== null
+);
+
+const isInventoryPending = computed(
+  () =>
+    activeRef.value !== null &&
+    !isNonV2Ref.value &&
+    inventoryLoading.value &&
+    inventoryItems.value.length === 0
+);
+
+const derivedInventoryStatus = computed<InventoryStatus | undefined>(() => {
+  if (inventoryItems.value.length === 0) return undefined;
+  return inventoryNextCursor.value === null ? "complete" : "incomplete";
+});
+
+const derivedVerificationStatus = computed<VerificationStatus | undefined>(
+  () => {
+    if (inventoryItems.value.length === 0) return undefined;
+    const statuses = inventoryItems.value.map((item) => item.check_status);
+    if (statuses.some((status) => status === "running")) return "running";
+    if (statuses.some((status) => status === "incomplete")) return "incomplete";
+    if (statuses.some((status) => status === "no_checkable_material")) {
+      return "incomplete";
+    }
+    if (statuses.every((status) => status === "not_requested")) {
+      return "not_requested";
+    }
+    if (inventoryNextCursor.value !== null) return "incomplete";
+    const inScope = inventoryItems.value.filter((item) => item.in_target_scope);
+    if (inScope.every((item) => item.check_status === "complete")) {
+      return "complete";
+    }
+    return "incomplete";
+  }
+);
+
 const effectiveInventoryStatus = computed<InventoryStatus | undefined>(
-  () => props.inventoryStatus ?? props.bundle?.inventory_status
+  () =>
+    props.inventoryStatus ??
+    resolvedInitialBundle.value?.inventory_status ??
+    derivedInventoryStatus.value
 );
 
 const effectiveVerificationStatus = computed<VerificationStatus | undefined>(
   () =>
     props.verificationStatus ??
-    props.bundle?.verification_status ??
-    props.draftContext?.verificationBinding?.verification_status
+    resolvedInitialBundle.value?.verification_status ??
+    props.draftContext?.verificationBinding?.verification_status ??
+    derivedVerificationStatus.value
 );
 
 const originalSummary = computed(() =>
@@ -817,12 +1117,22 @@ const activeDetailNextCursor = computed<string | null>(() =>
 const hasScope = (row: ClaimEvidenceRow, scope: string): boolean =>
   row.associations.some((assoc) => assoc.source_scope === scope);
 
+const originalDetailRows = computed(() =>
+  activeDetailRows.value.filter((row) => hasScope(row, "original_citation"))
+);
+
 const sameRoundRows = computed(() =>
   activeDetailRows.value.filter((row) => hasScope(row, "same_round_other"))
 );
 
 const supplementRows = computed(() =>
   activeDetailRows.value.filter((row) => hasScope(row, "supplement"))
+);
+
+const unsupportedOrUnassociatedRows = computed(() =>
+  activeDetailRows.value.filter(
+    (row) => row.relation === "unsupported" || row.associations.length === 0
+  )
 );
 
 const conflictRows = computed(() => {
@@ -838,13 +1148,23 @@ const conflictRows = computed(() => {
 });
 
 const traceabilityCounts = computed(() => {
-  const rows = activeClaimId.value
-    ? activeDetailRows.value
-    : Object.values(detailRowsByClaim.value).flat();
-  const supportedRows = rows.filter((row) => row.relation === "supports");
+  const supportedRows = activeDetailRows.value.filter(
+    (row) => row.relation === "supports"
+  );
+  const traceableRows = supportedRows.filter(isRowTraceable);
   return {
     supported: supportedRows.length,
-    traceable: supportedRows.filter(isRowTraceable).length,
+    traceable: traceableRows.length,
+    byScope: {
+      original_citation: traceableRows.filter((row) =>
+        hasScope(row, "original_citation")
+      ).length,
+      same_round_other: traceableRows.filter((row) =>
+        hasScope(row, "same_round_other")
+      ).length,
+      supplement: traceableRows.filter((row) => hasScope(row, "supplement"))
+        .length,
+    },
   };
 });
 
@@ -862,6 +1182,7 @@ function clearLocalV2State(): void {
   inventoryItems.value = [];
   inventoryTotal.value = 0;
   inventoryNextCursor.value = null;
+  inventoryLoading.value = false;
   activeClaimId.value = null;
   detailRowsByClaim.value = {};
   detailTotalByClaim.value = {};
@@ -872,11 +1193,15 @@ function clearLocalV2State(): void {
   downloadErrorReason.value = "";
 }
 
-function cacheScopeForRef(refValue: EvidenceRef | null) {
+function cacheScopeForRef(
+  refValue: EvidenceRef | null,
+  accountScope: string,
+  chatId: string
+) {
   if (!refValue || refValue.answer_identity.kind !== "v2") return undefined;
   return {
-    accountScope: props.accountScope,
-    chatId: props.chatId,
+    accountScope,
+    chatId,
     executionId: refValue.answer_identity.execution_id,
     messageId: refValue.answer_identity.message_id,
     artifactId: refValue.id,
@@ -884,21 +1209,32 @@ function cacheScopeForRef(refValue: EvidenceRef | null) {
   };
 }
 
-async function handleAccessRevoked(sourceRef: EvidenceRef): Promise<void> {
-  clearClaimEvidenceCache(cacheScopeForRef(sourceRef));
+async function handleAccessRevoked(
+  sourceRef: EvidenceRef,
+  gen: number,
+  signal: AbortSignal
+): Promise<void> {
+  clearClaimEvidenceCache(
+    cacheScopeForRef(sourceRef, props.accountScope, props.chatId)
+  );
+  if (disposed || gen !== loadGen) return;
   clearLocalV2State();
   try {
     const renewed = await renewClaimView(sourceRef, {
       accountScope: props.accountScope,
       chatId: props.chatId,
+      signal,
     });
+    if (disposed || gen !== loadGen) return;
     renewalNotice.value = {
       count: renewed.redacted_material_count,
       reasons: renewed.missing_material_reasons,
     };
     activeRef.value = renewed.claim_evidence_ref;
-    await loadInventoryPage(null, 0, false);
+    lastRefSnapshot = renewed.claim_evidence_ref;
+    await loadInventoryPage(null, 0, false, gen, signal);
   } catch {
+    if (disposed || gen !== loadGen) return;
     errorMessage.value = t("chat.claimEvidence.loadInventoryError");
   }
 }
@@ -906,17 +1242,30 @@ async function handleAccessRevoked(sourceRef: EvidenceRef): Promise<void> {
 async function loadInventoryPage(
   cursor: string | null,
   expectedOffset: number,
-  append: boolean
+  append: boolean,
+  genOverride?: number,
+  signalOverride?: AbortSignal
 ): Promise<void> {
   const refValue = activeRef.value;
-  if (!refValue) return;
+  if (!refValue || refValue.answer_identity.kind !== "v2") return;
+  const ctx =
+    genOverride !== undefined && signalOverride !== undefined
+      ? { gen: genOverride, signal: signalOverride }
+      : beginGeneration();
+  inventoryLoading.value = !append;
   try {
     const page = await loadClaimPage(refValue, null, cursor, {
       accountScope: props.accountScope,
       chatId: props.chatId,
       expectedOffset,
+      signal: ctx.signal,
     });
-    if (activeRef.value?.id !== refValue.id) return;
+    if (
+      disposed ||
+      ctx.gen !== loadGen ||
+      !isSameRef(activeRef.value, refValue)
+    )
+      return;
     const nextItems = page.items as ClaimInventoryItem[];
     inventoryItems.value = append
       ? [...inventoryItems.value, ...nextItems]
@@ -925,11 +1274,16 @@ async function loadInventoryPage(
     inventoryNextCursor.value = page.next_cursor;
     errorMessage.value = "";
   } catch (err) {
+    if (disposed || ctx.gen !== loadGen) return;
     if (err instanceof ClaimEvidenceAccessError && err.needsRenewal) {
-      await handleAccessRevoked(refValue);
+      await handleAccessRevoked(refValue, ctx.gen, ctx.signal);
       return;
     }
     errorMessage.value = t("chat.claimEvidence.loadInventoryError");
+  } finally {
+    if (!disposed && ctx.gen === loadGen) {
+      inventoryLoading.value = false;
+    }
   }
 }
 
@@ -949,15 +1303,22 @@ async function loadDetailPage(
   append: boolean
 ): Promise<void> {
   const refValue = activeRef.value;
-  if (!refValue) return;
+  if (!refValue || refValue.answer_identity.kind !== "v2") return;
+  const ctx = beginGeneration();
   detailLoading.value = !append;
   try {
     const page = await loadClaimPage(refValue, claimId, cursor, {
       accountScope: props.accountScope,
       chatId: props.chatId,
       expectedOffset,
+      signal: ctx.signal,
     });
-    if (activeRef.value?.id !== refValue.id) return;
+    if (
+      disposed ||
+      ctx.gen !== loadGen ||
+      !isSameRef(activeRef.value, refValue)
+    )
+      return;
     const existing = append ? (detailRowsByClaim.value[claimId] ?? []) : [];
     detailRowsByClaim.value = {
       ...detailRowsByClaim.value,
@@ -973,20 +1334,23 @@ async function loadDetailPage(
     };
     errorMessage.value = "";
   } catch (err) {
+    if (disposed || ctx.gen !== loadGen) return;
     if (err instanceof ClaimEvidenceAccessError && err.needsRenewal) {
-      await handleAccessRevoked(refValue);
+      await handleAccessRevoked(refValue, ctx.gen, ctx.signal);
       return;
     }
     errorMessage.value = t("chat.claimEvidence.loadDetailError");
   } finally {
-    detailLoading.value = false;
+    if (!disposed && ctx.gen === loadGen) {
+      detailLoading.value = false;
+    }
   }
 }
 
 async function selectInventoryClaim(claimId: string): Promise<void> {
   activeClaimId.value = claimId;
-  if (props.bundle && !activeRef.value) {
-    const rows = props.bundle.claim_evidence.filter(
+  if (resolvedInitialBundle.value && !activeRef.value) {
+    const rows = resolvedInitialBundle.value.claim_evidence.filter(
       (row) => row.claim_id === claimId
     );
     detailRowsByClaim.value = { ...detailRowsByClaim.value, [claimId]: rows };
@@ -1014,16 +1378,30 @@ async function loadMoreDetail(claimId: string): Promise<void> {
 
 async function handleDownloadBundle(): Promise<void> {
   const refValue = activeRef.value;
-  if (!refValue) return;
+  if (!refValue || refValue.answer_identity.kind !== "v2") return;
+  const ctx = beginGeneration();
   downloadState.value = "loading";
   downloadErrorReason.value = "";
   try {
     await downloadVerifiedClaimEvidenceBundle(refValue, {
       accountScope: props.accountScope,
       chatId: props.chatId,
+      signal: ctx.signal,
     });
+    if (
+      disposed ||
+      ctx.gen !== loadGen ||
+      !isSameRef(activeRef.value, refValue)
+    )
+      return;
     downloadState.value = "complete";
   } catch (err) {
+    if (
+      disposed ||
+      ctx.gen !== loadGen ||
+      !isSameRef(activeRef.value, refValue)
+    )
+      return;
     downloadState.value = "failed";
     downloadErrorReason.value =
       err instanceof Error ? err.message : "verification_failed";
@@ -1058,8 +1436,10 @@ function emitSupplementForActiveClaim(): void {
 }
 
 function emitRecheck(): void {
+  if (isNonV2Ref.value) return;
   const verificationId =
-    activeRef.value?.verification_id ?? props.bundle?.verification_id;
+    activeRef.value?.verification_id ??
+    resolvedInitialBundle.value?.verification_id;
   if (!verificationId) return;
   emit("request-recheck", {
     request_kind: "recheck",
@@ -1070,19 +1450,16 @@ function emitRecheck(): void {
 function hydrateFromProps(): void {
   clearLocalV2State();
   renewalNotice.value = null;
-  if (
-    props.bundle &&
-    !props.evidenceRef &&
-    !props.claimEvidenceV2?.claim_evidence_ref
-  ) {
+  if (resolvedInitialBundle.value && !resolvedInitialRef.value) {
     activeRef.value = null;
-    inventoryItems.value = [...props.bundle.claim_inventory];
-    inventoryTotal.value = props.bundle.claim_count;
+    lastRefSnapshot = null;
+    inventoryItems.value = [...resolvedInitialBundle.value.claim_inventory];
+    inventoryTotal.value = resolvedInitialBundle.value.claim_count;
     return;
   }
-  const nextRef =
-    props.evidenceRef ?? props.claimEvidenceV2?.claim_evidence_ref ?? null;
+  const nextRef = resolvedInitialRef.value;
   activeRef.value = nextRef;
+  lastRefSnapshot = nextRef;
   if (nextRef && nextRef.answer_identity.kind === "v2") {
     void loadInventoryPage(null, 0, false);
   }
@@ -1092,31 +1469,49 @@ watch(
   () => [
     props.accountScope,
     props.chatId,
-    props.evidenceRef?.id ??
-      props.claimEvidenceV2?.claim_evidence_ref?.id ??
-      "",
-    props.evidenceRef?.view_id ??
-      props.claimEvidenceV2?.claim_evidence_ref?.view_id ??
-      "",
-    props.evidenceRef?.content_sha256 ??
-      props.claimEvidenceV2?.claim_evidence_ref?.content_sha256 ??
-      "",
-    props.bundle?.verification_id ?? "",
+    resolvedInitialRef.value?.id ?? "",
+    resolvedInitialRef.value?.view_id ?? "",
+    resolvedInitialRef.value?.content_sha256 ?? "",
+    resolvedInitialRef.value?.answer_identity.kind === "v2"
+      ? String(resolvedInitialRef.value.answer_identity.output_revision)
+      : "",
+    resolvedInitialBundle.value?.verification_id ?? "",
   ],
   (_next, prev) => {
-    if (prev && activeRef.value) {
-      clearClaimEvidenceCache(cacheScopeForRef(activeRef.value));
+    if (prev && lastRefSnapshot) {
+      const [prevAccountScope, prevChatId] = prev;
+      clearClaimEvidenceCache(
+        cacheScopeForRef(lastRefSnapshot, prevAccountScope, prevChatId)
+      );
     }
+    beginGeneration();
     hydrateFromProps();
   },
   { immediate: true }
 );
 
 onBeforeUnmount(() => {
+  disposed = true;
+  activeController?.abort();
   if (activeRef.value) {
-    clearClaimEvidenceCache(cacheScopeForRef(activeRef.value));
+    clearClaimEvidenceCache(
+      cacheScopeForRef(activeRef.value, props.accountScope, props.chatId)
+    );
   }
 });
+
+function sourceScopeLabel(scope: string): string {
+  if (scope === "original_citation") {
+    return t("chat.claimEvidence.originalCitationsTitle");
+  }
+  if (scope === "same_round_other") {
+    return t("chat.claimEvidence.sameRoundOtherTitle");
+  }
+  if (scope === "supplement") {
+    return t("chat.claimEvidence.supplementTitle");
+  }
+  return scope;
+}
 
 function findFragmentElement(anchorId: string): HTMLElement | undefined {
   if (!panelRef.value) return undefined;

@@ -50,14 +50,18 @@
       v-if="
         (claimEvidence && claimEvidence.length > 0) ||
         claimEvidenceV2 ||
+        claimEvidenceEnvelope ||
         claimEvidenceVerifying ||
         draftVerificationContext
       "
       ref="claimEvidencePanelRef"
       :claim-evidence="claimEvidence"
       :claim-evidence-v2="claimEvidenceV2"
+      :claim-evidence-envelope="claimEvidenceEnvelope"
       :verifying="claimEvidenceVerifying"
       :draft-context="draftVerificationContext"
+      :account-scope="accountScope"
+      :chat-id="chatId"
       :references-count="references?.length ?? 0"
       :ns="claimEvidenceNs"
       @focus-reference="handleFocusReference"
@@ -86,6 +90,7 @@ import ClaimEvidencePanel, {
 import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
 import type {
   C3MessageClaimEvidenceRecord,
+  ClaimEvidenceDeliveryEnvelope,
   DraftApprovalBinding,
   DraftVerificationContext,
   VerificationRequest,
@@ -116,10 +121,16 @@ const props = withDefaults(
     claimEvidence?: readonly ClaimEvidenceItem[];
     /** Revision-bound C3 v2 claim-evidence reference or unavailable state. */
     claimEvidenceV2?: C3MessageClaimEvidenceRecord | null;
+    /** Optional C3 v2 delivery envelope carried by SSE custom frames. */
+    claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope | null;
     /** True while streaming verification is running before final result lands. */
     claimEvidenceVerifying?: boolean;
     /** Optional E2 draft approval verification binding context. */
     draftVerificationContext?: DraftVerificationContext | null;
+    /** Account scope used to partition cached evidence pages. */
+    accountScope?: string;
+    /** Dialogue ID used to partition cached evidence pages. */
+    chatId?: string;
     /** Server message id when present (preferred Activity identity). */
     messageId?: string;
     /** Runtime-only request-key stamp on the streaming placeholder. */

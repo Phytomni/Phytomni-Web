@@ -26,6 +26,7 @@ import {
 } from "@/utils/citation-presentation";
 import {
   decodeC3MessageClaimEvidenceRecord,
+  decodeEvidenceRef,
   type C3MessageClaimEvidenceRecord,
   type EvidenceRef,
   type VerificationRequest,
@@ -1402,6 +1403,11 @@ export function decodeQueryData(value: unknown): DecodedQueryData {
     );
     if (!decodedV2.ok) invalid("chat response");
     result.claim_evidence_v2 = decodedV2.value;
+  }
+  if (hasOwn(value, "claim_evidence_ref")) {
+    const decodedRef = decodeEvidenceRef(value.claim_evidence_ref);
+    if (!decodedRef.ok) invalid("chat response");
+    result.claim_evidence_ref = decodedRef.value;
   }
   const contextNotice = decodeConversationContextNotice(value);
   if (contextNotice) {

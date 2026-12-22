@@ -4,7 +4,6 @@ import type { EvidenceRef } from "@/utils/claim-evidence-v2";
 import { canonicalizeC3Json, sha256Hex } from "@/utils/claim-evidence-v2";
 import {
   ClaimEvidenceAccessError,
-  ClaimEvidenceIntegrityError,
   clearClaimEvidenceCache,
   downloadVerifiedClaimEvidenceBundle,
   getClaimEvidenceCacheSize,
@@ -24,6 +23,11 @@ import {
 import { useSendMessage } from "@/views/chat/composables/useSendMessage";
 import { useSelectChat } from "@/views/chat/composables/useSelectChat";
 import { useChatStates } from "@/views/chat/composables/useChatStates";
+import {
+  parseExecutionSSEFrame,
+  useExecutionEvents,
+} from "@/views/chat/composables/useExecutionEvents";
+import { decodeQueryData } from "@/api/types";
 import type { Chat } from "@/views/chat/types";
 
 const saveAsMock = vi.fn();
@@ -227,7 +231,14 @@ describe("claimEvidence loader, cache, and integrity verification", () => {
         accountScope: "alice",
         chatId: "dlg-a",
         fetcher: async () =>
-          new Response(JSON.stringify(badPage), { status: 200 }),
+          new Response(JSON.stringify(badPage), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          }),
       })
     ).rejects.toMatchObject({ code: "page_digest_mismatch" });
 
@@ -243,9 +254,26 @@ describe("claimEvidence loader, cache, and integrity verification", () => {
         chatId: "dlg-a",
         expectedOffset: 1,
         fetcher: async () =>
-          new Response(JSON.stringify(gapPage), { status: 200 }),
+          new Response(JSON.stringify(gapPage), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          }),
       })
     ).rejects.toMatchObject({ code: "non_contiguous_page" });
+
+    // Missing integrity headers fail closed
+    await expect(
+      loadClaimPage(ref1, null, null, {
+        accountScope: "alice",
+        chatId: "dlg-a",
+        fetcher: async () =>
+          new Response(JSON.stringify(page1), { status: 200 }),
+      })
+    ).rejects.toMatchObject({ code: "header_mismatch" });
 
     // Renew clears stale cache and returns new ref with disclosure
     await loadClaimPage(ref1, null, null, {
@@ -297,16 +325,29 @@ describe("claimEvidence loader, cache, and integrity verification", () => {
     await expect(
       downloadVerifiedClaimEvidenceBundle(refLarge, {
         fetcher: async () =>
-          new Response(bytes.slice(0, bytes.byteLength - 10), { status: 200 }),
+          new Response(bytes.slice(0, bytes.byteLength - 10), {
+            status: 200,
+            headers: {
+              "X-Claim-Evidence-Sha256": sha,
+              "X-Claim-Evidence-View-Id": refLarge.view_id,
+            },
+          }),
       })
-    ).rejects.toBeInstanceOf(ClaimEvidenceIntegrityError);
+    ).rejects.toMatchObject({ code: "size_mismatch" });
     expect(saveAsMock).not.toHaveBeenCalled();
 
     const tampered = new Uint8Array(bytes);
     tampered[0] = tampered[0] === 0x7b ? 0x20 : 0x7b;
     await expect(
       downloadVerifiedClaimEvidenceBundle(refLarge, {
-        fetcher: async () => new Response(tampered, { status: 200 }),
+        fetcher: async () =>
+          new Response(tampered, {
+            status: 200,
+            headers: {
+              "X-Claim-Evidence-Sha256": sha,
+              "X-Claim-Evidence-View-Id": refLarge.view_id,
+            },
+          }),
       })
     ).rejects.toMatchObject({ code: "digest_mismatch" });
     expect(saveAsMock).not.toHaveBeenCalled();
@@ -325,6 +366,84 @@ describe("claimEvidence loader, cache, and integrity verification", () => {
     expect(ok.verified).toBe(true);
     expect(ok.sizeBytes).toBe(bytes.byteLength);
     expect(saveAsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("prevents stale in-flight page writes after cache invalidation, aborts oversized streams, and clears cache on 400/403/409/410 downloads", async () => {
+    const ref1 = makeRef({ size_bytes: 32 });
+    const page1 = await makeSealedPage(ref1);
+    let resolveInFlight: ((res: Response) => void) | null = null;
+    const inFlight = new Promise<Response>((resolve) => {
+      resolveInFlight = resolve;
+    });
+    const loadPromise = loadClaimPage(ref1, null, null, {
+      accountScope: "alice",
+      chatId: "dlg-epoch",
+      fetcher: () => inFlight,
+    });
+    clearClaimEvidenceCache();
+    resolveInFlight?.(
+      new Response(JSON.stringify(page1), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+          "X-Claim-Evidence-Sha256": ref1.content_sha256,
+          "X-Claim-Evidence-View-Id": ref1.view_id,
+        },
+      })
+    );
+    await loadPromise;
+    expect(getClaimEvidenceCacheSize()).toBe(0);
+
+    // Oversized stream cancels reader immediately and rejects with size_mismatch.
+    const cancelSpy = vi.fn(async () => undefined);
+    let pulls = 0;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(24));
+        if (pulls >= 5) controller.close();
+      },
+      cancel: cancelSpy,
+    });
+    await expect(
+      downloadVerifiedClaimEvidenceBundle(ref1, {
+        fetcher: async () =>
+          new Response(oversizedStream, {
+            status: 200,
+            headers: {
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          }),
+      })
+    ).rejects.toMatchObject({ code: "size_mismatch" });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    // 400, 403, 409, and 410 download failures clear matching cached pages.
+    for (const status of [400, 403, 409, 410]) {
+      await loadClaimPage(ref1, null, null, {
+        accountScope: "alice",
+        chatId: "dlg-dl",
+        fetcher: async () =>
+          new Response(JSON.stringify(page1), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          }),
+      });
+      expect(getClaimEvidenceCacheSize()).toBe(1);
+      await expect(
+        downloadVerifiedClaimEvidenceBundle(ref1, {
+          accountScope: "alice",
+          chatId: "dlg-dl",
+          fetcher: async () => new Response("rejected", { status }),
+        })
+      ).rejects.toBeInstanceOf(ClaimEvidenceAccessError);
+      expect(getClaimEvidenceCacheSize()).toBe(0);
+    }
   });
 });
 
@@ -565,7 +684,14 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
       accountScope: "alice",
       chatId: "dlg-1",
       fetcher: async () =>
-        new Response(JSON.stringify(cachedPage), { status: 200 }),
+        new Response(JSON.stringify(cachedPage), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Claim-Evidence-Sha256": ref1.content_sha256,
+            "X-Claim-Evidence-View-Id": ref1.view_id,
+          },
+        }),
     });
     expect(getClaimEvidenceCacheSize()).toBe(1);
 
@@ -635,11 +761,208 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
       accountScope: "alice",
       chatId: "dlg-2",
       fetcher: async () =>
-        new Response(JSON.stringify(cachedPage), { status: 200 }),
+        new Response(JSON.stringify(cachedPage), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Claim-Evidence-Sha256": ref1.content_sha256,
+            "X-Claim-Evidence-View-Id": ref1.view_id,
+          },
+        }),
     });
     expect(getClaimEvidenceCacheSize()).toBe(1);
     activeUser.value = "bob";
     await selectChat("dlg-1");
     expect(getClaimEvidenceCacheSize()).toBe(0);
+
+    // Logout ("") also clears pre-seeded cache even before any prior hydration.
+    await loadClaimPage(ref1, null, null, {
+      accountScope: "bob",
+      chatId: "dlg-1",
+      fetcher: async () =>
+        new Response(JSON.stringify(cachedPage), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Claim-Evidence-Sha256": ref1.content_sha256,
+            "X-Claim-Evidence-View-Id": ref1.view_id,
+          },
+        }),
+    });
+    expect(getClaimEvidenceCacheSize()).toBe(1);
+    activeUser.value = "";
+    await selectChat("dlg-1");
+    expect(getClaimEvidenceCacheSize()).toBe(0);
+  });
+
+  it("decodes claim_evidence_ref in decodeQueryData, parses C3 v2 SSE frames, and keeps revision monotonicity in useExecutionEvents", async () => {
+    const ref1 = makeRef({
+      id: "art-q-1",
+      answer_identity: {
+        kind: "non_v2",
+        answer_id: "ans-q-1",
+        answer_sha256: ANSWER_SHA_R1,
+      },
+    });
+    const decodedOk = decodeQueryData({
+      id: 7,
+      answer: "hello",
+      claim_evidence_ref: ref1,
+    });
+    expect(decodedOk.claim_evidence_ref?.id).toBe("art-q-1");
+    expect(() =>
+      decodeQueryData({
+        id: 7,
+        answer: "hello",
+        claim_evidence_ref: { bad: true },
+      })
+    ).toThrow();
+
+    const verifyingFrame = parseExecutionSSEFrame(
+      `event: Custom\ndata: ${JSON.stringify({
+        type: "Custom",
+        name: "phyto.claim_evidence",
+        value: { status: "running", output_revision: 2 },
+      })}\n\n`
+    );
+    expect(verifyingFrame).toEqual({
+      type: "claim_evidence_verifying",
+      outputRevision: 2,
+    });
+
+    const envelopeFrame = parseExecutionSSEFrame(
+      `event: Custom\ndata: ${JSON.stringify({
+        type: "Custom",
+        name: "phyto.claim_evidence",
+        value: {
+          output_revision: 2,
+          schema_version: 2,
+          delivery_state: "reference",
+          claim_evidence_ref: ref1,
+        },
+      })}\n\n`
+    );
+    expect(envelopeFrame.type).toBe("claim_evidence_v2_envelope");
+    if (envelopeFrame.type === "claim_evidence_v2_envelope") {
+      expect(envelopeFrame.outputRevision).toBe(2);
+      expect(envelopeFrame.envelope.claim_evidence_ref?.id).toBe("art-q-1");
+    }
+
+    // useExecutionEvents: newer content revision without claim_evidence_v2 clears stale ref,
+    // and older claim_evidence_v2 MUST NOT attach when current.claim_evidence_v2 is absent.
+    const { getChatState } = useChatStates();
+    const state = getChatState("dlg-ev");
+    const refRev1 = makeRef({ id: "art-ev-r1" });
+    state.renderedChat = {
+      messages: [
+        {
+          id: "msg-1",
+          role: "assistant",
+          content: "v1",
+          executionId: "exec-1",
+          contentRevision: 1,
+          contentOffset: 2,
+          claim_evidence_v2: {
+            schema_version: 2,
+            output_revision: 1,
+            answer_sha256: ANSWER_SHA_R1,
+            delivery_state: "reference",
+            claim_evidence_ref: refRev1,
+          },
+        },
+      ],
+    };
+    const sseBody =
+      `event: execution_event\ndata: ${JSON.stringify(
+        makeV2MessageEvent({
+          seq: 1,
+          eventId: "e-r2-noref",
+          revision: 2,
+          digest: ANSWER_SHA_R2,
+          text: "Revised v2",
+        })
+      )}\n\n` +
+      `event: execution_event\ndata: ${JSON.stringify(
+        makeV2MessageEvent({
+          seq: 2,
+          eventId: "e-r1-stale",
+          revision: 1,
+          digest: ANSWER_SHA_R1,
+          text: "Stale v1",
+          claimEvidenceState: "reference",
+          claimEvidenceRef: refRev1,
+        })
+      )}\n\n` +
+      `event: Custom\ndata: ${JSON.stringify({
+        type: "Custom",
+        name: "phyto.claim_evidence",
+        value: {
+          output_revision: 2,
+          schema_version: 2,
+          delivery_state: "reference",
+          claim_evidence_ref: ref1,
+        },
+      })}\n\n`;
+
+    const eventsApi = useExecutionEvents({
+      getChatState,
+      currentChatId: ref("dlg-ev"),
+      client: {
+        getEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-1",
+            status: "succeeded",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "v1",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        getExecutionEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getExecutionProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-1",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "v1",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        openExecutionStream: async () =>
+          new Response(sseBody, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      },
+    });
+    eventsApi.attachExecution("dlg-ev", "exec-1");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    eventsApi.dispose();
+    const projected = state.renderedChat?.messages[0];
+    expect(projected?.contentRevision).toBe(2);
+    expect(projected?.claim_evidence_v2).toBeUndefined();
+    expect(projected?.claim_evidence_envelope?.claim_evidence_ref?.id).toBe(
+      "art-q-1"
+    );
   });
 });

@@ -1716,4 +1716,162 @@ describe("ChatMessageContent overflow and agent image presentation", () => {
       wrapper.unmount();
     }
   });
+
+  it("propagates accountScope, chatId, claimEvidenceEnvelope, and C3 actions through CitedAnswer and StreamMessage", async () => {
+    const answerSha = "a".repeat(64);
+    const contentSha = "b".repeat(64);
+    const refV2 = {
+      kind: "artifact" as const,
+      id: "art-cmc-1",
+      artifact_type: "claim_evidence" as const,
+      schema_version: 2 as const,
+      answer_identity: {
+        kind: "v2" as const,
+        execution_id: "exec-cmc",
+        message_id: "msg-cmc",
+        output_revision: 1,
+        answer_sha256: answerSha,
+      },
+      verification_id: "ver-cmc",
+      view_id: "view-cmc",
+      claim_count: 1,
+      row_count: 0,
+      size_bytes: 128,
+      content_sha256: contentSha,
+    };
+    const envelope = {
+      schema_version: 2 as const,
+      delivery_state: "reference" as const,
+      claim_evidence_ref: refV2,
+    };
+    const binding = {
+      expected_answer_sha256: answerSha,
+      expected_verification_id: "ver-cmc",
+      expected_draft_revision: 2,
+      verification_gap: "incomplete",
+      approval_scope: "text_only" as const,
+    };
+    const supplementReq = {
+      request_kind: "initial" as const,
+      mode: "selected" as const,
+      targets: { section_ids: [], quotes: [], claim_ids: ["claim-1"] },
+      supplement: true,
+      recheck_of: null,
+    };
+    const recheckReq = {
+      request_kind: "recheck" as const,
+      recheck_of: "ver-cmc",
+    };
+
+    const panelStub = {
+      name: "ClaimEvidencePanel",
+      props: ["accountScope", "chatId", "claimEvidenceEnvelope"],
+      emits: ["approve-draft", "request-supplement", "request-recheck"],
+      template:
+        '<div data-testid="stub-panel" :data-account="accountScope" :data-chat="chatId" :data-envelope="claimEvidenceEnvelope?.delivery_state ?? \'\'"><button data-testid="emit-approve" @click="$emit(\'approve-draft\', $attrs.binding)" /><button data-testid="emit-supp" @click="$emit(\'request-supplement\', $attrs.supp)" /><button data-testid="emit-recheck" @click="$emit(\'request-recheck\', $attrs.recheck)" /></div>',
+    };
+
+    const citedStub = {
+      name: "CitedAnswer",
+      props: [
+        "accountScope",
+        "chatId",
+        "claimEvidenceEnvelope",
+        "claimEvidenceV2",
+      ],
+      emits: ["approve-draft", "request-supplement", "request-recheck"],
+      template:
+        '<div data-testid="stub-cited" :data-account="accountScope" :data-chat="chatId" :data-envelope="claimEvidenceEnvelope?.delivery_state ?? \'\'" />',
+    };
+
+    const citedWrapper = mountWithApp(ChatMessageContent, {
+      props: {
+        message: {
+          role: "assistant",
+          content: "Answer text",
+          claim_evidence_envelope: envelope,
+        },
+        index: 1,
+        isLastMessage: true,
+        accountScope: "acct-alice",
+        chatId: "dlg-cmc",
+        geneNetworkImages: EMPTY_IMAGES,
+        geneNetworkImagesLoading: EMPTY_LOADING,
+        digitalDesignImages: EMPTY_IMAGES,
+        digitalDesignImagesLoading: EMPTY_LOADING,
+      },
+      global: {
+        stubs: {
+          CitedAnswer: citedStub,
+          ClaimEvidencePanel: panelStub,
+        },
+      },
+    });
+    try {
+      const cited = citedWrapper.get('[data-testid="stub-cited"]');
+      expect(cited.attributes("data-account")).toBe("acct-alice");
+      expect(cited.attributes("data-chat")).toBe("dlg-cmc");
+      expect(cited.attributes("data-envelope")).toBe("reference");
+      const citedComp = citedWrapper.findComponent(citedStub);
+      citedComp.vm.$emit("approve-draft", binding);
+      citedComp.vm.$emit("request-supplement", supplementReq);
+      citedComp.vm.$emit("request-recheck", recheckReq);
+      expect(citedWrapper.emitted("approve-draft")).toEqual([[binding]]);
+      expect(citedWrapper.emitted("request-supplement")).toEqual([
+        [supplementReq],
+      ]);
+      expect(citedWrapper.emitted("request-recheck")).toEqual([[recheckReq]]);
+    } finally {
+      citedWrapper.unmount();
+    }
+
+    const streamStub = {
+      name: "StreamMessage",
+      props: ["accountScope", "chatId", "claimEvidenceEnvelope"],
+      emits: ["approve-draft", "request-supplement", "request-recheck"],
+      template:
+        '<div data-testid="stub-stream" :data-account="accountScope" :data-chat="chatId" :data-envelope="claimEvidenceEnvelope?.delivery_state ?? \'\'" />',
+    };
+    const streamWrapper = mountWithApp(ChatMessageContent, {
+      props: {
+        message: {
+          role: "assistant",
+          content: "",
+          streaming: true,
+          blocks: [{ type: "markdown", text: "hi" }],
+          claim_evidence_envelope: envelope,
+        },
+        index: 2,
+        isLastMessage: true,
+        accountScope: "acct-bob",
+        chatId: "dlg-stream",
+        geneNetworkImages: EMPTY_IMAGES,
+        geneNetworkImagesLoading: EMPTY_LOADING,
+        digitalDesignImages: EMPTY_IMAGES,
+        digitalDesignImagesLoading: EMPTY_LOADING,
+      },
+      global: {
+        stubs: {
+          StreamMessage: streamStub,
+        },
+      },
+    });
+    try {
+      const stream = streamWrapper.get('[data-testid="stub-stream"]');
+      expect(stream.attributes("data-account")).toBe("acct-bob");
+      expect(stream.attributes("data-chat")).toBe("dlg-stream");
+      expect(stream.attributes("data-envelope")).toBe("reference");
+      const streamComp = streamWrapper.findComponent(streamStub);
+      streamComp.vm.$emit("approve-draft", binding);
+      streamComp.vm.$emit("request-supplement", supplementReq);
+      streamComp.vm.$emit("request-recheck", recheckReq);
+      expect(streamWrapper.emitted("approve-draft")).toEqual([[binding]]);
+      expect(streamWrapper.emitted("request-supplement")).toEqual([
+        [supplementReq],
+      ]);
+      expect(streamWrapper.emitted("request-recheck")).toEqual([[recheckReq]]);
+    } finally {
+      streamWrapper.unmount();
+    }
+  });
 });

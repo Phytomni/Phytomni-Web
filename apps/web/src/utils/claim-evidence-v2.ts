@@ -472,15 +472,76 @@ function escapeCanonicalString(value: string): string {
   return out + '"';
 }
 
+const C3_MAX_JSON_DEPTH = 128;
+
+interface C3NumberToken {
+  readonly kind: "int" | "float";
+  readonly raw: string;
+  readonly value: number;
+}
+
+const C3_NUMBER_TOKEN = Symbol("C3NumberToken");
+type C3AstNumber = { readonly [C3_NUMBER_TOKEN]: true } & C3NumberToken;
+
+function isC3AstNumber(value: unknown): value is C3AstNumber {
+  return (
+    typeof value === "object" && value !== null && C3_NUMBER_TOKEN in value
+  );
+}
+
+function formatCanonicalC3Float(f: number): string {
+  if (!Number.isFinite(f)) {
+    throw new SyntaxError("Non-finite float in canonical JSON");
+  }
+  if (f === 0) {
+    return Object.is(f, -0) ? "-0.0" : "0.0";
+  }
+  let prefix = "";
+  let abs = f;
+  if (f < 0) {
+    prefix = "-";
+    abs = -f;
+  }
+  const sci = abs.toExponential();
+  const eIdx = sci.indexOf("e");
+  const mantissa = sci.slice(0, eIdx);
+  const exp = Number.parseInt(sci.slice(eIdx + 1), 10);
+  if (!Number.isInteger(exp)) {
+    throw new SyntaxError(`Unexpected float exponent: ${sci}`);
+  }
+  if (exp < -4 || exp >= 16) {
+    const sign = exp < 0 ? "-" : "+";
+    const absExp = String(Math.abs(exp)).padStart(2, "0");
+    return `${prefix}${mantissa}e${sign}${absExp}`;
+  }
+  const digits = mantissa.replace(".", "");
+  if (exp < 0) {
+    return `${prefix}0.${"0".repeat(-exp - 1)}${digits}`;
+  }
+  const intLen = exp + 1;
+  if (intLen >= digits.length) {
+    return `${prefix}${digits}${"0".repeat(intLen - digits.length)}.0`;
+  }
+  return `${prefix}${digits.slice(0, intLen)}.${digits.slice(intLen)}`;
+}
+
 /** Serialize JSON following S21 canonical bytes rules (UTF-8, code-point sorted keys, no HTML escaping). */
 export function canonicalizeC3Json(value: unknown): string {
   if (value === null) return "null";
   if (typeof value === "boolean") return value ? "true" : "false";
+  if (isC3AstNumber(value)) {
+    return value.kind === "float"
+      ? formatCanonicalC3Float(value.value)
+      : value.raw;
+  }
   if (typeof value === "number") {
     if (!Number.isFinite(value)) {
       throw new SyntaxError("Non-finite number in canonical JSON");
     }
-    return Object.is(value, -0) ? "-0.0" : String(value);
+    if (Object.is(value, -0)) return "-0.0";
+    return Number.isInteger(value)
+      ? String(value)
+      : formatCanonicalC3Float(value);
   }
   if (typeof value === "string") {
     return escapeCanonicalString(value);
@@ -548,13 +609,83 @@ function parseJsonStringToken(
   throw new SyntaxError("Unterminated JSON string");
 }
 
-function validateStrictJsonValue(raw: string, start: number): number {
+function parseStrictNumberToken(
+  raw: string,
+  start: number
+): { token: C3AstNumber; next: number } {
+  let pos = start;
+  if (raw[pos] === "-") pos += 1;
+  if (pos >= raw.length) throw new SyntaxError("Invalid JSON number");
+  if (raw[pos] === "0") {
+    pos += 1;
+    if (pos < raw.length && raw[pos] >= "0" && raw[pos] <= "9") {
+      throw new SyntaxError("Leading zero in JSON number");
+    }
+  } else if (raw[pos] >= "1" && raw[pos] <= "9") {
+    while (pos < raw.length && raw[pos] >= "0" && raw[pos] <= "9") {
+      pos += 1;
+    }
+  } else {
+    throw new SyntaxError("Invalid JSON number");
+  }
+  let isFloat = false;
+  if (raw[pos] === ".") {
+    isFloat = true;
+    pos += 1;
+    if (pos >= raw.length || raw[pos] < "0" || raw[pos] > "9") {
+      throw new SyntaxError("Invalid fractional part in JSON number");
+    }
+    while (pos < raw.length && raw[pos] >= "0" && raw[pos] <= "9") {
+      pos += 1;
+    }
+  }
+  if (raw[pos] === "e" || raw[pos] === "E") {
+    isFloat = true;
+    pos += 1;
+    if (raw[pos] === "+" || raw[pos] === "-") pos += 1;
+    if (pos >= raw.length || raw[pos] < "0" || raw[pos] > "9") {
+      throw new SyntaxError("Invalid exponent in JSON number");
+    }
+    while (pos < raw.length && raw[pos] >= "0" && raw[pos] <= "9") {
+      pos += 1;
+    }
+  }
+  const lexeme = raw.slice(start, pos);
+  const num = Number(lexeme);
+  if (!Number.isFinite(num)) {
+    throw new SyntaxError(`Non-finite or overflowing JSON number: ${lexeme}`);
+  }
+  if (!isFloat && !Number.isSafeInteger(num)) {
+    throw new SyntaxError(`Unsafe integer precision loss: ${lexeme}`);
+  }
+  const normalizedInt = !isFloat && lexeme === "-0" ? "0" : lexeme;
+  return {
+    token: {
+      [C3_NUMBER_TOKEN]: true,
+      kind: isFloat ? "float" : "int",
+      raw: normalizedInt,
+      value: num,
+    },
+    next: pos,
+  };
+}
+
+function parseStrictJsonAst(
+  raw: string,
+  start: number,
+  depth: number,
+  preserveNumbers: boolean
+): { value: unknown; next: number } {
+  if (depth > C3_MAX_JSON_DEPTH) {
+    throw new SyntaxError("JSON nesting depth exceeds maximum");
+  }
   let pos = skipWhitespace(raw, start);
   const ch = raw[pos];
   if (ch === "{") {
     pos = skipWhitespace(raw, pos + 1);
+    const out: Record<string, unknown> = {};
     const seen = new Set<string>();
-    if (raw[pos] === "}") return pos + 1;
+    if (raw[pos] === "}") return { value: out, next: pos + 1 };
     for (;;) {
       if (raw[pos] !== '"') throw new SyntaxError("Expected JSON object key");
       const key = parseJsonStringToken(raw, pos);
@@ -564,50 +695,80 @@ function validateStrictJsonValue(raw: string, start: number): number {
       seen.add(key.value);
       pos = skipWhitespace(raw, key.next);
       if (raw[pos] !== ":") throw new SyntaxError("Expected colon");
-      pos = skipWhitespace(raw, validateStrictJsonValue(raw, pos + 1));
-      if (raw[pos] === "}") return pos + 1;
+      const child = parseStrictJsonAst(
+        raw,
+        pos + 1,
+        depth + 1,
+        preserveNumbers
+      );
+      out[key.value] = child.value;
+      pos = skipWhitespace(raw, child.next);
+      if (raw[pos] === "}") return { value: out, next: pos + 1 };
       if (raw[pos] !== ",") throw new SyntaxError("Expected comma");
       pos = skipWhitespace(raw, pos + 1);
     }
   }
   if (ch === "[") {
     pos = skipWhitespace(raw, pos + 1);
-    if (raw[pos] === "]") return pos + 1;
+    const out: unknown[] = [];
+    if (raw[pos] === "]") return { value: out, next: pos + 1 };
     for (;;) {
-      pos = skipWhitespace(raw, validateStrictJsonValue(raw, pos));
-      if (raw[pos] === "]") return pos + 1;
+      const child = parseStrictJsonAst(raw, pos, depth + 1, preserveNumbers);
+      out.push(child.value);
+      pos = skipWhitespace(raw, child.next);
+      if (raw[pos] === "]") return { value: out, next: pos + 1 };
       if (raw[pos] !== ",") throw new SyntaxError("Expected comma");
       pos = skipWhitespace(raw, pos + 1);
     }
   }
   if (ch === '"') {
-    return parseJsonStringToken(raw, pos).next;
+    const str = parseJsonStringToken(raw, pos);
+    return { value: str.value, next: str.next };
   }
-  if (raw.startsWith("true", pos) || raw.startsWith("null", pos)) {
-    return pos + 4;
-  }
-  if (raw.startsWith("false", pos)) {
-    return pos + 5;
-  }
-  const numMatch = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(
-    raw.slice(pos)
-  );
-  if (!numMatch) throw new SyntaxError("Invalid JSON token");
-  const num = Number(numMatch[0]);
-  if (!Number.isFinite(num)) throw new SyntaxError("Non-finite JSON number");
-  return pos + numMatch[0].length;
+  if (raw.startsWith("true", pos)) return { value: true, next: pos + 4 };
+  if (raw.startsWith("false", pos)) return { value: false, next: pos + 5 };
+  if (raw.startsWith("null", pos)) return { value: null, next: pos + 4 };
+  const parsedNum = parseStrictNumberToken(raw, pos);
+  return {
+    value: preserveNumbers ? parsedNum.token : parsedNum.token.value,
+    next: parsedNum.next,
+  };
 }
 
-/** Parse UTF-8 JSON strictly rejecting BOM, duplicate keys (incl. escaped), lone surrogates, and non-finite numbers. */
-export function parseStrictC3Json(raw: string): unknown {
+function parseStrictC3Root(raw: string, preserveNumbers: boolean): unknown {
   if (raw.length === 0 || raw.charCodeAt(0) === 0xfeff) {
     throw new SyntaxError("Empty or BOM-prefixed JSON");
   }
-  const end = skipWhitespace(raw, validateStrictJsonValue(raw, 0));
+  const parsed = parseStrictJsonAst(raw, 0, 0, preserveNumbers);
+  const end = skipWhitespace(raw, parsed.next);
   if (end !== raw.length) {
     throw new SyntaxError("Trailing JSON content");
   }
-  return JSON.parse(raw) as unknown;
+  return parsed.value;
+}
+
+/** Parse UTF-8 JSON strictly rejecting BOM, duplicate keys (incl. escaped), lone surrogates, excessive nesting, unsafe ints, and non-finite numbers. */
+export function parseStrictC3Json(raw: string): unknown {
+  return parseStrictC3Root(raw, false);
+}
+
+/** Parse raw strict JSON preserving int-vs-float lexemes and serialize to S21 canonical JSON. */
+export function canonicalizeC3JsonFromRaw(raw: string): string {
+  return canonicalizeC3Json(parseStrictC3Root(raw, true));
+}
+
+/** Canonicalize a raw strict JSON object omitting one top-level field (used for page_sha256). */
+export function canonicalizeC3ObjectWithoutKeyFromRaw(
+  raw: string,
+  omittedKey: string
+): string {
+  const ast = parseStrictC3Root(raw, true);
+  if (!isPlainRecord(ast)) {
+    throw new SyntaxError("Expected JSON object");
+  }
+  const copy: Record<string, unknown> = { ...ast };
+  delete copy[omittedKey];
+  return canonicalizeC3Json(copy);
 }
 
 export async function sha256Hex(input: string | Uint8Array): Promise<string> {
@@ -927,6 +1088,13 @@ function decodeClaimOccurrence(
   ) {
     return fail();
   }
+  const contextChars = [...value.context];
+  if (
+    value.end > contextChars.length ||
+    contextChars.slice(value.start, value.end).join("") !== value.quote
+  ) {
+    return fail();
+  }
   const candidates: CandidateLocator[] = [];
   for (const rawCandidate of value.candidate_locators) {
     const decoded = decodeCandidateLocator(rawCandidate);
@@ -970,6 +1138,11 @@ function decodeParentClaimBinding(
   ) {
     return fail();
   }
+  const seenOccs = new Set<string>();
+  for (const occId of value.selected_occurrence_ids) {
+    if (seenOccs.has(occId)) return fail("identifier_conflict");
+    seenOccs.add(occId);
+  }
   return {
     ok: true,
     value: {
@@ -1011,6 +1184,22 @@ export function decodeClaimInventoryItem(
     !isNullableString(value.incomplete_reason) ||
     !Array.isArray(value.occurrences) ||
     value.occurrences.length === 0
+  ) {
+    return fail();
+  }
+  const checkStatus = value.check_status as ClaimCheckStatus;
+  if ((value.scope_status === "in_scope") !== value.in_target_scope) {
+    return fail();
+  }
+  if (
+    (value.scope_status === "out_of_scope") !==
+    (checkStatus === "out_of_scope")
+  ) {
+    return fail();
+  }
+  if (
+    (checkStatus === "incomplete" || checkStatus === "no_checkable_material") &&
+    value.incomplete_reason === null
   ) {
     return fail();
   }
@@ -1251,6 +1440,13 @@ export function decodeEvidenceBundle(
       return fail("identifier_conflict");
     }
   }
+  if (
+    (value.inventory_status === "incomplete" ||
+      value.verification_status === "incomplete") &&
+    value.incomplete_reason === null
+  ) {
+    return fail();
+  }
   const materials: MaterialSummaryEntry[] = [];
   for (const rawMat of value.material_summary) {
     const decoded = decodeMaterialSummaryEntry(rawMat);
@@ -1259,6 +1455,8 @@ export function decodeEvidenceBundle(
   }
   const inventory: ClaimInventoryItem[] = [];
   const claimMap = new Map<string, ClaimInventoryItem>();
+  const globalOccOwner = new Map<string, string>();
+  const claimOccSets = new Map<string, Set<string>>();
   for (const rawClaim of value.claim_inventory) {
     const decoded = decodeClaimInventoryItem(rawClaim);
     if (!decoded.ok) return decoded;
@@ -1268,11 +1466,22 @@ export function decodeEvidenceBundle(
     if (value.record_kind === "initial" && decoded.value.parent_binding) {
       return fail();
     }
+    const occSet = new Set<string>();
+    for (const occ of decoded.value.occurrences) {
+      if (globalOccOwner.has(occ.occurrence_id)) {
+        return fail("identifier_conflict");
+      }
+      globalOccOwner.set(occ.occurrence_id, decoded.value.claim_id);
+      occSet.add(occ.occurrence_id);
+    }
     claimMap.set(decoded.value.claim_id, decoded.value);
+    claimOccSets.set(decoded.value.claim_id, occSet);
     inventory.push(decoded.value);
   }
   const rows: ClaimEvidenceRow[] = [];
   const rowKeys = new Set<string>();
+  const rowCountsByClaim = new Map<string, number>();
+  const unsupportedClaims = new Set<string>();
   for (const rawRow of value.claim_evidence) {
     const decoded = decodeClaimEvidenceRow(rawRow);
     if (!decoded.ok) return decoded;
@@ -1286,16 +1495,36 @@ export function decodeEvidenceBundle(
     ) {
       return fail();
     }
+    if (decoded.value.relation === "unsupported") {
+      if (owner.check_status !== "complete") return fail();
+      unsupportedClaims.add(decoded.value.claim_id);
+    }
     if (
       value.record_kind === "initial" &&
       decoded.value.associations.some((a) => a.source_scope === "supplement")
     ) {
       return fail();
     }
+    const occSet = claimOccSets.get(decoded.value.claim_id);
+    for (const assoc of decoded.value.associations) {
+      if (
+        assoc.occurrence_id !== null &&
+        (!occSet || !occSet.has(assoc.occurrence_id))
+      ) {
+        return fail();
+      }
+    }
     const key = `${decoded.value.claim_id}\0${decoded.value.doc_id ?? ""}\0${decoded.value.version ?? ""}\0${decoded.value.locator ?? ""}`;
     if (rowKeys.has(key)) return fail("identifier_conflict");
     rowKeys.add(key);
+    rowCountsByClaim.set(
+      decoded.value.claim_id,
+      (rowCountsByClaim.get(decoded.value.claim_id) ?? 0) + 1
+    );
     rows.push(decoded.value);
+  }
+  for (const claimId of unsupportedClaims) {
+    if ((rowCountsByClaim.get(claimId) ?? 0) > 1) return fail();
   }
   if (
     inventory.length !== value.claim_count ||
@@ -1598,6 +1827,9 @@ export function decodeReviewVerificationBinding(
   ) {
     return fail();
   }
+  if (value.verification_status === "incomplete" && incompleteReason === null) {
+    return fail();
+  }
   let ref: EvidenceRef | null = null;
   if (deliveryState === "reference") {
     if (rawRef === null || unavailableReason !== null) return fail();
@@ -1835,4 +2067,22 @@ export function c3MessageRecordEqual(
     canonicalizeC3Json(left.claim_evidence_ref) ===
     canonicalizeC3Json(right.claim_evidence_ref)
   );
+}
+
+/** Verify an inline ClaimEvidenceDeliveryEnvelope's canonical byte length and SHA-256 against transport_metadata. */
+export async function verifyInlineClaimEvidenceEnvelope(
+  value: unknown
+): Promise<C3DecodeResult<ClaimEvidenceDeliveryEnvelope>> {
+  const decoded = decodeClaimEvidenceDeliveryEnvelope(value);
+  if (!decoded.ok) return decoded;
+  if (decoded.value.delivery_state !== "inline") return decoded;
+  const bundle = decoded.value.bundle;
+  const meta = decoded.value.transport_metadata;
+  if (!bundle || !meta) return fail();
+  const canonical = canonicalizeC3Json(bundle);
+  const bytes = new TextEncoder().encode(canonical);
+  if (bytes.byteLength !== meta.size_bytes) return fail();
+  const digest = await sha256Hex(bytes);
+  if (digest !== meta.content_sha256) return fail();
+  return decoded;
 }

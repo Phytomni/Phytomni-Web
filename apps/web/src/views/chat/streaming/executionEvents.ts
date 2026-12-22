@@ -15,6 +15,7 @@ import {
   decodeEvidenceRef,
   isSafeClaimEvidencePublicString,
   type C3MessageClaimEvidenceRecord,
+  type ClaimEvidenceDeliveryEnvelope,
 } from "@/utils/claim-evidence-v2";
 
 export const EXECUTION_EVENT_KINDS = [
@@ -402,6 +403,9 @@ export interface ExecutionProjection {
   claimEvidence?: ClaimEvidenceItem[];
   claimEvidenceV2?: C3MessageClaimEvidenceRecord;
   claimEvidenceV2Revision?: number;
+  claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope;
+  claimEvidenceVerifying?: boolean;
+  claimEvidenceRevision?: number;
 }
 
 export interface ExecutionEventPage {
@@ -522,6 +526,9 @@ export interface ExecutionRunState {
   claimEvidence?: ClaimEvidenceItem[];
   claimEvidenceV2?: C3MessageClaimEvidenceRecord;
   claimEvidenceV2Revision?: number;
+  claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope;
+  claimEvidenceVerifying?: boolean;
+  claimEvidenceRevision?: number;
 }
 
 export interface ExecutionWorkspaceTab {

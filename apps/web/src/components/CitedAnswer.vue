@@ -25,14 +25,18 @@
       v-if="
         (claimEvidence && claimEvidence.length > 0) ||
         claimEvidenceV2 ||
+        claimEvidenceEnvelope ||
         claimEvidenceVerifying ||
         draftVerificationContext
       "
       ref="claimEvidencePanelRef"
       :claim-evidence="claimEvidence"
       :claim-evidence-v2="claimEvidenceV2"
+      :claim-evidence-envelope="claimEvidenceEnvelope"
       :verifying="claimEvidenceVerifying"
       :draft-context="draftVerificationContext"
+      :account-scope="accountScope"
+      :chat-id="chatId"
       :references-count="references?.length ?? 0"
       :ns="ns"
       @focus-reference="handleFocusReference"
@@ -60,6 +64,7 @@ import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
 import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
 import type {
   C3MessageClaimEvidenceRecord,
+  ClaimEvidenceDeliveryEnvelope,
   DraftApprovalBinding,
   DraftVerificationContext,
   VerificationRequest,
@@ -81,8 +86,11 @@ const props = withDefaults(
     references?: readonly unknown[];
     claimEvidence?: readonly ClaimEvidenceItem[];
     claimEvidenceV2?: C3MessageClaimEvidenceRecord | null;
+    claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope | null;
     claimEvidenceVerifying?: boolean;
     draftVerificationContext?: DraftVerificationContext | null;
+    accountScope?: string;
+    chatId?: string;
     resources?: readonly AuthorizedScientificResource[];
     instantMessage?: boolean;
     ns: string;

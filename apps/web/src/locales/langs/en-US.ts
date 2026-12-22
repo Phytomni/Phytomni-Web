@@ -496,6 +496,7 @@ export default {
       downloadFailed: "Download verification failed: {reason}",
       draftApprovalTitle: "Draft verification status before approval",
       draftRevisionLabel: "Draft revision: {revision}",
+      draftStatusLabel: "Draft verification status: {status}",
       draftGapLabel: "Verification gap: {gap}",
       draftApprovalNotice:
         "Human approval confirms text only and does not substitute for verification.",
@@ -503,6 +504,23 @@ export default {
       requestSupplementButton: "Request supplement check",
       requestRecheckButton: "Request recheck",
       scopeEmpty: "No claims in this category.",
+      statusPending: "Verification status pending...",
+      partialInventoryNotice:
+        "Partial page loaded ({loaded}/{total} claims); ratios and status reflect loaded claims only.",
+      detailOriginalTitle: "Original citation evidence rows",
+      unsupportedTitle: "No supporting evidence / unassociated rows",
+      conflictUnloadedNotice:
+        "This claim is marked with conflicting evidence; load additional pages to inspect both sides.",
+      traceabilitySelectClaimHint:
+        "Select a claim to inspect per-claim traceability.",
+      traceabilityScopeBreakdown:
+        "Original: {original} · Same-round: {sameRound} · Supplement: {supplement}",
+      verificationOrigin: {
+        auto_suggested: "Auto-suggested",
+        human_verified: "Human-verified",
+      },
+      nonV2RefNotice:
+        "Non-V2 reference artifacts cannot use the Execution V2 paging proxy or download action.",
     },
     welcomeTitle: "What would you like to explore?",
     history: {

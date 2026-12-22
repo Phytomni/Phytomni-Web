@@ -20,7 +20,9 @@ import {
 } from "@/utils/citation-presentation";
 import {
   c3MessageRecordEqual,
+  decodeClaimEvidenceDeliveryEnvelope,
   type C3MessageClaimEvidenceRecord,
+  type ClaimEvidenceDeliveryEnvelope,
 } from "@/utils/claim-evidence-v2";
 import { clearClaimEvidenceCache } from "../claimEvidence";
 import { executionReportProjection } from "../utils/report-presentation";
@@ -109,6 +111,12 @@ export type ParsedExecutionSSE =
     }
   | { type: "tracking"; health: string }
   | { type: "claim_evidence"; items: ClaimEvidenceItem[] }
+  | {
+      type: "claim_evidence_v2_envelope";
+      envelope: ClaimEvidenceDeliveryEnvelope;
+      outputRevision?: number;
+    }
+  | { type: "claim_evidence_verifying"; outputRevision?: number }
   | { type: "gap" }
   | { type: "heartbeat" }
   | { type: "invalid"; reason: string };
@@ -191,9 +199,42 @@ export function parseExecutionSSEFrame(frame: string): ParsedExecutionSSE {
       record.value !== null &&
       !Array.isArray(record.value)
     ) {
-      const decoded = decodeClaimEvidenceStrict(
-        (record.value as Record<string, unknown>).claim_evidence
-      );
+      const frameValue = record.value as Record<string, unknown>;
+      const frameRevision =
+        typeof frameValue.output_revision === "number" &&
+        Number.isSafeInteger(frameValue.output_revision) &&
+        frameValue.output_revision >= 0
+          ? frameValue.output_revision
+          : undefined;
+      if (frameValue.schema_version === 2 && "delivery_state" in frameValue) {
+        const envelopeInput = { ...frameValue };
+        if (frameRevision !== undefined) {
+          delete envelopeInput.output_revision;
+        }
+        const decodedEnvelope =
+          decodeClaimEvidenceDeliveryEnvelope(envelopeInput);
+        return decodedEnvelope.ok
+          ? {
+              type: "claim_evidence_v2_envelope",
+              envelope: decodedEnvelope.value,
+              ...(frameRevision === undefined
+                ? {}
+                : { outputRevision: frameRevision }),
+            }
+          : { type: "invalid", reason: "invalid_claim_evidence" };
+      }
+      if (
+        frameValue.status === "running" ||
+        frameValue.verification_status === "running"
+      ) {
+        return {
+          type: "claim_evidence_verifying",
+          ...(frameRevision === undefined
+            ? {}
+            : { outputRevision: frameRevision }),
+        };
+      }
+      const decoded = decodeClaimEvidenceStrict(frameValue.claim_evidence);
       return decoded.ok
         ? { type: "claim_evidence", items: decoded.value ?? [] }
         : { type: "invalid", reason: "invalid_claim_evidence" };
@@ -365,23 +406,22 @@ export function useExecutionEvents(options: {
     const runV2Rev = run.claimEvidenceV2Revision ?? run.outputRevision;
     const currentV2Rev = current.claim_evidence_v2?.output_revision ?? -1;
     if (runV2 !== undefined) {
-      if (runV2Rev > currentV2Rev) {
-        if (current.claim_evidence_v2) {
-          clearClaimEvidenceCache({
-            chatId: dialogueId,
-            executionId: run.executionId,
-            messageId: current.id,
-          });
+      if (!current.claim_evidence_v2) {
+        if (runV2Rev >= currentRevision) {
+          nextClaimEvidenceV2 = runV2;
         }
+      } else if (runV2Rev > currentV2Rev) {
+        clearClaimEvidenceCache({
+          chatId: dialogueId,
+          executionId: run.executionId,
+          messageId: current.id,
+        });
         nextClaimEvidenceV2 = runV2;
       } else if (
         runV2Rev === currentV2Rev &&
-        current.claim_evidence_v2 &&
         !c3MessageRecordEqual(current.claim_evidence_v2, runV2)
       ) {
         nextClaimEvidenceV2 = current.claim_evidence_v2;
-      } else if (!current.claim_evidence_v2) {
-        nextClaimEvidenceV2 = runV2;
       }
     } else if (hasNewerContent && current.claim_evidence_v2) {
       clearClaimEvidenceCache({
@@ -392,6 +432,16 @@ export function useExecutionEvents(options: {
       nextClaimEvidenceV2 = undefined;
       clearClaimEvidenceV2Field = true;
     }
+    const effectiveOutputRevision = hasNewerContent
+      ? run.outputRevision
+      : currentRevision;
+    const envelopeFresh =
+      run.claimEvidenceRevision === undefined ||
+      run.claimEvidenceRevision >= effectiveOutputRevision;
+    const clearClaimEvidenceEnvelopeField =
+      hasNewerContent &&
+      Boolean(current.claim_evidence_envelope) &&
+      !envelopeFresh;
     const table =
       event?.kind === "message.completed"
         ? decodeTableMessagePresentation(run.outputText)
@@ -426,6 +476,12 @@ export function useExecutionEvents(options: {
       ...(nextClaimEvidenceV2 === undefined
         ? {}
         : { claim_evidence_v2: nextClaimEvidenceV2 }),
+      ...(run.claimEvidenceEnvelope === undefined || !envelopeFresh
+        ? {}
+        : { claim_evidence_envelope: run.claimEvidenceEnvelope }),
+      ...(run.claimEvidenceVerifying === undefined || !envelopeFresh
+        ? {}
+        : { claim_evidence_verifying: run.claimEvidenceVerifying }),
       status: run.status,
       executionId: run.executionId,
       executionRun: run,
@@ -437,6 +493,9 @@ export function useExecutionEvents(options: {
     };
     if (clearClaimEvidenceV2Field) {
       delete nextMessage.claim_evidence_v2;
+    }
+    if (clearClaimEvidenceEnvelopeField) {
+      delete nextMessage.claim_evidence_envelope;
     }
     messages.splice(index, 1, nextMessage);
   }
@@ -654,6 +713,50 @@ export function useExecutionEvents(options: {
                 subscription.projectRun(subscription.dialogueId, {
                   ...current,
                   claimEvidence: mergedClaimEvidence,
+                  claimEvidenceVerifying: false,
+                });
+                continue;
+              }
+              if (parsed.type === "claim_evidence_verifying") {
+                const current = withStreamContact(
+                  liveState.executionRuns[executionId] ??
+                    createExecutionRunState(executionId, 2)
+                );
+                if (
+                  parsed.outputRevision !== undefined &&
+                  current.claimEvidenceRevision !== undefined &&
+                  parsed.outputRevision < current.claimEvidenceRevision
+                ) {
+                  continue;
+                }
+                subscription.projectRun(subscription.dialogueId, {
+                  ...current,
+                  claimEvidenceVerifying: true,
+                  ...(parsed.outputRevision === undefined
+                    ? {}
+                    : { claimEvidenceRevision: parsed.outputRevision }),
+                });
+                continue;
+              }
+              if (parsed.type === "claim_evidence_v2_envelope") {
+                const current = withStreamContact(
+                  liveState.executionRuns[executionId] ??
+                    createExecutionRunState(executionId, 2)
+                );
+                if (
+                  parsed.outputRevision !== undefined &&
+                  current.claimEvidenceRevision !== undefined &&
+                  parsed.outputRevision < current.claimEvidenceRevision
+                ) {
+                  continue;
+                }
+                subscription.projectRun(subscription.dialogueId, {
+                  ...current,
+                  claimEvidenceEnvelope: parsed.envelope,
+                  claimEvidenceVerifying: false,
+                  ...(parsed.outputRevision === undefined
+                    ? {}
+                    : { claimEvidenceRevision: parsed.outputRevision }),
                 });
                 continue;
               }

@@ -381,6 +381,8 @@ export function formatMessageWithDocsForCopy(
                               .archiveRetryingByMessageId[message.id || '']
                           )
                         "
+                        :account-scope="uploadUsername"
+                        :chat-id="currentChatId"
                         @download-result-archive="
                           downloadMessageArchive(message, $event)
                         "
@@ -397,6 +399,11 @@ export function formatMessageWithDocsForCopy(
                         @a2ui-retry="
                           (surfaceId) => retryAction(message, surfaceId)
                         "
+                        @approve-draft="
+                          (binding) => handleApproveDraft(message, binding)
+                        "
+                        @request-supplement="handleRequestSupplement"
+                        @request-recheck="handleRequestRecheck"
                       />
 
                       <template #activity>
@@ -789,16 +796,38 @@ export function formatMessageWithDocsForCopy(
                   />
                   <ClaimEvidencePanel
                     v-if="
-                      currentArtifactMessage.claim_evidence &&
-                      currentArtifactMessage.claim_evidence.length > 0
+                      (currentArtifactMessage.claim_evidence &&
+                        currentArtifactMessage.claim_evidence.length > 0) ||
+                      currentArtifactMessage.claim_evidence_v2 ||
+                      currentArtifactMessage.claim_evidence_envelope ||
+                      currentArtifactMessage.claim_evidence_verifying ||
+                      currentArtifactMessage.draftVerificationContext
                     "
                     ref="artifactClaimEvidencePanelRef"
                     :claim-evidence="currentArtifactMessage.claim_evidence"
+                    :claim-evidence-v2="
+                      currentArtifactMessage.claim_evidence_v2
+                    "
+                    :claim-evidence-envelope="
+                      currentArtifactMessage.claim_evidence_envelope
+                    "
+                    :verifying="currentArtifactMessage.claim_evidence_verifying"
+                    :draft-context="
+                      currentArtifactMessage.draftVerificationContext
+                    "
+                    :account-scope="uploadUsername"
+                    :chat-id="currentChatId"
                     :references-count="
                       currentArtifactMessage.doc_list?.length ?? 0
                     "
                     :ns="artifactNamespace"
                     @focus-reference="handleArtifactFocusReference"
+                    @approve-draft="
+                      (binding) =>
+                        handleApproveDraft(currentArtifactMessage!, binding)
+                    "
+                    @request-supplement="handleRequestSupplement"
+                    @request-recheck="handleRequestRecheck"
                   />
                 </template>
                 <CitedAnswer
@@ -810,12 +839,30 @@ export function formatMessageWithDocsForCopy(
                   "
                   :references="currentArtifactMessage.doc_list"
                   :claim-evidence="currentArtifactMessage.claim_evidence"
+                  :claim-evidence-v2="currentArtifactMessage.claim_evidence_v2"
+                  :claim-evidence-envelope="
+                    currentArtifactMessage.claim_evidence_envelope
+                  "
+                  :claim-evidence-verifying="
+                    currentArtifactMessage.claim_evidence_verifying
+                  "
+                  :draft-verification-context="
+                    currentArtifactMessage.draftVerificationContext
+                  "
+                  :account-scope="uploadUsername"
+                  :chat-id="currentChatId"
                   :resources="currentArtifactResources"
                   :ns="artifactNamespace"
                   surface="artifact"
                   reference-presentation="external"
                   @citation-activate="activateEvidence"
                   @resource-activate="activateArtifactResource"
+                  @approve-draft="
+                    (binding) =>
+                      handleApproveDraft(currentArtifactMessage!, binding)
+                  "
+                  @request-supplement="handleRequestSupplement"
+                  @request-recheck="handleRequestRecheck"
                 />
               </template>
               <template #evidence>
@@ -1076,6 +1123,10 @@ import type {
   ScientificCitationActivation,
   ScientificResourceActivation,
 } from "@/utils/scientific-markdown/types";
+import type {
+  DraftApprovalBinding,
+  VerificationRequest,
+} from "@/utils/claim-evidence-v2";
 import type { BotRunProjection } from "./botProjection";
 import { type BotLifecycleState } from "./streaming/botLifecycleReducer";
 import {
@@ -3068,7 +3119,8 @@ function executionOperationId(prefix: string): string {
 async function submitV2ExecutionAction(
   message: ChatMessage,
   event: A2uiSurfaceActionEvent,
-  actionId: string
+  actionId: string,
+  payloadOverride?: Readonly<Record<string, unknown>>
 ): Promise<boolean> {
   if (!message.executionId || !currentChatId.value) return false;
   const run = getChatState(currentChatId.value).executionRuns[
@@ -3088,13 +3140,70 @@ async function submitV2ExecutionAction(
       expectedRevision: run.operationRevision,
       surfaceId: event.surfaceId,
       widget: event.intent.widget,
-      payload: event.intent.payload,
+      payload: payloadOverride ?? event.intent.payload,
     });
     return true;
   } catch {
     ElMessage.error(t("chat.execution.actionFailed"));
     return true;
   }
+}
+
+async function handleApproveDraft(
+  message: ChatMessage,
+  binding: DraftApprovalBinding
+): Promise<void> {
+  if (!message.executionId || !currentChatId.value) {
+    ElMessage.warning(t("chat.execution.actionFailed"));
+    return;
+  }
+  const run = getChatState(currentChatId.value).executionRuns[
+    message.executionId
+  ];
+  if (
+    !run ||
+    run.schemaVersion !== 2 ||
+    !run.inputRequired ||
+    run.inputRequired.widget !== "confirm"
+  ) {
+    ElMessage.warning(t("chat.execution.actionFailed"));
+    return;
+  }
+  await submitV2ExecutionAction(
+    message,
+    {
+      surfaceId: run.inputRequired.surfaceId,
+      intent: { widget: "confirm", payload: { accepted: true } },
+    },
+    executionOperationId("approve-draft"),
+    {
+      accepted: true,
+      expected_answer_sha256: binding.expected_answer_sha256,
+      expected_verification_id: binding.expected_verification_id,
+      expected_draft_revision: binding.expected_draft_revision,
+      verification_gap: binding.verification_gap,
+      approval_scope: binding.approval_scope,
+    }
+  );
+}
+
+async function handleRequestSupplement(
+  verification: VerificationRequest
+): Promise<void> {
+  if (!currentChatId.value) return;
+  const chatState = getChatState(currentChatId.value);
+  if (!chatState) return;
+  if (!chatState.messageInput.trim()) {
+    chatState.verificationRequest = verification;
+    return;
+  }
+  await sendMessage({ verification });
+}
+
+async function handleRequestRecheck(
+  verification: VerificationRequest
+): Promise<void> {
+  await sendMessage({ verification });
 }
 
 const pendingExecutionCancels = new Set<string>();
