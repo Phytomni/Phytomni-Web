@@ -107,6 +107,7 @@ type c3LoadedRecord struct {
 	AnswerID       citation.C3AnswerIdentity
 	Ref            *citation.EvidenceRef
 	Bundle         *citation.EvidenceBundle
+	Legacy         *citation.LegacyUncollectedEnvelope
 	BundleBytes    []byte
 	V2EventBytes   []byte
 	V2Event        *rxBot.ExecutionEventV2
@@ -230,6 +231,29 @@ func decodeC3AnswerIdentityJSON(raw json.RawMessage) (citation.C3AnswerIdentity,
 	default:
 		return citation.C3AnswerIdentity{}, fmt.Errorf("invalid answer_identity kind %q", kind)
 	}
+}
+
+func decodeLegacyUncollectedBundleBytes(raw []byte) (citation.LegacyUncollectedEnvelope, error) {
+	parsed, err := citation.DecodeStrictC3JSON(raw, "legacy_uncollected")
+	if err != nil {
+		return citation.LegacyUncollectedEnvelope{}, err
+	}
+	obj, ok := parsed.(map[string]any)
+	if !ok || obj == nil {
+		return citation.LegacyUncollectedEnvelope{}, errors.New("legacy_uncollected bundle must be JSON object")
+	}
+	if ver, hasVer := obj["schema_version"]; hasVer {
+		verInt, ok := ver.(int64)
+		if !ok || verInt != c3ExchangeSchemaVersion {
+			return citation.LegacyUncollectedEnvelope{}, fmt.Errorf("legacy_uncollected schema_version %v != 2", ver)
+		}
+		delete(obj, "schema_version")
+	}
+	canon, err := citation.CanonicalC3(obj)
+	if err != nil {
+		return citation.LegacyUncollectedEnvelope{}, err
+	}
+	return citation.DecodeLegacyUncollectedEnvelope(canon)
 }
 
 func answerIdentityEqual(a, b citation.C3AnswerIdentity) bool {
@@ -439,9 +463,37 @@ func loadAndVerifyBotRecords(botDir string, manifest c3BotManifest) ([]c3LoadedR
 			return nil, fmt.Errorf("record %s declares delivery_state=reference without evidence_ref", spec.SlotID)
 		}
 		if spec.RecordKind == "legacy_uncollected" {
-			if spec.BundleRelpath != nil || rec.Ref != nil {
-				return nil, fmt.Errorf("legacy_uncollected record %s must not carry bundle or ref", spec.SlotID)
+			if rec.Ref != nil {
+				return nil, fmt.Errorf("legacy_uncollected record %s must not carry evidence_ref", spec.SlotID)
 			}
+			legacyEnv := citation.LegacyUncollectedEnvelope{
+				Status:         citation.C3StatusUnverified,
+				Reason:         citation.C3ReasonLegacyNotCollected,
+				AnswerIdentity: answerID,
+			}
+			if spec.BundleRelpath != nil && strings.TrimSpace(*spec.BundleRelpath) != "" {
+				bundleBytes, err := readBotArtifact(botDir, *spec.BundleRelpath)
+				if err != nil {
+					return nil, fmt.Errorf("record %s legacy bundle: %w", spec.SlotID, err)
+				}
+				gotSHA := c3SHA256Hex(bundleBytes)
+				if spec.BundleSHA256 != nil && *spec.BundleSHA256 != gotSHA {
+					return nil, fmt.Errorf("record %s legacy bundle_sha256 mismatch: got %s want %s", spec.SlotID, gotSHA, *spec.BundleSHA256)
+				}
+				if spec.BundleSizeBytes != nil && *spec.BundleSizeBytes != int64(len(bundleBytes)) {
+					return nil, fmt.Errorf("record %s legacy bundle_size_bytes mismatch: got %d want %d", spec.SlotID, len(bundleBytes), *spec.BundleSizeBytes)
+				}
+				decoded, err := decodeLegacyUncollectedBundleBytes(bundleBytes)
+				if err != nil {
+					return nil, fmt.Errorf("record %s invalid legacy bundle: %w", spec.SlotID, err)
+				}
+				if !answerIdentityEqual(decoded.AnswerIdentity, answerID) {
+					return nil, fmt.Errorf("record %s legacy bundle answer_identity mismatch", spec.SlotID)
+				}
+				legacyEnv = decoded
+				rec.BundleBytes = bundleBytes
+			}
+			rec.Legacy = &legacyEnv
 			loaded = append(loaded, rec)
 			continue
 		}
@@ -857,14 +909,18 @@ func buildExportRecordSource(
 	scope string,
 ) (ExportRecordSource, error) {
 	if rec.Spec.RecordKind == "legacy_uncollected" {
-		return ExportRecordSource{
-			Owner:           c3ExchangeOwner,
-			ProvenanceScope: scope,
-			Legacy: &citation.LegacyUncollectedEnvelope{
+		legacy := rec.Legacy
+		if legacy == nil {
+			legacy = &citation.LegacyUncollectedEnvelope{
 				Status:         citation.C3StatusUnverified,
 				Reason:         citation.C3ReasonLegacyNotCollected,
 				AnswerIdentity: rec.AnswerID,
-			},
+			}
+		}
+		return ExportRecordSource{
+			Owner:           c3ExchangeOwner,
+			ProvenanceScope: scope,
+			Legacy:          legacy,
 		}, nil
 	}
 	if rec.Spec.DeliveryState == citation.C3DeliveryUnavailable {
@@ -1990,6 +2046,32 @@ func buildStandaloneC3BotExchange(t *testing.T, exchangeDir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	s6BotBundle, err := citation.CanonicalC3(map[string]any{
+		"schema_version":        int64(2),
+		"status":                s6Env.Status,
+		"reason":                s6Env.Reason,
+		"source_schema_version": s6Env.SourceSchemaVersion,
+		"answer_identity":       s6Env.AnswerIdentity,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeBundle("bundles/s6_legacy.json", s6BotBundle)
+
+	a07Rev2 := int64(2)
+	a07ParentVer := "ver-a07-draft-r1"
+	a07Bundle := s20R2Bundle
+	a07Bundle.AnswerIdentity = citation.C3AnswerIdentity{
+		Kind: "v2", ExecutionID: "exec-a07-001", MessageID: "msg-a07-001",
+		OutputRevision: &a07Rev2, AnswerSHA256: s20R2Bundle.AnswerIdentity.AnswerSHA256,
+	}
+	a07Bundle.VerificationID = "ver-a07-final-r2"
+	a07Bundle.RecordKind = "recheck"
+	a07Bundle.ParentVerificationID = &a07ParentVer
+	a07Bundle.ScopeSummary = "Final review revision rebound as primary recheck slot."
+	a07Ref, a07Canon, _ := buildCanonicalEvidenceRef(t, "art-a07-final-r2", "view-a07-final-r2", a07Bundle)
+	writeBundle("bundles/a07_final_r2.json", a07Canon)
+	writeStandaloneV2Event(t, botDir, "events/a07_final_r2.json", "evt-a07-r2", 1, s20R2Ans, a07Ref)
 
 	manifest := c3BotManifest{
 		SchemaVersion:     c3ExchangeSchemaVersion,
@@ -2033,6 +2115,20 @@ func buildStandaloneC3BotExchange(t *testing.T, exchangeDir string) {
 				PrimaryOutputRevision: s6Env.AnswerIdentity.OutputRevision,
 				AnswerIdentity:        mustIDJSON(s6Env.AnswerIdentity),
 				DeliveryState:         "unverified", UnavailableReason: strPtr("legacy_not_collected"),
+				BundleRelpath:   strPtr("bundles/s6_legacy.json"),
+				BundleSHA256:    strPtr(c3SHA256Hex(s6BotBundle)),
+				BundleSizeBytes: i64Ptr(int64(len(s6BotBundle))),
+			},
+			{
+				SlotID: "slot-a07-review-final-rev2", QuestionID: "q-a07", Condition: "c3", ReplicateID: "r1",
+				RecordKind: "recheck", ExpectedState: "empty", IsPrimarySlot: true,
+				PrimaryOutputRevision: i64Ptr(2),
+				ReboundFrom:           json.RawMessage(`["slot-a07-review-draft-rev1"]`),
+				AnswerText:            s20R2Ans, AnswerIdentity: mustIDJSON(a07Bundle.AnswerIdentity),
+				DeliveryState: "reference", EvidenceRef: mustRefJSON(a07Ref),
+				V2EventRelpath: strPtr("events/a07_final_r2.json"),
+				BundleRelpath:  strPtr("bundles/a07_final_r2.json"), BundleSHA256: strPtr(c3SHA256Hex(a07Canon)),
+				BundleSizeBytes: i64Ptr(int64(len(a07Canon))), ScopeSummary: strPtr(a07Bundle.ScopeSummary),
 			},
 			{
 				SlotID: "slot-s19", QuestionID: "q-s19", Condition: "c3", ReplicateID: "r1",
