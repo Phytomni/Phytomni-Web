@@ -214,3 +214,38 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 	}
 	return history, nil
 }
+
+type assistantHistoryExportProjection struct {
+	MessageID         string
+	Content           string
+	ContentRevision   int64
+	ContentSHA256     string
+	ClaimEvidenceJSON string
+}
+
+func loadAssistantHistoryExportProjection(
+	ctx context.Context,
+	owner, executionID string,
+	targetRevision *int64,
+) (*assistantHistoryExportProjection, error) {
+	query := model.DB(ctx).WithContext(ctx).
+		Where("user_name = ? AND execution_id = ? AND delete_at IS NULL AND visibility <> ? AND message_type = ?", owner, executionID, "internal", "assistant")
+	if targetRevision != nil {
+		query = query.Where("content_revision = ?", *targetRevision)
+	}
+	var msg model.ConversationMessageV2
+	err := query.Order("content_revision DESC, message_index DESC").Take(&msg).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &assistantHistoryExportProjection{
+		MessageID:         msg.MessageID,
+		Content:           msg.Content,
+		ContentRevision:   msg.ContentRevision,
+		ContentSHA256:     msg.ContentSHA256,
+		ClaimEvidenceJSON: msg.ClaimEvidenceJSON,
+	}, nil
+}

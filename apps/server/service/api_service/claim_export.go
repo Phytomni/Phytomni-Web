@@ -14,8 +14,6 @@ import (
 	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
-
-	"gorm.io/gorm"
 )
 
 const (
@@ -999,18 +997,12 @@ func (ps *Service) buildHistoryExportRecord(
 	owner, executionID string,
 	targetRevision *int64,
 ) (*ExportRecordSource, error) {
-	query := model.DB(ctx).WithContext(ctx).
-		Where("user_name = ? AND execution_id = ? AND delete_at IS NULL AND visibility <> ? AND message_type = ?", owner, executionID, "internal", "assistant")
-	if targetRevision != nil {
-		query = query.Where("content_revision = ?", *targetRevision)
-	}
-	var msg model.ConversationMessageV2
-	err := query.Order("content_revision DESC, message_index DESC").Take(&msg).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil
-	}
+	msg, err := loadAssistantHistoryExportProjection(ctx, owner, executionID, targetRevision)
 	if err != nil {
 		return nil, err
+	}
+	if msg == nil {
+		return nil, nil
 	}
 	if msg.ContentRevision < 0 ||
 		!claimExportIDPattern.MatchString(executionID) ||
