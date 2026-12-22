@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -876,7 +877,7 @@ func TestClaimEvidenceRevisionAndScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ShapeAnswer failed on explicit empty C3 v2 bundle: %v", err)
 		}
-		if !strings.Contains(shapedEmpty, `"claim_inventory":[]`) || !strings.Contains(shapedEmpty, `"inventory_status":"complete"`) {
+		if !strings.Contains(shapedEmpty, string(bytes.TrimSpace(rawEmpty))) || !strings.Contains(shapedEmpty, `"claim_inventory": []`) || !strings.Contains(shapedEmpty, `"inventory_status": "complete"`) {
 			t.Fatalf("ShapeAnswer dropped explicit empty C3 v2 fields: %s", shapedEmpty)
 		}
 
@@ -888,7 +889,7 @@ func TestClaimEvidenceRevisionAndScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ShapeAnswer failed on S6 legacy uncollected envelope: %v", err)
 		}
-		if !strings.Contains(shapedS6, `"status":"unverified"`) || !strings.Contains(shapedS6, `"reason":"legacy_not_collected"`) {
+		if !strings.Contains(shapedS6, string(bytes.TrimSpace(rawS6))) || !strings.Contains(shapedS6, `"status": "unverified"`) || !strings.Contains(shapedS6, `"reason": "legacy_not_collected"`) {
 			t.Fatalf("ShapeAnswer altered S6 legacy uncollected envelope: %s", shapedS6)
 		}
 
@@ -905,7 +906,10 @@ func TestClaimEvidenceRevisionAndScope(t *testing.T) {
 		if err != nil {
 			t.Fatalf("normalizeAndRedactCitationAnswerForTool failed on S5 C3 v2 bundle: %v", err)
 		}
-		for _, rel := range []string{`"relation":"supports"`, `"relation":"contradicts"`, `"relation":"unsupported"`} {
+		if !strings.Contains(reNormalized, string(bytes.TrimSpace(rawS5))) {
+			t.Fatalf("citation normalization altered raw S5 C3 v2 bytes: %s", reNormalized)
+		}
+		for _, rel := range []string{`"relation": "supports"`, `"relation": "contradicts"`, `"relation": "unsupported"`} {
 			if !strings.Contains(reNormalized, rel) {
 				t.Fatalf("citation normalization altered/dropped S5 relation %s: %s", rel, reNormalized)
 			}
@@ -1192,6 +1196,17 @@ func TestClaimEvidenceRevisionAndScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		nonV2Ref, _, _ := buildCanonicalEvidenceRef(t, "art-nonv2-001", env.TransportMetadata.ViewID, *env.Bundle)
+		nonV2RefJSON, err := citation.CanonicalC3(nonV2Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentLog{
+			Id: 901, DialogueId: "dlg-nonv2-owner", FId: 0, UserName: "alice",
+			ToolName: "KnowledgeAgent", Status: statusSucceeded, TaskId: "task-nonv2-1",
+			Answer: fmt.Sprintf(`{"content":"ok","doc_list":[],"delivery_state":"reference","claim_evidence_ref":%s}`, nonV2RefJSON),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
 		fake.nonV2Body = string(nonV2Canon)
 		fake.nonV2Meta = rxBot.ExecutionTargetContentMetadataV2{
 			MediaType: "application/json", FileName: "claim-evidence.json",
@@ -1201,6 +1216,373 @@ func TestClaimEvidenceRevisionAndScope(t *testing.T) {
 		nonV2Resolved, err := svc.ResolveClaimEvidence(ctx, "alice", nonV2Ref)
 		if err != nil || nonV2Resolved.ClaimCount != 2 || nonV2Resolved.RowCount != 2 {
 			t.Fatalf("non-V2 ResolveClaimEvidence failed: bundle=%#v err=%v", nonV2Resolved, err)
+		}
+	})
+}
+
+func TestClaimEvidenceReviewFixRegressions(t *testing.T) {
+	t.Run("finding1_non_v2_resolve_requires_server_owner_binding", func(t *testing.T) {
+		setupExecutionRuntimeV2DB(t)
+		ctx := context.Background()
+		gdb := model.DB(ctx)
+		rawDelivery := readVendoredC3Fixture(t, "delivery_inline_non_v2.json")
+		env, err := citation.DecodeDeliveryEnvelope(rawDelivery)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonV2Canon, err := citation.CanonicalC3(*env.Bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonV2Ref, _, _ := buildCanonicalEvidenceRef(t, "art-nonv2-acl", env.TransportMetadata.ViewID, *env.Bundle)
+		nonV2RefJSON, err := citation.CanonicalC3(nonV2Ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Only alice owns the row binding art-nonv2-acl.
+		if err := gdb.Create(&model.QuestionAgentLog{
+			Id: 902, DialogueId: "dlg-nonv2-acl", FId: 0, UserName: "alice",
+			ToolName: "KnowledgeAgent", Status: statusSucceeded, TaskId: "task-nonv2-acl",
+			Answer: fmt.Sprintf(`{"content":"ok","doc_list":[],"delivery_state":"reference","claim_evidence_ref":%s}`, nonV2RefJSON),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		fake := &fakeClaimEvidenceRuntimeV2{
+			fakeExecutionRuntimeV2: &fakeExecutionRuntimeV2{},
+			nonV2Body:              string(nonV2Canon),
+			nonV2Meta: rxBot.ExecutionTargetContentMetadataV2{
+				MediaType: "application/json", FileName: "claim-evidence.json",
+				HasContentLength: true, ContentLength: nonV2Ref.SizeBytes,
+				ClaimEvidenceSHA256: nonV2Ref.ContentSHA256, ClaimEvidenceViewID: nonV2Ref.ViewID,
+			},
+		}
+		svc := &Service{runtimeClient: fake}
+
+		// Cross-account caller mallory must be denied BEFORE calling Bot.
+		if _, err := svc.ResolveClaimEvidence(ctx, "mallory", nonV2Ref); !errors.Is(err, ErrExecutionRunOwnership) {
+			t.Fatalf("cross-account non-V2 err=%v, want ErrExecutionRunOwnership", err)
+		}
+		if len(fake.nonV2IDs) != 0 {
+			t.Fatalf("cross-account non-V2 called Bot: %v", fake.nonV2IDs)
+		}
+		// Unbound artifact id must also fail closed even for alice.
+		unboundRef := nonV2Ref
+		unboundRef.ID = "art-nonv2-unbound"
+		if _, err := svc.ResolveClaimEvidence(ctx, "alice", unboundRef); !errors.Is(err, ErrExecutionRunOwnership) {
+			t.Fatalf("unbound non-V2 err=%v, want ErrExecutionRunOwnership", err)
+		}
+		if len(fake.nonV2IDs) != 0 {
+			t.Fatalf("unbound non-V2 called Bot: %v", fake.nonV2IDs)
+		}
+		// Bound owner alice succeeds.
+		if got, err := svc.ResolveClaimEvidence(ctx, "alice", nonV2Ref); err != nil || got.ClaimCount != 2 {
+			t.Fatalf("owner non-V2 ResolveClaimEvidence err=%v got=%#v", err, got)
+		}
+	})
+
+	t.Run("finding2_and_3_sibling_c3_v2_and_raw_html_bytes_preserved", func(t *testing.T) {
+		rawS5 := readVendoredC3Fixture(t, "s5_contradict_and_unsupported_bundle.json")
+		bundle, err := citation.DecodeEvidenceBundle(rawS5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Inject HTML chars (<, >, &) and related_only into a sibling C3 v2 payload.
+		specialClaim := bundle.ClaimInventory[0]
+		specialClaim.Text = "OsSYN1 yields p < 0.05 & biomass > 10%."
+		specialOcc := specialClaim.Occurrences[0]
+		specialOcc.OriginalCitations = []citation.C3OriginalCitationCheck{}
+		specialClaim.Occurrences = []citation.C3ClaimOccurrence{specialOcc}
+		supRow := bundle.ClaimEvidence[0]
+		supRow.Text = specialClaim.Text
+		snip := "Effect was p < 0.05 & gain > 10%."
+		supRow.Snippet = &snip
+		conRow := bundle.ClaimEvidence[1]
+		conRow.Text = specialClaim.Text
+		relClaim := bundle.ClaimInventory[1]
+		relClaim.CheckStatus = "complete"
+		relRow := bundle.ClaimEvidence[2]
+		relRow.Relation = citation.C3RelationRelatedOnly
+		unsupClaim := bundle.ClaimInventory[2]
+		unsupRow := bundle.ClaimEvidence[3]
+
+		invBytes, _ := json.Marshal([]citation.C3ClaimInventoryItem{specialClaim, relClaim, unsupClaim})
+		evBytes, _ := json.Marshal([]citation.C3ClaimEvidenceRow{supRow, conRow, relRow, unsupRow})
+		// Replace escaped HTML from json.Marshal to test verbatim preservation of raw <, >, &.
+		invRaw := bytes.ReplaceAll(bytes.ReplaceAll(bytes.ReplaceAll(invBytes, []byte(`\u003c`), []byte("<")), []byte(`\u003e`), []byte(">")), []byte(`\u0026`), []byte("&"))
+		evRaw := bytes.ReplaceAll(bytes.ReplaceAll(bytes.ReplaceAll(evBytes, []byte(`\u003c`), []byte("<")), []byte(`\u003e`), []byte(">")), []byte(`\u0026`), []byte("&"))
+		ver2 := int64(2)
+		shaped, err := rxBot.ShapeAnswer("review", "Sibling answer.", &rxBot.Formatted{
+			References:                 json.RawMessage(`[{"title":"Study A","di":"10.1000/a"}]`),
+			ClaimEvidenceSchemaVersion: &ver2,
+			ClaimEvidenceInventory:     invRaw,
+			ClaimEvidence:              evRaw,
+		})
+		if err != nil {
+			t.Fatalf("ShapeAnswer sibling C3 v2 failed: %v", err)
+		}
+		if strings.Contains(shaped, `\u003c`) || strings.Contains(shaped, `\u003e`) || strings.Contains(shaped, `\u0026`) {
+			t.Fatalf("ShapeAnswer HTML-escaped C3 v2 bytes: %s", shaped)
+		}
+		if !strings.Contains(shaped, "p < 0.05 & biomass > 10%") {
+			t.Fatalf("ShapeAnswer altered C3 v2 text bytes: %s", shaped)
+		}
+
+		// agent_task.go normalization must NOT downgrade sibling C3 v2 rows to legacy v1 "unlocated".
+		svc := NewService()
+		renorm, err := svc.normalizeAndRedactCitationAnswerForTool(context.Background(), "alice", "ReviewAgent", shaped)
+		if err != nil {
+			t.Fatalf("normalizeAndRedactCitationAnswerForTool downgraded/failed sibling C3 v2: %v", err)
+		}
+		for _, want := range []string{`"relation":"supports"`, `"relation":"contradicts"`, `"relation":"related_only"`, `"relation":"unsupported"`, `"Effect was p < 0.05 & gain > 10%."`} {
+			if !strings.Contains(renorm, want) {
+				t.Fatalf("normalizeAndRedactCitationAnswerForTool lost %s: %s", want, renorm)
+			}
+		}
+		if strings.Contains(renorm, `"unlocated"`) || strings.Contains(renorm, `\u003c`) {
+			t.Fatalf("normalizeAndRedactCitationAnswerForTool mutated sibling C3 v2: %s", renorm)
+		}
+
+		// applyBotProjectionToHistoryRowWithFormatted must preserve sibling C3 v2 fields.
+		row := &model.QuestionAgentLog{UserName: "alice", BotRunId: "run-sib", ToolName: "ReviewAgent", Status: statusSucceeded}
+		proj := BotRunProjection{RunID: "run-sib", Agent: "review", Status: statusSucceeded, FinalReport: "Sibling answer."}
+		ok, err := applyBotProjectionToHistoryRowWithFormatted(row, proj, &rxBot.Formatted{
+			References:                 json.RawMessage(`[{"title":"Study A","di":"10.1000/a"}]`),
+			ClaimEvidenceSchemaVersion: &ver2,
+			ClaimEvidenceInventory:     invRaw,
+			ClaimEvidence:              evRaw,
+		})
+		if err != nil || !ok {
+			t.Fatalf("applyBotProjectionToHistoryRowWithFormatted failed: ok=%v err=%v", ok, err)
+		}
+		if !strings.Contains(row.Answer, `"relation":"contradicts"`) || !strings.Contains(row.Answer, `"relation":"related_only"`) || !strings.Contains(row.Answer, `"relation":"unsupported"`) || strings.Contains(row.Answer, `"unlocated"`) {
+			t.Fatalf("applyBotProjectionToHistoryRowWithFormatted downgraded sibling C3 v2: %s", row.Answer)
+		}
+
+		// NormalizeClaimEvidenceFrame must validate sibling C3 v2 without downgrading or rejecting valid payloads.
+		sibFrame := []byte(fmt.Sprintf("event: Custom\ndata: {\"type\":\"Custom\",\"name\":\"phyto.claim_evidence\",\"value\":{\"schema_version\":2,\"claim_inventory\":%s,\"claim_evidence\":%s}}\n\n", invRaw, evRaw))
+		outFrame, err := rxBot.NormalizeClaimEvidenceFrame(sibFrame)
+		if err != nil || !bytes.Equal(outFrame, sibFrame) {
+			t.Fatalf("NormalizeClaimEvidenceFrame mutated or failed sibling C3 v2: err=%v out=%s", err, outFrame)
+		}
+		// Whitespace + HTML chars in inline delivery envelope must stay byte-identical.
+		origPretty := readVendoredC3Fixture(t, "delivery_inline_non_v2.json")
+		envObj, err := citation.DecodeDeliveryEnvelope(origPretty)
+		if err != nil {
+			t.Fatalf("DecodeDeliveryEnvelope original fixture failed: %v", err)
+		}
+		htmlSnippet := "OsSYN1 p < 0.05 & gain > 10%."
+		envObj.Bundle.ClaimEvidence[0].Snippet = &htmlSnippet
+		canonBody, err := citation.CanonicalC3(*envObj.Bundle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawPrettyHTML := bytes.Replace(origPretty, []byte("OsSYN1 increased internode elongation."), []byte(htmlSnippet), 1)
+		rawPrettyHTML = bytes.Replace(rawPrettyHTML, []byte(`"size_bytes": 2971`), []byte(fmt.Sprintf(`"size_bytes": %d`, len(canonBody))), 1)
+		rawPrettyHTML = bytes.Replace(rawPrettyHTML, []byte(`"content_sha256": "0b2a52ffc2cc374e3c0e8178b2ffe87410309345a392d0ea23e4f527e3fc65a1"`), []byte(fmt.Sprintf(`"content_sha256": "%x"`, sha256.Sum256(canonBody))), 1)
+		shapedPretty, err := rxBot.ShapeAnswer("knowledge", "HTML answer.", &rxBot.Formatted{
+			References:    json.RawMessage(`[]`),
+			ClaimEvidence: rawPrettyHTML,
+		})
+		if err != nil {
+			t.Fatalf("ShapeAnswer pretty HTML C3 v2 failed: %v", err)
+		}
+		if !strings.Contains(shapedPretty, string(bytes.TrimSpace(rawPrettyHTML))) {
+			t.Fatalf("ShapeAnswer compacted or HTML-escaped raw C3 v2 envelope bytes:\n%s", shapedPretty)
+		}
+	})
+
+	t.Run("finding4_duplicate_keys_and_float_ref_rejected_on_sse_and_polling", func(t *testing.T) {
+		rawRef := readVendoredC3Fixture(t, "evidence_ref_v2.json")
+		var refMap map[string]any
+		if err := json.Unmarshal(rawRef, &refMap); err != nil {
+			t.Fatal(err)
+		}
+		answerID := refMap["answer_identity"].(map[string]any)
+		execID := answerID["execution_id"].(string)
+		msgID := answerID["message_id"].(string)
+		digest := answerID["answer_sha256"].(string)
+		answer := "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice."
+		payload := messageContentPayload(msgID, answer, 1, 0, int64(len([]rune(answer))), 0, 1, digest)
+		payload["claim_evidence_state"] = "reference"
+		payload["claim_evidence_ref"] = refMap
+		validEvent, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "event_id": "evt-dup-1", "execution_id": execID,
+			"seq": 1, "type": "message.completed", "status": "succeeded",
+			"occurred_at": "2026-12-21T00:00:00Z", "source": "message",
+			"span_id": "root", "attempt": 1,
+			"summary":        map[string]any{"key": "message.completed", "text": "Done"},
+			"public_payload": payload,
+		})
+		// Duplicate top-level public_payload key on SSE must be rejected.
+		dupTop := bytes.Replace(validEvent, []byte(`"public_payload":{`), []byte(`"public_payload":{},"public_payload":{`), 1)
+		dupFrame := append([]byte("event: execution_event\ndata: "), append(dupTop, '\n', '\n')...)
+		if _, err := rxBot.NormalizeExecutionEventFrameV2(dupFrame, execID); err == nil {
+			t.Fatal("NormalizeExecutionEventFrameV2 accepted duplicate public_payload key")
+		}
+		// Duplicate claim_evidence_ref key inside public_payload must be rejected.
+		dupRef := bytes.Replace(validEvent, []byte(`"claim_evidence_ref":{`), []byte(`"claim_evidence_ref":null,"claim_evidence_ref":{`), 1)
+		dupRefFrame := append([]byte("event: execution_event\ndata: "), append(dupRef, '\n', '\n')...)
+		if _, err := rxBot.NormalizeExecutionEventFrameV2(dupRefFrame, execID); err == nil {
+			t.Fatal("NormalizeExecutionEventFrameV2 accepted duplicate claim_evidence_ref key")
+		}
+
+		// Polling paths (GetExecutionEventV2 & GetExecutionEventsV2) must enforce the same raw strictness.
+		t.Setenv("PHYTOMNI_BOT_SERVICE_TOKEN", "poll-test-token")
+		floatEvent := bytes.Replace(validEvent, []byte(`"size_bytes":6949`), []byte(`"size_bytes":6949.0`), 1)
+		for _, tc := range []struct {
+			name string
+			body []byte
+		}{
+			{"float_size_bytes", floatEvent},
+			{"dup_public_payload", dupTop},
+			{"dup_claim_evidence_ref", dupRef},
+		} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					_, _ = w.Write([]byte(fmt.Sprintf(`{"schema_version":2,"execution_id":%q,"items":[%s],"next_after_seq":1,"has_more":false,"gaps":[]}`, execID, tc.body)))
+					return
+				}
+				_, _ = w.Write(tc.body)
+			}))
+			prevCfg := rxBot.BotConfig
+			rxBot.BotConfig = &rxBot.Config{BaseURL: srv.URL, ProxyEnabled: true, TimeoutSeconds: 5}
+			client := rxBot.NewClient()
+			_, _, pageErr := client.GetExecutionEventsV2(context.Background(), "alice", execID, 0, 50)
+			_, _, detailErr := client.GetExecutionEventV2(context.Background(), "alice", execID, "evt-dup-1")
+			rxBot.BotConfig = prevCfg
+			srv.Close()
+			if pageErr == nil {
+				t.Fatalf("GetExecutionEventsV2 accepted %s", tc.name)
+			}
+			if detailErr == nil {
+				t.Fatalf("GetExecutionEventV2 accepted %s", tc.name)
+			}
+		}
+	})
+
+	t.Run("finding5_strict_sibling_and_ref_unavailable_validation", func(t *testing.T) {
+		badVer := int64(1)
+		rawRef := readVendoredC3Fixture(t, "evidence_ref_v2.json")
+		if _, err := rxBot.ShapeAnswer("knowledge", "a", &rxBot.Formatted{
+			ClaimEvidenceSchemaVersion: &badVer,
+			ClaimEvidenceDeliveryState: "reference",
+			ClaimEvidenceRef:           rawRef,
+		}); err == nil {
+			t.Fatal("ShapeAnswer accepted schema_version=1 on reference")
+		}
+		blank := "   "
+		if _, err := rxBot.ShapeAnswer("knowledge", "a", &rxBot.Formatted{
+			ClaimEvidenceDeliveryState: "unavailable",
+			ClaimEvidenceUnavailable:   &blank,
+		}); err == nil {
+			t.Fatal("ShapeAnswer accepted blank unavailable_reason")
+		}
+		ver2 := int64(2)
+		if _, err := rxBot.ShapeAnswer("knowledge", "a", &rxBot.Formatted{
+			ClaimEvidenceSchemaVersion: &ver2,
+			ClaimEvidenceInventory:     json.RawMessage(`[{"bad":"item"}]`),
+			ClaimEvidence:              json.RawMessage(`[]`),
+		}); err == nil {
+			t.Fatal("ShapeAnswer accepted invalid claim_inventory element")
+		}
+		if _, err := rxBot.ShapeAnswer("knowledge", "a", &rxBot.Formatted{
+			ClaimEvidenceSchemaVersion: &ver2,
+			ClaimEvidenceInventory:     json.RawMessage(`[]`),
+			ClaimEvidence:              json.RawMessage(`[]`),
+			ClaimEvidenceTransportMeta: json.RawMessage(`{"rogue":true}`),
+		}); err == nil {
+			t.Fatal("ShapeAnswer accepted arbitrary transport_metadata")
+		}
+	})
+
+	t.Run("finding7_strict_record_decode_and_history_binding", func(t *testing.T) {
+		setupExecutionRuntimeV2DB(t)
+		ctx := context.Background()
+		gdb := model.DB(ctx)
+		rawRef := readVendoredC3Fixture(t, "evidence_ref_v2.json")
+		ref, err := citation.DecodeEvidenceRef(rawRef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		validRec := C3MessageClaimEvidenceRecord{
+			SchemaVersion: 2, OutputRevision: 1, AnswerSHA256: ref.AnswerIdentity.AnswerSHA256,
+			DeliveryState: citation.C3DeliveryReference, ClaimEvidenceRef: &ref,
+		}
+		validBytes, _ := json.Marshal(validRec)
+		// Trailing token and duplicate key must fail DecodeC3MessageClaimEvidenceRecord.
+		if _, err := DecodeC3MessageClaimEvidenceRecord(append(append([]byte(nil), validBytes...), []byte(" {}")...)); err == nil {
+			t.Fatal("DecodeC3MessageClaimEvidenceRecord accepted trailing token")
+		}
+		dupBytes := bytes.Replace(validBytes, []byte(`"output_revision":1`), []byte(`"output_revision":1,"output_revision":1`), 1)
+		if _, err := DecodeC3MessageClaimEvidenceRecord(dupBytes); err == nil {
+			t.Fatal("DecodeC3MessageClaimEvidenceRecord accepted duplicate key")
+		}
+		floatRecBytes := bytes.Replace(validBytes, []byte(`"output_revision":1`), []byte(`"output_revision":1.0`), 1)
+		if _, err := DecodeC3MessageClaimEvidenceRecord(floatRecBytes); err == nil {
+			t.Fatal("DecodeC3MessageClaimEvidenceRecord accepted float output_revision")
+		}
+
+		// History must reject mismatched AnswerSHA256/ExecutionID/MessageID in ClaimEvidenceJSON.
+		now := time.Now().UTC()
+		if err := gdb.Create(&model.ConversationMessageV2{
+			MessageID: "msg-mismatch", UserName: "alice", DialogueID: "dlg-bind-bad", MessageIndex: 1,
+			ExecutionID: "exec-other", SourceMessageID: "msg-mismatch", MessageType: "assistant", Role: "assistant",
+			Visibility: "user", ContentRevision: 1, ContentOffset: 4, ContentLength: 4, Content: "text",
+			ContentSHA256: strings.Repeat("0", 64), ClaimEvidenceJSON: string(validBytes),
+			Status: "succeeded", OccurredAt: now, CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewService().ConversationHistoryV2(ctx, "alice", "dlg-bind-bad"); err == nil {
+			t.Fatal("ConversationHistoryV2 accepted C3 record bound to wrong execution/message/sha256")
+		}
+
+		// Events for hidden/internal/deleted messages must never leak into history.ClaimEvidenceV2.
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: ref.AnswerIdentity.ExecutionID, RequestFingerprint: strings.Repeat("e", 64),
+			FingerprintVersion: 2, DialogueID: stringPtr("dlg-hidden-msg"), Status: "succeeded",
+			TrackingHealth: "healthy", CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.ConversationMessageV2{
+			MessageID: ref.AnswerIdentity.MessageID, UserName: "alice", DialogueID: "dlg-hidden-msg", MessageIndex: 1,
+			ExecutionID: ref.AnswerIdentity.ExecutionID, SourceMessageID: ref.AnswerIdentity.MessageID,
+			MessageType: "assistant", Role: "assistant", Visibility: "internal",
+			ContentRevision: 1, ContentOffset: 4, ContentLength: 4, Content: "text",
+			ContentSHA256: ref.AnswerIdentity.AnswerSHA256, Status: "succeeded",
+			OccurredAt: now, CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		var refMap map[string]any
+		_ = json.Unmarshal(rawRef, &refMap)
+		ans := "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice."
+		hiddenPayload := messageContentPayload(ref.AnswerIdentity.MessageID, ans, 1, 0, int64(len([]rune(ans))), 0, 1, ref.AnswerIdentity.AnswerSHA256)
+		hiddenPayload["claim_evidence_state"] = "reference"
+		hiddenPayload["claim_evidence_ref"] = refMap
+		hiddenEventJSON, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "event_id": "evt-hidden-1", "execution_id": ref.AnswerIdentity.ExecutionID,
+			"seq": 1, "type": "message.completed", "status": "succeeded",
+			"occurred_at": now.Format(time.RFC3339Nano), "source": "message",
+			"span_id": "root", "attempt": 1,
+			"summary":        map[string]any{"key": "message.completed", "text": "Done"},
+			"public_payload": hiddenPayload,
+		})
+		if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+			UserName: "alice", ExecutionID: ref.AnswerIdentity.ExecutionID, Seq: 1,
+			EventID: "evt-hidden-1", EventType: "message.completed", EventJSON: string(hiddenEventJSON),
+			OccurredAt: now, CreatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		hiddenHist, err := NewService().ConversationHistoryV2(ctx, "alice", "dlg-hidden-msg")
+		if err != nil {
+			t.Fatalf("ConversationHistoryV2 failed on hidden msg: %v", err)
+		}
+		if _, leaked := hiddenHist.ClaimEvidenceV2[ref.AnswerIdentity.MessageID]; leaked {
+			t.Fatalf("ConversationHistoryV2 leaked hidden/internal message C3 state: %#v", hiddenHist.ClaimEvidenceV2)
 		}
 	})
 }

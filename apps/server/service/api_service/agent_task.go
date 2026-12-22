@@ -718,13 +718,15 @@ func applyBotProjectionToHistoryRowWithFormatted(row *model.QuestionAgentLog, pr
 		return false, err
 	}
 	if formatted != nil && isCitedReportAgent(projection.Agent) {
-		if trimmed := bytes.TrimSpace(formatted.ClaimEvidence); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-			if citation.IsC3V2Payload(trimmed) {
-				if _, err := citation.ValidateC3V2Payload(trimmed); err != nil {
+		isV2, err := rxBot.ValidateFormattedClaimEvidence(formatted)
+		if err != nil {
+			return false, err
+		}
+		if !isV2 {
+			if trimmed := bytes.TrimSpace(formatted.ClaimEvidence); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				if _, err := citation.NormalizeClaimEvidenceRows(trimmed); err != nil {
 					return false, err
 				}
-			} else if _, err := citation.NormalizeClaimEvidenceRows(trimmed); err != nil {
-				return false, err
 			}
 		}
 	}
@@ -813,18 +815,17 @@ func (ps *Service) sourceExcerptPolicy(ctx context.Context, username string) fun
 }
 
 func redactCitedAnswerClaimEvidence(answer string, canViewSourceExcerpt func(docID string) bool) (string, error) {
+	if isV2, err := citation.ValidateC3V2EnvelopeObject([]byte(answer)); err != nil {
+		return "", err
+	} else if isV2 {
+		return answer, nil
+	}
 	var envelope map[string]json.RawMessage
 	if json.Unmarshal([]byte(answer), &envelope) != nil || envelope == nil {
 		return answer, nil
 	}
 	claimsRaw, hasClaims := envelope["claim_evidence"]
 	if !hasClaims {
-		return answer, nil
-	}
-	if citation.IsC3V2Payload(claimsRaw) {
-		if _, err := citation.ValidateC3V2Payload(claimsRaw); err != nil {
-			return "", err
-		}
 		return answer, nil
 	}
 	items, err := citation.NormalizeClaimEvidenceRows(claimsRaw)
@@ -845,33 +846,42 @@ func redactCitedAnswerClaimEvidence(answer string, canViewSourceExcerpt func(doc
 }
 
 func (ps *Service) normalizeAndRedactCitationAnswerForTool(ctx context.Context, username, toolName, answer string) (string, error) {
-	var envelope map[string]json.RawMessage
-	if json.Unmarshal([]byte(answer), &envelope) == nil && envelope != nil {
-		if claimsRaw, hasClaims := envelope["claim_evidence"]; hasClaims && citation.IsC3V2Payload(claimsRaw) {
-			validated, err := citation.ValidateC3V2Payload(claimsRaw)
-			if err != nil {
-				return "", err
-			}
-			delete(envelope, "claim_evidence")
-			withoutC3, err := json.Marshal(envelope)
-			if err != nil {
-				return "", citation.ErrInvalidClaimEvidence
-			}
-			normalized, err := normalizeCitationAnswerForTool(toolName, string(withoutC3))
-			if err != nil {
-				return "", err
-			}
-			var out map[string]json.RawMessage
-			if json.Unmarshal([]byte(normalized), &out) != nil || out == nil {
-				return "", citation.ErrInvalidClaimEvidence
-			}
-			out["claim_evidence"] = validated
-			encoded, err := json.Marshal(out)
-			if err != nil {
-				return "", citation.ErrInvalidClaimEvidence
-			}
-			return string(encoded), nil
+	isV2, err := citation.ValidateC3V2EnvelopeObject([]byte(answer))
+	if err != nil {
+		return "", err
+	}
+	if isV2 {
+		var envelope map[string]json.RawMessage
+		if json.Unmarshal([]byte(answer), &envelope) != nil || envelope == nil {
+			return "", citation.ErrInvalidClaimEvidence
 		}
+		detached := make(map[string]json.RawMessage)
+		for _, key := range citation.C3V2EnvelopeKeys {
+			if raw, exists := envelope[key]; exists {
+				detached[key] = raw
+				delete(envelope, key)
+			}
+		}
+		withoutC3, err := citation.MarshalObjectWithRawFields(envelope)
+		if err != nil {
+			return "", citation.ErrInvalidClaimEvidence
+		}
+		normalized, err := normalizeCitationAnswerForTool(toolName, string(withoutC3))
+		if err != nil {
+			return "", err
+		}
+		var out map[string]json.RawMessage
+		if json.Unmarshal([]byte(normalized), &out) != nil || out == nil {
+			return "", citation.ErrInvalidClaimEvidence
+		}
+		for key, raw := range detached {
+			out[key] = raw
+		}
+		encoded, err := citation.MarshalObjectWithRawFields(out)
+		if err != nil {
+			return "", citation.ErrInvalidClaimEvidence
+		}
+		return string(encoded), nil
 	}
 	normalized, err := normalizeCitationAnswerForTool(toolName, answer)
 	if err != nil {

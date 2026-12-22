@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"phytomni-server/common/citation"
 	rxBot "phytomni-server/external/bot"
@@ -489,42 +490,105 @@ func isC3MessageClaimEvidenceRecordJSON(raw string) bool {
 	return len(trimmed) > 0 && trimmed[0] == '{'
 }
 
+func isLowerHex64(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // DecodeC3MessageClaimEvidenceRecord strictly decodes a persisted C3 v2 message record.
 func DecodeC3MessageClaimEvidenceRecord(raw []byte) (*C3MessageClaimEvidenceRecord, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, ErrClaimEvidenceIntegrity
 	}
-	var rec C3MessageClaimEvidenceRecord
-	decoder := json.NewDecoder(bytes.NewReader(trimmed))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&rec); err != nil {
+	parsed, err := citation.DecodeStrictC3JSON(trimmed, "record")
+	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
 	}
-	if rec.SchemaVersion != 2 || rec.OutputRevision < 0 || len(rec.AnswerSHA256) != 64 {
+	obj, ok := parsed.(map[string]any)
+	if !ok || obj == nil {
 		return nil, ErrClaimEvidenceIntegrity
 	}
-	switch rec.DeliveryState {
+	allowed := map[string]struct{}{
+		"schema_version":     {},
+		"output_revision":    {},
+		"answer_sha256":      {},
+		"delivery_state":     {},
+		"claim_evidence_ref": {},
+		"unavailable_reason": {},
+	}
+	for key := range obj {
+		if _, exists := allowed[key]; !exists {
+			return nil, fmt.Errorf("%w: unknown field %q", ErrClaimEvidenceIntegrity, key)
+		}
+	}
+	schemaVer, ok := obj["schema_version"].(int64)
+	if !ok || schemaVer != 2 {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	outputRevision, ok := obj["output_revision"].(int64)
+	if !ok || outputRevision < 0 {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	answerSHA256, ok := obj["answer_sha256"].(string)
+	if !ok || !isLowerHex64(answerSHA256) {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	deliveryState, ok := obj["delivery_state"].(string)
+	if !ok {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	rec := &C3MessageClaimEvidenceRecord{
+		SchemaVersion:  schemaVer,
+		OutputRevision: outputRevision,
+		AnswerSHA256:   answerSHA256,
+		DeliveryState:  deliveryState,
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawFields); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	switch deliveryState {
 	case citation.C3DeliveryReference:
-		if rec.ClaimEvidenceRef == nil || rec.UnavailableReason != nil {
+		if reasonVal, hasReason := obj["unavailable_reason"]; hasReason && reasonVal != nil {
 			return nil, ErrClaimEvidenceIntegrity
 		}
-		if err := citation.ValidateEvidenceRef(*rec.ClaimEvidenceRef); err != nil {
+		rawRef, hasRef := rawFields["claim_evidence_ref"]
+		refTrimmed := bytes.TrimSpace(rawRef)
+		if !hasRef || len(refTrimmed) == 0 || bytes.Equal(refTrimmed, []byte("null")) {
+			return nil, ErrClaimEvidenceIntegrity
+		}
+		ref, err := citation.DecodeEvidenceRef(refTrimmed)
+		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
 		}
-		id := rec.ClaimEvidenceRef.AnswerIdentity
+		id := ref.AnswerIdentity
 		if id.Kind != "v2" || id.OutputRevision == nil ||
 			*id.OutputRevision != rec.OutputRevision || id.AnswerSHA256 != rec.AnswerSHA256 {
 			return nil, ErrClaimEvidenceIntegrity
 		}
+		rec.ClaimEvidenceRef = &ref
 	case citation.C3DeliveryUnavailable:
-		if rec.ClaimEvidenceRef != nil || rec.UnavailableReason == nil || strings.TrimSpace(*rec.UnavailableReason) == "" {
+		if refVal, hasRef := obj["claim_evidence_ref"]; hasRef && refVal != nil {
 			return nil, ErrClaimEvidenceIntegrity
 		}
+		reason, ok := obj["unavailable_reason"].(string)
+		if !ok || strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 256 {
+			return nil, ErrClaimEvidenceIntegrity
+		}
+		rec.UnavailableReason = &reason
 	default:
 		return nil, ErrClaimEvidenceIntegrity
 	}
-	return &rec, nil
+	return rec, nil
 }
 
 func c3MessageRecordEqual(a, b *C3MessageClaimEvidenceRecord) bool {
@@ -1188,7 +1252,7 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 							return fmt.Errorf("%w: persisted claim evidence conflicts with revision %d", ErrClaimEvidenceConflict, messageContent.Revision)
 						}
 					}
-					encodedState, err := json.Marshal(messageContent.ClaimEvidenceState)
+					encodedState, err := citation.MarshalJSONNoEscape(messageContent.ClaimEvidenceState)
 					if err != nil {
 						return err
 					}

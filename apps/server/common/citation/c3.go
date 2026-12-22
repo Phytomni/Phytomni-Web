@@ -41,6 +41,15 @@ func (id C3AnswerIdentity) c3CanonicalObject() (map[string]any, error) {
 	}
 }
 
+// MarshalJSON encodes C3AnswerIdentity using canonical snake_case C3 v2 keys.
+func (id C3AnswerIdentity) MarshalJSON() ([]byte, error) {
+	obj, err := id.c3CanonicalObject()
+	if err != nil {
+		return nil, err
+	}
+	return CanonicalC3(obj)
+}
+
 // C3MaterialSummaryEntry summarizes one referenced or examined material version.
 type C3MaterialSummaryEntry struct {
 	DocID             string   `json:"doc_id"`

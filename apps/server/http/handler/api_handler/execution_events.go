@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"phytomni-server/common/citation"
 	"phytomni-server/common/i18n"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/service/api_service"
@@ -352,14 +351,12 @@ func (ph *Handler) ExecutionTargetContent(ctx *gin.Context) {
 			return
 		}
 		if query.View == "renew" {
-			if _, decErr := citation.DecodeViewRenewalResult(raw); decErr != nil {
+			if _, decErr := api_service.VerifyClaimEvidenceRenewalBytes(executionID, "", metadata, raw); decErr != nil {
 				ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
 				return
 			}
 		} else {
-			page, decErr := citation.DecodeEvidencePage(raw)
-			if decErr != nil || page.View != query.View ||
-				(query.View == "detail" && (page.ClaimID == nil || *page.ClaimID != query.ClaimID)) {
+			if _, decErr := api_service.VerifyClaimEvidencePageBytes(executionID, query, metadata, raw); decErr != nil {
 				ctx.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "message": i18n.T(ctx, "execution.history_unavailable")})
 				return
 			}

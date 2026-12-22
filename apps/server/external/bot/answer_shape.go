@@ -82,7 +82,7 @@ func citedAnswer(answerText string, f *Formatted) (string, error) {
 			return "", citation.ErrInvalidReferences
 		}
 		env["claim_evidence"] = validated
-		out, err := json.Marshal(env)
+		out, err := citation.MarshalObjectWithRawFields(env)
 		if err != nil {
 			return "", citation.ErrInvalidClaimEvidence
 		}
@@ -111,6 +111,34 @@ func citedAnswer(answerText string, f *Formatted) (string, error) {
 	return string(out), nil
 }
 
+// ValidateFormattedClaimEvidence strictly validates C3 v2 fields on Formatted
+// without mutating bytes, delegating outer/sibling rules to common/citation.
+func ValidateFormattedClaimEvidence(f *Formatted) (bool, error) {
+	if f == nil {
+		return false, nil
+	}
+	trimmed := bytes.TrimSpace(f.ClaimEvidence)
+	if !hasFormattedC3V2Signals(f) {
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return false, nil
+		}
+		if citation.IsC3V2Payload(trimmed) {
+			_, err := citation.ValidateC3V2Payload(trimmed)
+			return true, err
+		}
+		return false, nil
+	}
+	fields, err := formattedC3V2RawFields(f)
+	if err != nil {
+		return true, err
+	}
+	encoded, err := citation.MarshalObjectWithRawFields(fields)
+	if err != nil {
+		return true, citation.ErrInvalidClaimEvidence
+	}
+	return citation.ValidateC3V2EnvelopeObject(encoded)
+}
+
 func hasFormattedC3V2Signals(f *Formatted) bool {
 	if f == nil {
 		return false
@@ -123,118 +151,72 @@ func hasFormattedC3V2Signals(f *Formatted) bool {
 		f.ClaimEvidenceUnavailable != nil
 }
 
+func formattedC3V2RawFields(f *Formatted) (map[string]json.RawMessage, error) {
+	fields := make(map[string]json.RawMessage, 7)
+	if f.ClaimEvidenceSchemaVersion != nil {
+		raw, err := citation.MarshalJSONNoEscape(*f.ClaimEvidenceSchemaVersion)
+		if err != nil {
+			return nil, citation.ErrInvalidClaimEvidence
+		}
+		fields["schema_version"] = raw
+	}
+	if f.ClaimEvidenceDeliveryState != "" {
+		raw, err := citation.MarshalJSONNoEscape(f.ClaimEvidenceDeliveryState)
+		if err != nil {
+			return nil, citation.ErrInvalidClaimEvidence
+		}
+		fields["delivery_state"] = raw
+	}
+	if inv := bytes.TrimSpace(f.ClaimEvidenceInventory); len(inv) > 0 {
+		fields["claim_inventory"] = append(json.RawMessage(nil), inv...)
+	}
+	if ev := bytes.TrimSpace(f.ClaimEvidence); len(ev) > 0 {
+		fields["claim_evidence"] = append(json.RawMessage(nil), ev...)
+	}
+	if ref := bytes.TrimSpace(f.ClaimEvidenceRef); len(ref) > 0 {
+		fields["claim_evidence_ref"] = append(json.RawMessage(nil), ref...)
+	}
+	if meta := bytes.TrimSpace(f.ClaimEvidenceTransportMeta); len(meta) > 0 {
+		fields["transport_metadata"] = append(json.RawMessage(nil), meta...)
+	}
+	if f.ClaimEvidenceUnavailable != nil {
+		raw, err := citation.MarshalJSONNoEscape(*f.ClaimEvidenceUnavailable)
+		if err != nil {
+			return nil, citation.ErrInvalidClaimEvidence
+		}
+		fields["unavailable_reason"] = raw
+	}
+	return fields, nil
+}
+
 func attachFormattedC3V2(normalizedBase string, f *Formatted) (string, error) {
+	c3Fields, err := formattedC3V2RawFields(f)
+	if err != nil {
+		return "", err
+	}
+	c3Raw, err := citation.MarshalObjectWithRawFields(c3Fields)
+	if err != nil {
+		return "", citation.ErrInvalidClaimEvidence
+	}
+	isV2, err := citation.ValidateC3V2EnvelopeObject(c3Raw)
+	if err != nil {
+		return "", err
+	}
+	if !isV2 {
+		return "", citation.ErrInvalidClaimEvidence
+	}
 	var env map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(normalizedBase), &env); err != nil {
 		return "", citation.ErrInvalidReferences
 	}
-	switch f.ClaimEvidenceDeliveryState {
-	case citation.C3DeliveryReference:
-		if len(bytes.TrimSpace(f.ClaimEvidence)) > 0 ||
-			len(bytes.TrimSpace(f.ClaimEvidenceInventory)) > 0 ||
-			len(bytes.TrimSpace(f.ClaimEvidenceTransportMeta)) > 0 ||
-			f.ClaimEvidenceUnavailable != nil {
-			return "", citation.ErrInvalidClaimEvidence
-		}
-		refBytes := bytes.TrimSpace(f.ClaimEvidenceRef)
-		if _, err := citation.DecodeEvidenceRef(refBytes); err != nil {
-			return "", err
-		}
-		env["delivery_state"], _ = json.Marshal(citation.C3DeliveryReference)
-		env["claim_evidence_ref"] = append(json.RawMessage(nil), refBytes...)
-	case citation.C3DeliveryUnavailable:
-		if len(bytes.TrimSpace(f.ClaimEvidence)) > 0 ||
-			len(bytes.TrimSpace(f.ClaimEvidenceInventory)) > 0 ||
-			len(bytes.TrimSpace(f.ClaimEvidenceTransportMeta)) > 0 ||
-			len(bytes.TrimSpace(f.ClaimEvidenceRef)) > 0 ||
-			f.ClaimEvidenceUnavailable == nil ||
-			strings.TrimSpace(*f.ClaimEvidenceUnavailable) == "" {
-			return "", citation.ErrInvalidClaimEvidence
-		}
-		env["delivery_state"], _ = json.Marshal(citation.C3DeliveryUnavailable)
-		env["unavailable_reason"], _ = json.Marshal(*f.ClaimEvidenceUnavailable)
-	case "", citation.C3DeliveryInline:
-		if len(bytes.TrimSpace(f.ClaimEvidenceRef)) > 0 || f.ClaimEvidenceUnavailable != nil {
-			return "", citation.ErrInvalidClaimEvidence
-		}
-		trimmed := bytes.TrimSpace(f.ClaimEvidence)
-		if citation.IsC3V2Payload(trimmed) {
-			validated, err := citation.ValidateC3V2Payload(trimmed)
-			if err != nil {
-				return "", err
-			}
-			env["claim_evidence"] = validated
-		} else if len(trimmed) > 0 || len(bytes.TrimSpace(f.ClaimEvidenceInventory)) > 0 {
-			if f.ClaimEvidenceSchemaVersion == nil || *f.ClaimEvidenceSchemaVersion != 2 {
-				return "", citation.ErrInvalidClaimEvidence
-			}
-			inv := bytes.TrimSpace(f.ClaimEvidenceInventory)
-			if len(inv) == 0 || len(trimmed) == 0 {
-				return "", citation.ErrInvalidClaimEvidence
-			}
-			if err := validateSiblingC3V2Tables(inv, trimmed); err != nil {
-				return "", err
-			}
-			env["schema_version"], _ = json.Marshal(*f.ClaimEvidenceSchemaVersion)
-			env["claim_inventory"] = append(json.RawMessage(nil), inv...)
-			env["claim_evidence"] = append(json.RawMessage(nil), trimmed...)
-			if meta := bytes.TrimSpace(f.ClaimEvidenceTransportMeta); len(meta) > 0 {
-				if _, err := citation.DecodeStrictC3JSON(meta, "transport_metadata"); err != nil {
-					return "", err
-				}
-				env["transport_metadata"] = append(json.RawMessage(nil), meta...)
-			}
-			if f.ClaimEvidenceDeliveryState != "" {
-				env["delivery_state"], _ = json.Marshal(f.ClaimEvidenceDeliveryState)
-			}
-		} else {
-			return "", citation.ErrInvalidClaimEvidence
-		}
-	default:
-		return "", citation.ErrInvalidClaimEvidence
+	for k, v := range c3Fields {
+		env[k] = v
 	}
-	out, err := json.Marshal(env)
+	out, err := citation.MarshalObjectWithRawFields(env)
 	if err != nil {
 		return "", citation.ErrInvalidClaimEvidence
 	}
 	return string(out), nil
-}
-
-func validateSiblingC3V2Tables(rawInventory, rawEvidence json.RawMessage) error {
-	invParsed, err := citation.DecodeStrictC3JSON(rawInventory, "claim_inventory")
-	if err != nil {
-		return err
-	}
-	if _, ok := invParsed.([]any); !ok {
-		return citation.ErrInvalidClaimEvidence
-	}
-	evParsed, err := citation.DecodeStrictC3JSON(rawEvidence, "claim_evidence")
-	if err != nil {
-		return err
-	}
-	rows, ok := evParsed.([]any)
-	if !ok {
-		return citation.ErrInvalidClaimEvidence
-	}
-	for _, item := range rows {
-		obj, ok := item.(map[string]any)
-		if !ok {
-			return citation.ErrInvalidClaimEvidence
-		}
-		for _, alias := range []string{"claim_text", "doc_version", "evidence_excerpt", "claims"} {
-			if _, exists := obj[alias]; exists {
-				return citation.ErrInvalidClaimEvidence
-			}
-		}
-		rel, ok := obj["relation"].(string)
-		if !ok {
-			return citation.ErrInvalidClaimEvidence
-		}
-		if _, err := citation.PreserveC3Relation(rel); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // tableAnswer emits {"headers": [...], "rows": [[...]]} and, when Bot sends one,

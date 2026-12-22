@@ -579,31 +579,74 @@ func hasNonNilC3V2MessageFields(payload map[string]any) bool {
 	return false
 }
 
-func validateRawExecutionClaimEvidenceRefV2(eventJSON []byte) error {
-	var envelope struct {
-		PublicPayload json.RawMessage `json:"public_payload"`
-	}
-	if json.Unmarshal(eventJSON, &envelope) != nil {
+func validateStrictEventObjectC3(eventObj map[string]any) error {
+	rawPayload, ok := eventObj["public_payload"]
+	if !ok || rawPayload == nil {
 		return nil
 	}
-	trimmed := bytes.TrimSpace(envelope.PublicPayload)
-	if len(trimmed) == 0 || trimmed[0] != '{' {
+	payloadObj, ok := rawPayload.(map[string]any)
+	if !ok {
 		return nil
 	}
-	var payload map[string]json.RawMessage
-	if json.Unmarshal(trimmed, &payload) != nil || payload == nil {
+	rawRef, hasRef := payloadObj["claim_evidence_ref"]
+	if !hasRef || rawRef == nil {
 		return nil
 	}
-	rawRef, exists := payload["claim_evidence_ref"]
-	if !exists {
-		return nil
+	canon, err := citation.CanonicalC3(rawRef)
+	if err != nil {
+		return err
 	}
-	trimmedRef := bytes.TrimSpace(rawRef)
-	if len(trimmedRef) == 0 || bytes.Equal(trimmedRef, []byte("null")) {
-		return nil
-	}
-	_, err := citation.DecodeEvidenceRef(trimmedRef)
+	_, err = citation.DecodeEvidenceRef(canon)
 	return err
+}
+
+func eventHasC3V2Keys(raw []byte) bool {
+	return bytes.Contains(raw, []byte("claim_evidence_ref")) ||
+		bytes.Contains(raw, []byte("claim_evidence_state")) ||
+		bytes.Contains(raw, []byte("claim_evidence_unavailable_reason"))
+}
+
+func validateRawExecutionClaimEvidenceRefV2(eventJSON []byte) error {
+	if !eventHasC3V2Keys(eventJSON) {
+		return nil
+	}
+	parsed, err := citation.DecodeStrictC3JSON(eventJSON, "event")
+	if err != nil {
+		return err
+	}
+	obj, ok := parsed.(map[string]any)
+	if !ok {
+		return errors.New("invalid execution event v2")
+	}
+	return validateStrictEventObjectC3(obj)
+}
+
+func validateRawExecutionEventPageClaimEvidenceRefV2(pageJSON []byte) error {
+	if !eventHasC3V2Keys(pageJSON) {
+		return nil
+	}
+	parsed, err := citation.DecodeStrictC3JSON(pageJSON, "page")
+	if err != nil {
+		return err
+	}
+	obj, ok := parsed.(map[string]any)
+	if !ok {
+		return errors.New("invalid execution event page v2")
+	}
+	items, ok := obj["items"].([]any)
+	if !ok {
+		return errors.New("invalid execution event page v2")
+	}
+	for _, item := range items {
+		itemObj, ok := item.(map[string]any)
+		if !ok {
+			return errors.New("invalid execution event page v2")
+		}
+		if err := validateStrictEventObjectC3(itemObj); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func decodeC3RefFromPayloadValue(value any) (*citation.EvidenceRef, error) {
@@ -1058,21 +1101,26 @@ func validExecutionTimestampV2(value string) bool {
 }
 
 func (c *Client) doExecutionV2JSON(ctx context.Context, method, path, owner string, body, out any) (ResponseMeta, error) {
+	_, meta, err := c.doExecutionV2JSONRaw(ctx, method, path, owner, body, out)
+	return meta, err
+}
+
+func (c *Client) doExecutionV2JSONRaw(ctx context.Context, method, path, owner string, body, out any) ([]byte, ResponseMeta, error) {
 	token := executionServiceToken()
 	if token == "" {
-		return ResponseMeta{}, ErrExecutionServiceTokenMissing
+		return nil, ResponseMeta{}, ErrExecutionServiceTokenMissing
 	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
 		if err != nil {
-			return ResponseMeta{}, err
+			return nil, ResponseMeta{}, err
 		}
 		reader = bytes.NewReader(encoded)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
 	if err != nil {
-		return ResponseMeta{}, err
+		return nil, ResponseMeta{}, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -1085,23 +1133,23 @@ func (c *Client) doExecutionV2JSON(ctx context.Context, method, path, owner stri
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return ResponseMeta{}, wrapTransportError(err)
+		return nil, ResponseMeta{}, wrapTransportError(err)
 	}
 	defer resp.Body.Close()
 	meta := responseMeta(resp)
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
-		return meta, wrapTransportError(err)
+		return nil, meta, wrapTransportError(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return meta, preferBotRequestID(botError(method, path, resp.StatusCode, raw), meta.BotRequestID)
+		return nil, meta, preferBotRequestID(botError(method, path, resp.StatusCode, raw), meta.BotRequestID)
 	}
 	if out != nil {
 		if err := decodeFiniteV2(raw, out); err != nil {
-			return meta, err
+			return nil, meta, err
 		}
 	}
-	return meta, nil
+	return raw, meta, nil
 }
 
 func (c *Client) AdmitExecutionV2(ctx context.Context, request ExecutionAdmissionRequestV2) (*ExecutionAdmissionResponseV2, ResponseMeta, error) {
@@ -1147,7 +1195,10 @@ func (c *Client) GetExecutionEventsV2(ctx context.Context, owner, executionID st
 	values := url.Values{"after_seq": {strconv.FormatInt(afterSeq, 10)}, "limit": {strconv.Itoa(limit)}}
 	path := "/v2/executions/" + url.PathEscape(executionID) + "/events?" + values.Encode()
 	var response ExecutionEventPageV2
-	meta, err := c.doExecutionV2JSON(ctx, http.MethodGet, path, owner, nil, &response)
+	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodGet, path, owner, nil, &response)
+	if err == nil {
+		err = validateRawExecutionEventPageClaimEvidenceRefV2(raw)
+	}
 	if err == nil {
 		if response.SchemaVersion != ExecutionRuntimeSchemaV2 || response.ExecutionID != executionID || response.NextAfterSeq < afterSeq || len(response.Items) > 200 {
 			err = errors.New("invalid execution event page v2")
@@ -1171,7 +1222,10 @@ func (c *Client) GetExecutionEventsV2(ctx context.Context, owner, executionID st
 func (c *Client) GetExecutionEventV2(ctx context.Context, owner, executionID, eventID string) (*ExecutionEventV2, ResponseMeta, error) {
 	path := "/v2/executions/" + url.PathEscape(executionID) + "/events/" + url.PathEscape(eventID)
 	var response ExecutionEventV2
-	meta, err := c.doExecutionV2JSON(ctx, http.MethodGet, path, owner, nil, &response)
+	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodGet, path, owner, nil, &response)
+	if err == nil {
+		err = validateRawExecutionClaimEvidenceRefV2(raw)
+	}
 	if err == nil {
 		err = validateExecutionEventV2(response, executionID)
 		if err == nil && response.EventID != eventID {

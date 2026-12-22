@@ -1,6 +1,7 @@
 package api_service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -427,6 +428,149 @@ func checkClaimEvidenceHeaders(ref citation.EvidenceRef, meta rxBot.ExecutionTar
 	return nil
 }
 
+func escapeLikePattern(value string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(value)
+}
+
+func matchNonV2RefInJSON(raw []byte, ref citation.EvidenceRef, depth int) bool {
+	if depth > 2 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	if _, err := citation.DecodeStrictC3JSON(trimmed, "owner_binding"); err != nil {
+		return false
+	}
+	if decoded, err := citation.DecodeEvidenceRef(trimmed); err == nil {
+		return citation.EvidenceRefEqual(decoded, ref)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return false
+	}
+	if rawState, hasState := fields["delivery_state"]; hasState {
+		var state string
+		if json.Unmarshal(bytes.TrimSpace(rawState), &state) != nil || state != citation.C3DeliveryReference {
+			return false
+		}
+	}
+	if rawRef, hasRef := fields["claim_evidence_ref"]; hasRef {
+		refTrimmed := bytes.TrimSpace(rawRef)
+		if len(refTrimmed) > 0 && !bytes.Equal(refTrimmed, []byte("null")) {
+			decoded, err := citation.DecodeEvidenceRef(refTrimmed)
+			if err == nil && citation.EvidenceRefEqual(decoded, ref) {
+				return true
+			}
+			return false
+		}
+	}
+	if rawNested, hasNested := fields["claim_evidence"]; hasNested {
+		return matchNonV2RefInJSON(rawNested, ref, depth+1)
+	}
+	return false
+}
+
+func authorizeNonV2ClaimEvidenceOwner(ctx context.Context, owner string, ref citation.EvidenceRef) error {
+	gdb := model.DB(ctx)
+	if gdb == nil {
+		return ErrExecutionRunOwnership
+	}
+	pattern := "%" + escapeLikePattern(ref.ID) + "%"
+	var logs []struct {
+		Answer string `gorm:"column:answer"`
+	}
+	if err := gdb.WithContext(ctx).Table("question_agent_logs").
+		Select("answer").
+		Where(`user_name = ? AND delete_at IS NULL AND answer LIKE ? ESCAPE '\'`, owner, pattern).
+		Find(&logs).Error; err != nil {
+		return err
+	}
+	for _, row := range logs {
+		if matchNonV2RefInJSON([]byte(row.Answer), ref, 0) {
+			return nil
+		}
+	}
+	var messages []struct {
+		ClaimEvidenceJSON string `gorm:"column:claim_evidence_json"`
+		TargetJSON        string `gorm:"column:target_json"`
+	}
+	if err := gdb.WithContext(ctx).Table("conversation_messages_v2").
+		Select("claim_evidence_json", "target_json").
+		Where(`user_name = ? AND delete_at IS NULL AND visibility <> ? AND (claim_evidence_json LIKE ? ESCAPE '\' OR target_json LIKE ? ESCAPE '\')`, owner, "internal", pattern, pattern).
+		Find(&messages).Error; err != nil {
+		return err
+	}
+	for _, row := range messages {
+		if matchNonV2RefInJSON([]byte(row.ClaimEvidenceJSON), ref, 0) ||
+			matchNonV2RefInJSON([]byte(row.TargetJSON), ref, 0) {
+			return nil
+		}
+	}
+	return ErrExecutionRunOwnership
+}
+
+func VerifyClaimEvidencePageBytes(
+	executionID string,
+	query rxBot.ClaimEvidenceContentQuery,
+	meta rxBot.ExecutionTargetContentMetadataV2,
+	raw []byte,
+) (citation.EvidencePage, error) {
+	if int64(len(raw)) > MaxClaimEvidencePageBytes {
+		return citation.EvidencePage{}, ErrClaimEvidenceTooLarge
+	}
+	page, err := citation.DecodeEvidencePage(raw)
+	if err != nil {
+		return citation.EvidencePage{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if page.View != query.View {
+		return citation.EvidencePage{}, fmt.Errorf("%w: page view mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if query.View == "detail" && (page.ClaimID == nil || *page.ClaimID != query.ClaimID) {
+		return citation.EvidencePage{}, fmt.Errorf("%w: page claim_id mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if page.AnswerIdentity.Kind != "v2" || page.AnswerIdentity.ExecutionID != executionID {
+		return citation.EvidencePage{}, fmt.Errorf("%w: page execution mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if meta.ClaimEvidenceSHA256 != "" && meta.ClaimEvidenceSHA256 != page.ContentSHA256 {
+		return citation.EvidencePage{}, fmt.Errorf("%w: header content_sha256 mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if meta.ClaimEvidenceViewID != "" && meta.ClaimEvidenceViewID != page.ViewID {
+		return citation.EvidencePage{}, fmt.Errorf("%w: header view_id mismatch", ErrClaimEvidenceIntegrity)
+	}
+	return page, nil
+}
+
+func VerifyClaimEvidenceRenewalBytes(
+	executionID, expectedVerificationID string,
+	meta rxBot.ExecutionTargetContentMetadataV2,
+	raw []byte,
+) (citation.ViewRenewalResult, error) {
+	if int64(len(raw)) > MaxClaimEvidencePageBytes {
+		return citation.ViewRenewalResult{}, ErrClaimEvidenceTooLarge
+	}
+	result, err := citation.DecodeViewRenewalResult(raw)
+	if err != nil {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if expectedVerificationID != "" && result.VerificationID != expectedVerificationID {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: verification_id mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if result.ClaimEvidenceRef.AnswerIdentity.Kind != "v2" ||
+		result.ClaimEvidenceRef.AnswerIdentity.ExecutionID != executionID {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: renewed ref execution mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if meta.ClaimEvidenceSHA256 != "" && meta.ClaimEvidenceSHA256 != result.ClaimEvidenceRef.ContentSHA256 {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: header content_sha256 mismatch", ErrClaimEvidenceIntegrity)
+	}
+	if meta.ClaimEvidenceViewID != "" && meta.ClaimEvidenceViewID != result.ClaimEvidenceRef.ViewID {
+		return citation.ViewRenewalResult{}, fmt.Errorf("%w: header view_id mismatch", ErrClaimEvidenceIntegrity)
+	}
+	return result, nil
+}
+
 // ResolveClaimEvidence resolves a bounded inline C3 v2 EvidenceRef after
 // enforcing owner/execution authorization and verifying exact size_bytes,
 // content_sha256, canonical JSON encoding, counts, identity, and schema.
@@ -452,6 +596,9 @@ func (ps *Service) ResolveClaimEvidence(ctx context.Context, owner string, ref c
 	if ref.AnswerIdentity.Kind == "v2" {
 		body, meta, err = ps.OpenExecutionTargetContentV2(ctx, owner, ref.AnswerIdentity.ExecutionID, "artifact", ref.ID)
 	} else {
+		if err := authorizeNonV2ClaimEvidenceOwner(ctx, owner, ref); err != nil {
+			return citation.EvidenceBundle{}, err
+		}
 		client, ok := ps.executionRuntimeClient().(nonV2ClaimEvidenceClient)
 		if !ok {
 			return citation.EvidenceBundle{}, errors.New("non-v2 claim evidence client unavailable")
@@ -501,7 +648,7 @@ func (ps *Service) ReadClaimPage(
 	query := rxBot.ClaimEvidenceContentQuery{
 		View: view, ClaimID: claimID, Cursor: cursor, PageSize: pageSize,
 	}
-	body, _, err := ps.OpenExecutionTargetContentWithQueryV2(ctx, owner, executionID, "artifact", ref.ID, query)
+	body, meta, err := ps.OpenExecutionTargetContentWithQueryV2(ctx, owner, executionID, "artifact", ref.ID, query)
 	if err != nil {
 		return citation.EvidencePage{}, err
 	}
@@ -510,12 +657,9 @@ func (ps *Service) ReadClaimPage(
 	if err != nil {
 		return citation.EvidencePage{}, err
 	}
-	if int64(len(raw)) > MaxClaimEvidencePageBytes {
-		return citation.EvidencePage{}, ErrClaimEvidenceTooLarge
-	}
-	page, err := citation.DecodeEvidencePage(raw)
+	page, err := VerifyClaimEvidencePageBytes(executionID, query, meta, raw)
 	if err != nil {
-		return citation.EvidencePage{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+		return citation.EvidencePage{}, err
 	}
 	if err := citation.VerifyEvidencePageMatchesRef(ref, page, view, claimID); err != nil {
 		return citation.EvidencePage{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
@@ -529,7 +673,7 @@ func (ps *Service) RenewClaimEvidenceView(
 	ctx context.Context,
 	owner, executionID, targetID, expectedVerificationID string,
 ) (citation.ViewRenewalResult, error) {
-	body, _, err := ps.OpenExecutionTargetContentWithQueryV2(
+	body, meta, err := ps.OpenExecutionTargetContentWithQueryV2(
 		ctx, owner, executionID, "artifact", targetID,
 		rxBot.ClaimEvidenceContentQuery{View: "renew"},
 	)
@@ -541,21 +685,7 @@ func (ps *Service) RenewClaimEvidenceView(
 	if err != nil {
 		return citation.ViewRenewalResult{}, err
 	}
-	if int64(len(raw)) > MaxClaimEvidencePageBytes {
-		return citation.ViewRenewalResult{}, ErrClaimEvidenceTooLarge
-	}
-	result, err := citation.DecodeViewRenewalResult(raw)
-	if err != nil {
-		return citation.ViewRenewalResult{}, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
-	}
-	if expectedVerificationID != "" && result.VerificationID != expectedVerificationID {
-		return citation.ViewRenewalResult{}, fmt.Errorf("%w: verification_id mismatch", ErrClaimEvidenceIntegrity)
-	}
-	if result.ClaimEvidenceRef.AnswerIdentity.Kind != "v2" ||
-		result.ClaimEvidenceRef.AnswerIdentity.ExecutionID != executionID {
-		return citation.ViewRenewalResult{}, fmt.Errorf("%w: renewed ref execution mismatch", ErrClaimEvidenceIntegrity)
-	}
-	return result, nil
+	return VerifyClaimEvidenceRenewalBytes(executionID, expectedVerificationID, meta, raw)
 }
 
 func (ps *Service) ExecutionActionV2(ctx context.Context, username, executionID string, request rxBot.ExecutionActionRequestV2) (*rxBot.ExecutionOperationResponseV2, error) {

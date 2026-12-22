@@ -41,6 +41,8 @@ func TestExecutionTargetContentClaimEvidenceProxy(t *testing.T) {
 	var seenView string
 	revoked := false
 	tamperPage := false
+	badHeader := false
+	crossExec := false
 
 	fakeBot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Service-Token") != "handler-test-token" {
@@ -64,14 +66,30 @@ func TestExecutionTargetContentClaimEvidenceProxy(t *testing.T) {
 			switch seenView {
 			case "inventory":
 				w.Header().Set("Content-Type", "application/json")
+				if badHeader {
+					w.Header().Set("X-Claim-Evidence-Sha256", strings.Repeat("f", 64))
+				}
 				if tamperPage {
 					tampered := strings.Replace(string(rawInv), "OsSYN1 boosts stem length.", "TAMPERED", 1)
 					_, _ = w.Write([]byte(tampered))
 					return
 				}
+				if crossExec {
+					body := strings.Replace(string(rawInv), `"execution_id": "exec-s5-001"`, `"execution_id": "exec-other"`, 1)
+					_, _ = w.Write([]byte(body))
+					return
+				}
 				_, _ = w.Write(rawInv)
 			case "renew":
 				w.Header().Set("Content-Type", "application/json")
+				if badHeader {
+					w.Header().Set("X-Claim-Evidence-View-Id", "view-wrong")
+				}
+				if crossExec {
+					body := strings.Replace(string(rawRenew), `"execution_id": "exec-s5-001"`, `"execution_id": "exec-other"`, 1)
+					_, _ = w.Write([]byte(body))
+					return
+				}
 				_, _ = w.Write(rawRenew)
 			default:
 				w.Header().Set("Content-Type", "application/json")
@@ -178,6 +196,24 @@ func TestExecutionTargetContentClaimEvidenceProxy(t *testing.T) {
 		t.Fatalf("tampered page status=%d body=%s", w.Code, w.Body.String())
 	}
 	tamperPage = false
+
+	// Header digest/view mismatch and cross-execution payloads fail closed with 502.
+	badHeader = true
+	if w := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=inventory"); w.Code != http.StatusBadGateway {
+		t.Fatalf("inventory bad header status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=renew"); w.Code != http.StatusBadGateway {
+		t.Fatalf("renew bad header status=%d body=%s", w.Code, w.Body.String())
+	}
+	badHeader = false
+	crossExec = true
+	if w := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=inventory"); w.Code != http.StatusBadGateway {
+		t.Fatalf("inventory cross-execution status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=renew"); w.Code != http.StatusBadGateway {
+		t.Fatalf("renew cross-execution status=%d body=%s", w.Code, w.Body.String())
+	}
+	crossExec = false
 
 	// Permission-revoked replay returns 403; renewal returns renewed view reference.
 	revoked = true

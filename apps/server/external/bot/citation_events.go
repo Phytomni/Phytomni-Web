@@ -185,10 +185,9 @@ func normalizeClaimEvidenceField(raw json.RawMessage, key string, canViewSourceE
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return raw, false, nil
 	}
-	if citation.IsC3V2Payload(trimmed) {
-		if _, err := citation.ValidateC3V2Payload(trimmed); err != nil {
-			return nil, false, err
-		}
+	if isV2, err := citation.ValidateC3V2EnvelopeObject(trimmed); err != nil {
+		return nil, false, err
+	} else if isV2 {
 		return raw, false, nil
 	}
 	var envelope map[string]json.RawMessage

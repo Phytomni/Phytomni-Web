@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 )
 
@@ -390,6 +391,309 @@ func ValidateC3V2Payload(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	return append(json.RawMessage(nil), trimmed...), nil
+}
+
+// MarshalJSONNoEscape encodes v without escaping <, >, or & and without a trailing newline.
+func MarshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// MarshalObjectWithRawFields emits a JSON object in sorted key order while
+// preserving each json.RawMessage value verbatim without whitespace compaction
+// or HTML escaping.
+func MarshalObjectWithRawFields(fields map[string]json.RawMessage) ([]byte, error) {
+	keys := make([]string, 0, len(fields))
+	for k := range fields {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, k := range keys {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		keyBytes, err := MarshalJSONNoEscape(k)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(keyBytes)
+		buf.WriteByte(':')
+		buf.Write(bytes.TrimSpace(fields[k]))
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
+// C3V2EnvelopeKeys enumerates the outer C3 v2 fields that must be detached
+// before running generic citation formatting or legacy v1 normalization.
+var C3V2EnvelopeKeys = []string{
+	"schema_version",
+	"claim_inventory",
+	"claim_evidence",
+	"delivery_state",
+	"claim_evidence_ref",
+	"transport_metadata",
+	"unavailable_reason",
+	"claims",
+}
+
+// HasC3V2EnvelopeKeys reports whether raw is a JSON object carrying any C3 v2
+// outer or sibling signal (including a nested C3 v2 claim_evidence object).
+func HasC3V2EnvelopeKeys(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &fields) != nil || fields == nil {
+		return false
+	}
+	if ce, ok := fields["claim_evidence"]; ok && IsC3V2Payload(ce) {
+		return true
+	}
+	if _, ok := fields["claim_inventory"]; ok {
+		return true
+	}
+	if _, ok := fields["delivery_state"]; ok {
+		return true
+	}
+	if _, ok := fields["claim_evidence_ref"]; ok {
+		return true
+	}
+	if _, ok := fields["transport_metadata"]; ok {
+		return true
+	}
+	if _, ok := fields["unavailable_reason"]; ok {
+		return true
+	}
+	if rawVer, ok := fields["schema_version"]; ok {
+		var ver int64
+		if json.Unmarshal(bytes.TrimSpace(rawVer), &ver) == nil && ver == 2 {
+			return true
+		}
+	}
+	if IsC3V2Payload(trimmed) {
+		return true
+	}
+	return false
+}
+
+// ValidateC3V2TransportMetadata strictly decodes InlineTransportMetadata using
+// the claim-evidence/v2 contract decoder.
+func ValidateC3V2TransportMetadata(raw json.RawMessage) (InlineTransportMetadata, error) {
+	parsed, err := DecodeStrictC3JSON(bytes.TrimSpace(raw), "transport_metadata")
+	if err != nil {
+		return InlineTransportMetadata{}, err
+	}
+	obj, err := c3AsObject(parsed, "transport_metadata")
+	if err != nil {
+		return InlineTransportMetadata{}, err
+	}
+	return decodeTransportMetadataObject(obj, "transport_metadata")
+}
+
+// ValidateC3V2SiblingTables strictly validates sibling claim_inventory and
+// claim_evidence arrays against Task 03's closed v2 row decoders and cross-row
+// FK, uniqueness, text-consistency, and unsupported-row invariants.
+func ValidateC3V2SiblingTables(
+	rawInventory, rawEvidence json.RawMessage,
+) ([]C3ClaimInventoryItem, []C3ClaimEvidenceRow, error) {
+	invParsed, err := DecodeStrictC3JSON(bytes.TrimSpace(rawInventory), "claim_inventory")
+	if err != nil {
+		return nil, nil, err
+	}
+	invArr, ok := invParsed.([]any)
+	if !ok {
+		return nil, nil, newC3Error(C3ReasonInvalidFormat, "claim_inventory", "expected array")
+	}
+	claims := make([]C3ClaimInventoryItem, 0, len(invArr))
+	for i, elem := range invArr {
+		cPath := c3JoinPath("claim_inventory", "["+stringInt(i)+"]")
+		cObj, err := c3AsObject(elem, cPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		item, err := decodeClaimInventoryItem(cObj, cPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		claims = append(claims, item)
+	}
+	evParsed, err := DecodeStrictC3JSON(bytes.TrimSpace(rawEvidence), "claim_evidence")
+	if err != nil {
+		return nil, nil, err
+	}
+	evArr, ok := evParsed.([]any)
+	if !ok {
+		return nil, nil, newC3Error(C3ReasonInvalidFormat, "claim_evidence", "expected array")
+	}
+	rows := make([]C3ClaimEvidenceRow, 0, len(evArr))
+	for i, elem := range evArr {
+		rPath := c3JoinPath("claim_evidence", "["+stringInt(i)+"]")
+		rObj, err := c3AsObject(elem, rPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		row, err := decodeClaimEvidenceRow(rObj, rPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		rows = append(rows, row)
+	}
+	if err := validateClaimEvidenceTables("", claims, rows, "claim_inventory", "claim_evidence", true); err != nil {
+		return nil, nil, err
+	}
+	return claims, rows, nil
+}
+
+func stringInt(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	pos := len(buf)
+	for n := i; n > 0; n /= 10 {
+		pos--
+		buf[pos] = byte('0' + n%10)
+	}
+	return string(buf[pos:])
+}
+
+func rawJSONAbsentOrNull(raw json.RawMessage, exists bool) bool {
+	if !exists {
+		return true
+	}
+	t := bytes.TrimSpace(raw)
+	return len(t) == 0 || bytes.Equal(t, []byte("null"))
+}
+
+// ValidateC3V2EnvelopeObject inspects an outer JSON object (such as a shaped
+// answer envelope or AG-UI custom value) for C3 v2 fields. It returns
+// (false, nil) when no C3 v2 signal is present. When present, it validates the
+// entire C3 v2 surface strictly without mutating raw bytes and rejects legacy
+// aliases or mixed states.
+func ValidateC3V2EnvelopeObject(raw json.RawMessage) (bool, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if !HasC3V2EnvelopeKeys(trimmed) {
+		return false, nil
+	}
+	parsed, err := DecodeStrictC3JSON(trimmed, "root")
+	if err != nil {
+		return true, err
+	}
+	obj, err := c3AsObject(parsed, "root")
+	if err != nil {
+		return true, err
+	}
+	var rawFields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawFields); err != nil {
+		return true, err
+	}
+	if _, hasClaims := obj["claims"]; hasClaims {
+		return true, newC3Error(C3ReasonInvalidFormat, "claims", "legacy alias claims is forbidden in C3 v2")
+	}
+	if ceRaw, hasCE := rawFields["claim_evidence"]; hasCE && IsC3V2Payload(ceRaw) {
+		for _, k := range []string{"schema_version", "claim_inventory", "delivery_state", "claim_evidence_ref", "transport_metadata", "unavailable_reason"} {
+			if !rawJSONAbsentOrNull(rawFields[k], rawFields[k] != nil) {
+				return true, newC3Error(C3ReasonInvalidFormat, k, "cannot mix sibling %s with nested C3 v2 claim_evidence object", k)
+			}
+		}
+		if _, err := ValidateC3V2Payload(ceRaw); err != nil {
+			return true, err
+		}
+		return true, nil
+	}
+	// Full standalone bundle / delivery envelope / legacy uncollected payload.
+	if _, hasBundle := obj["bundle"]; hasBundle {
+		_, err := ValidateC3V2Payload(trimmed)
+		return true, err
+	}
+	if _, hasID := obj["answer_identity"]; hasID {
+		_, err := ValidateC3V2Payload(trimmed)
+		return true, err
+	}
+	if verVal, hasVer := obj["schema_version"]; hasVer && verVal != nil {
+		ver, ok := verVal.(int64)
+		if !ok || ver != 2 {
+			return true, newC3Error(C3ReasonInvalidFormat, "schema_version", "expected schema_version 2")
+		}
+	}
+	state, err := c3OptEnum(obj, "", "delivery_state", false, C3DeliveryInline, C3DeliveryReference, C3DeliveryUnavailable)
+	if err != nil {
+		return true, err
+	}
+	stateVal := ""
+	if state != nil {
+		stateVal = *state
+	}
+	switch stateVal {
+	case C3DeliveryReference:
+		for _, k := range []string{"claim_evidence", "claim_inventory", "transport_metadata", "unavailable_reason"} {
+			if v, ok := obj[k]; ok && v != nil {
+				return true, newC3Error(C3ReasonInvalidFormat, k, "reference forbids %s", k)
+			}
+		}
+		refRaw, hasRef := rawFields["claim_evidence_ref"]
+		if rawJSONAbsentOrNull(refRaw, hasRef) {
+			return true, newC3Error(C3ReasonInvalidFormat, "claim_evidence_ref", "reference requires claim_evidence_ref")
+		}
+		if _, err := DecodeEvidenceRef(bytes.TrimSpace(refRaw)); err != nil {
+			return true, err
+		}
+		return true, nil
+	case C3DeliveryUnavailable:
+		for _, k := range []string{"claim_evidence", "claim_inventory", "transport_metadata", "claim_evidence_ref"} {
+			if v, ok := obj[k]; ok && v != nil {
+				return true, newC3Error(C3ReasonInvalidFormat, k, "unavailable forbids %s", k)
+			}
+		}
+		reason, err := c3OptNonBlankString(obj, "", "unavailable_reason", true)
+		if err != nil || reason == nil {
+			if err != nil {
+				return true, err
+			}
+			return true, newC3Error(C3ReasonInvalidFormat, "unavailable_reason", "unavailable requires non-blank unavailable_reason")
+		}
+		return true, nil
+	case "", C3DeliveryInline:
+		for _, k := range []string{"claim_evidence_ref", "unavailable_reason"} {
+			if v, ok := obj[k]; ok && v != nil {
+				return true, newC3Error(C3ReasonInvalidFormat, k, "inline forbids %s", k)
+			}
+		}
+		verVal, hasVer := obj["schema_version"]
+		if !hasVer || verVal != int64(2) {
+			return true, newC3Error(C3ReasonInvalidFormat, "schema_version", "inline sibling C3 v2 requires schema_version 2")
+		}
+		invRaw, hasInv := rawFields["claim_inventory"]
+		evRaw, hasEv := rawFields["claim_evidence"]
+		if rawJSONAbsentOrNull(invRaw, hasInv) || rawJSONAbsentOrNull(evRaw, hasEv) {
+			return true, newC3Error(C3ReasonInvalidFormat, "claim_inventory", "inline sibling C3 v2 requires claim_inventory and claim_evidence arrays")
+		}
+		claims, rows, err := ValidateC3V2SiblingTables(invRaw, evRaw)
+		if err != nil {
+			return true, err
+		}
+		if metaRaw, hasMeta := rawFields["transport_metadata"]; !rawJSONAbsentOrNull(metaRaw, hasMeta) {
+			meta, err := ValidateC3V2TransportMetadata(metaRaw)
+			if err != nil {
+				return true, err
+			}
+			if meta.ClaimCount != int64(len(claims)) || meta.RowCount != int64(len(rows)) {
+				return true, newC3Error(C3ReasonInvalidFormat, "transport_metadata", "transport_metadata counts do not match sibling tables")
+			}
+		}
+		return true, nil
+	default:
+		return true, newC3Error(C3ReasonInvalidFormat, "delivery_state", "invalid delivery_state %q", stateVal)
+	}
 }
 
 // ValidateEvidenceRef checks an in-memory EvidenceRef against the closed v2 schema.

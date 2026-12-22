@@ -77,10 +77,19 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 		Order("message_index ASC").Find(&history.Messages).Error; err != nil {
 		return nil, err
 	}
-	msgRevisionByID := make(map[string]int64, len(history.Messages))
+	type visibleMsgMeta struct {
+		revision      int64
+		executionID   string
+		contentSHA256 string
+	}
+	msgMetaByID := make(map[string]visibleMsgMeta, len(history.Messages))
 	for index := range history.Messages {
 		msg := &history.Messages[index]
-		msgRevisionByID[msg.MessageID] = msg.ContentRevision
+		msgMetaByID[msg.MessageID] = visibleMsgMeta{
+			revision:      msg.ContentRevision,
+			executionID:   msg.ExecutionID,
+			contentSHA256: msg.ContentSHA256,
+		}
 		if msg.References != nil {
 			references, err := decodeProjectedCitationReferences(msg.References)
 			if err != nil {
@@ -97,8 +106,18 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 			if err != nil {
 				return nil, err
 			}
+			if rec.ClaimEvidenceRef != nil {
+				id := rec.ClaimEvidenceRef.AnswerIdentity
+				if id.ExecutionID != msg.ExecutionID || id.MessageID != msg.MessageID {
+					return nil, ErrClaimEvidenceIntegrity
+				}
+			}
 			if rec.OutputRevision < msg.ContentRevision {
 				continue
+			}
+			if rec.OutputRevision == msg.ContentRevision &&
+				msg.ContentSHA256 != "" && rec.AnswerSHA256 != msg.ContentSHA256 {
+				return nil, ErrClaimEvidenceIntegrity
 			}
 			if history.ClaimEvidenceV2 == nil {
 				history.ClaimEvidenceV2 = make(map[string]C3MessageClaimEvidenceRecord)
@@ -150,10 +169,27 @@ func (ps *Service) ConversationHistoryV2(ctx context.Context, username, dialogue
 			}
 			if c3State != nil {
 				msgID, _ := event.PublicPayload["message_id"].(string)
-				rev, _ := payloadInt64(event.PublicPayload, "output_revision")
+				meta, visible := msgMetaByID[msgID]
+				if !visible {
+					events = append(events, event)
+					continue
+				}
+				rev, ok := payloadInt64(event.PublicPayload, "output_revision")
 				digest, _ := event.PublicPayload["content_sha256"].(string)
 				rec := c3RecordFromEventState(c3State, rev, digest)
-				if rec != nil && msgID != "" && rev >= msgRevisionByID[msgID] {
+				if rec != nil && ok && rev >= meta.revision {
+					if event.ExecutionID != meta.executionID {
+						return nil, ErrClaimEvidenceIntegrity
+					}
+					if rec.ClaimEvidenceRef != nil {
+						id := rec.ClaimEvidenceRef.AnswerIdentity
+						if id.ExecutionID != meta.executionID || id.MessageID != msgID {
+							return nil, ErrClaimEvidenceIntegrity
+						}
+					}
+					if rev == meta.revision && meta.contentSHA256 != "" && digest != meta.contentSHA256 {
+						return nil, ErrClaimEvidenceIntegrity
+					}
 					if history.ClaimEvidenceV2 == nil {
 						history.ClaimEvidenceV2 = make(map[string]C3MessageClaimEvidenceRecord)
 					}
