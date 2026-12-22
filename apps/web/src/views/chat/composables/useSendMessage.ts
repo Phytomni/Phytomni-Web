@@ -23,6 +23,10 @@ import {
   decodeClaimEvidenceList,
   deduplicateClaimEvidence,
 } from "@/utils/citation-presentation";
+import {
+  decodeVerificationRequest,
+  type VerificationRequest,
+} from "@/utils/claim-evidence-v2";
 import { readServerFile } from "../utils/agent-log";
 import {
   clearPendingChat,
@@ -467,19 +471,35 @@ export function useSendMessage(opts: {
   const isForeground = (sendingDialogueId: string) =>
     currentChatId.value === sendingDialogueId;
 
-  const sendMessage = async () => {
+  const sendMessage = async (sendOpts?: {
+    verification?: VerificationRequest | null;
+  }) => {
     if (isDemoDialogueId(currentChatId.value)) return;
     if (!currentChatId.value || attachmentTargetBlocked?.value) return;
 
     const sendingDialogueId = currentChatId.value;
     const chatState = getChatState(sendingDialogueId);
-    if (
-      !chatState ||
-      !chatState.messageInput.trim() ||
-      chatState.isSending ||
-      chatState.activeRequestId
-    )
+    if (!chatState || chatState.isSending || chatState.activeRequestId) return;
+
+    const rawVerification =
+      sendOpts?.verification !== undefined
+        ? sendOpts.verification
+        : (chatState.verificationRequest ?? null);
+    let normalizedVerification: VerificationRequest | null = null;
+    if (rawVerification !== null && rawVerification !== undefined) {
+      const decodedVerification = decodeVerificationRequest(rawVerification);
+      if (!decodedVerification.ok) {
+        ElMessage.warning(t("chat.sendFailed"));
+        return;
+      }
+      normalizedVerification = decodedVerification.value;
+    }
+    const isRecheckRequest = normalizedVerification?.request_kind === "recheck";
+    if (isRecheckRequest && chatState.messageInput.trim() !== "") {
+      ElMessage.warning(t("chat.sendFailed"));
       return;
+    }
+    if (!isRecheckRequest && !chatState.messageInput.trim()) return;
 
     const capturedMode = chatState.mode;
     const capturedSelectedAgent =
@@ -487,7 +507,11 @@ export function useSendMessage(opts: {
     const capturedActiveAgentName =
       capturedMode === "instant" ? "ChatAgent" : capturedSelectedAgent;
     const currentMessage = chatState.messageInput;
-    if (!currentMessage.trim()) return;
+    if (!isRecheckRequest && !currentMessage.trim()) return;
+    if (isRecheckRequest && chatState.fileList.length > 0) {
+      ElMessage.warning(t("chat.sendFailed"));
+      return;
+    }
     if (
       capturedMode === "expert" &&
       capturedSelectedAgent === "InSilicoResearchAgent"
@@ -520,6 +544,9 @@ export function useSendMessage(opts: {
     chatState.activeRequestId = requestKey;
     chatState.completing = false;
     chatState.messageInput = "";
+    if (sendOpts?.verification === undefined && chatState.verificationRequest) {
+      chatState.verificationRequest = null;
+    }
 
     const isNewChat = (() => {
       if (!chatState.renderedChat) {
@@ -596,6 +623,9 @@ export function useSendMessage(opts: {
       selectedAgent: capturedSelectedAgent,
       query: currentMessage,
       attachments: attachmentRefs.map(({ asset_id }) => asset_id),
+      ...(normalizedVerification
+        ? { verification: normalizedVerification }
+        : {}),
     });
     const clientTurnId =
       chatState.pendingTurnFingerprint !== null &&
@@ -671,6 +701,12 @@ export function useSendMessage(opts: {
         );
       }
       queryData.append("attachments", JSON.stringify(attachmentRefs));
+      if (normalizedVerification) {
+        queryData.append(
+          "verification",
+          JSON.stringify(normalizedVerification)
+        );
+      }
 
       // Start the canonical execution-addressed stream as soon as the POST is
       // in flight. The Web SSE endpoint waits through the bounded admission
@@ -768,6 +804,11 @@ export function useSendMessage(opts: {
             ...(runClaimEvidence === undefined
               ? {}
               : { claim_evidence: runClaimEvidence }),
+            ...(currentRun?.claimEvidenceV2 !== undefined
+              ? { claim_evidence_v2: currentRun.claimEvidenceV2 }
+              : responseData.claim_evidence_v2 !== undefined
+                ? { claim_evidence_v2: responseData.claim_evidence_v2 }
+                : {}),
             status: hasExecutionProgress(currentRun)
               ? currentRun.status
               : (responseData.status ?? "ADMITTED"),
@@ -1134,6 +1175,12 @@ export function useSendMessage(opts: {
             if (topLevelClaimEvidence !== undefined) {
               assistantMessage.claim_evidence = topLevelClaimEvidence;
             }
+          }
+          if (
+            assistantMessage.claim_evidence_v2 === undefined &&
+            responseData.claim_evidence_v2 !== undefined
+          ) {
+            assistantMessage.claim_evidence_v2 = responseData.claim_evidence_v2;
           }
           if (completedReviewAnswer) assistantMessage.status = "SUCCEEDED";
           if (contextNotice) assistantMessage.contextNotice = contextNotice;

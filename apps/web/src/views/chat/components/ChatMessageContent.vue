@@ -62,6 +62,9 @@
       :blocks="message.blocks || []"
       :references="message.doc_list"
       :claim-evidence="message.claim_evidence"
+      :claim-evidence-v2="message.claim_evidence_v2"
+      :claim-evidence-verifying="message.claim_evidence_verifying"
+      :draft-verification-context="message.draftVerificationContext"
       :ns="message.doc_list?.length ? 'm' + index : undefined"
       :message-id="message.id"
       :stream-presentation-key="message.streamPresentationKey"
@@ -238,12 +241,18 @@
     <CitedAnswer
       v-else-if="
         ((message.doc_list && message.doc_list.length > 0) ||
-          (message.claim_evidence && message.claim_evidence.length > 0)) &&
+          (message.claim_evidence && message.claim_evidence.length > 0) ||
+          message.claim_evidence_v2 ||
+          message.claim_evidence_verifying ||
+          message.draftVerificationContext) &&
         message.role === 'assistant'
       "
       :content="chatContentToText(message.content)"
       :references="message.doc_list"
       :claim-evidence="message.claim_evidence"
+      :claim-evidence-v2="message.claim_evidence_v2"
+      :claim-evidence-verifying="message.claim_evidence_verifying"
+      :draft-verification-context="message.draftVerificationContext"
       :ns="'m' + index"
       surface="chat"
       :instant-message="(message?.instantMessage && isLastMessage) || false"

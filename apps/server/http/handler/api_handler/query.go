@@ -218,6 +218,24 @@ func parseNonnegativeInt64(raw string) (int64, bool) {
 	return value, true
 }
 
+func parseVerificationRequest(raw string) (*citation.VerificationRequest, bool) {
+	if len(raw) > 64*1024 {
+		return nil, false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, true
+	}
+	if trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, false
+	}
+	decoded, err := citation.DecodeVerificationRequest([]byte(trimmed))
+	if err != nil {
+		return nil, false
+	}
+	return &decoded, true
+}
+
 // parseAssetAttachments accepts exactly one bounded JSON array of opaque asset
 // references. Strict object decoding keeps filenames, paths, MIME hints, and
 // future authority fields out of the Chat/Agent request contract.
@@ -613,17 +631,25 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 		return
 	}
 	in.Attachments = attachments
+	verification, ok := parseVerificationRequest(ctx.PostForm("verification"))
+	if !ok {
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "invalid_verification")
+		writeQueryError(ctx, http.StatusBadRequest, "invalid verification request")
+		return
+	}
+	in.Verification = verification
 	if hasClientTurnID && in.ClientTurnID != clientTurnID {
 		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, clientTurnID, "invalid_client_turn_id")
 		status, message := queryErrorStatus(api_service.ErrInvalidClientTurnID)
 		writeQueryError(ctx, status, message)
 		return
 	}
+	isRecheck := in.Verification != nil && in.Verification.RequestKind == "recheck"
 	if err := api_service.ValidateCurrentQuery(in.Query, maxQueryChars); err != nil {
 		if errors.Is(err, api_service.ErrQueryEmpty) &&
-			api_service.AllowsEmptyQueryWithAttachments(in) {
+			(api_service.AllowsEmptyQueryWithAttachments(in) || isRecheck) {
 			// Analyst and Research can inspect managed attachments when the user
-			// intentionally leaves the query blank.
+			// intentionally leaves the query blank; recheck requires empty query.
 		} else if errors.Is(err, api_service.ErrQueryLimitExceeded) {
 			recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, "body_too_large")
 			ctx.JSON(http.StatusRequestEntityTooLarge, gin.H{"code": http.StatusRequestEntityTooLarge, "message": i18n.T(ctx, "query.upload_too_large")})

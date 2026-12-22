@@ -11,6 +11,12 @@ import type {
   ConversationContextNotice,
 } from "@/api/types";
 import type {
+  C3MessageClaimEvidenceRecord,
+  ClaimEvidenceDeliveryEnvelope,
+  DraftVerificationContext,
+  VerificationRequest,
+} from "@/utils/claim-evidence-v2";
+import type {
   AgentStep,
   ChatContent,
   CitationDocument,
@@ -94,6 +100,10 @@ export interface ChatMessage {
   steps?: readonly AgentStep[];
   doc_list?: readonly CitationDocument[];
   claim_evidence?: readonly ClaimEvidenceItem[];
+  claim_evidence_v2?: C3MessageClaimEvidenceRecord;
+  claim_evidence_envelope?: ClaimEvidenceDeliveryEnvelope;
+  claim_evidence_verifying?: boolean;
+  draftVerificationContext?: DraftVerificationContext;
   tableHeaders?: Array<{
     prop: string;
     label: string;
@@ -348,6 +358,8 @@ export interface ChatUIState {
   >;
   /** Transient material detail data, never persisted as message/history content. */
   materialDetailsByArtifact: Record<string, DeepGenomeMaterialDetailState>;
+  /** Optional explicit verification controls sent separately from user query text. */
+  verificationRequest?: VerificationRequest | null;
 }
 
 /** Atomic chatStates key move — neither record mutates on target-collision. */

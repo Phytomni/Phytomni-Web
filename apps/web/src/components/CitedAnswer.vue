@@ -22,12 +22,23 @@
       @resource-activate="emit('resource-activate', $event)"
     />
     <ClaimEvidencePanel
-      v-if="claimEvidence && claimEvidence.length > 0"
+      v-if="
+        (claimEvidence && claimEvidence.length > 0) ||
+        claimEvidenceV2 ||
+        claimEvidenceVerifying ||
+        draftVerificationContext
+      "
       ref="claimEvidencePanelRef"
       :claim-evidence="claimEvidence"
+      :claim-evidence-v2="claimEvidenceV2"
+      :verifying="claimEvidenceVerifying"
+      :draft-context="draftVerificationContext"
       :references-count="references?.length ?? 0"
       :ns="ns"
       @focus-reference="handleFocusReference"
+      @approve-draft="emit('approve-draft', $event)"
+      @request-supplement="emit('request-supplement', $event)"
+      @request-recheck="emit('request-recheck', $event)"
     />
     <CitationReferenceList
       v-if="referencePresentation === 'inline'"
@@ -48,6 +59,12 @@ import CitationReferenceList from "@/components/CitationReferenceList.vue";
 import ClaimEvidencePanel from "@/components/ClaimEvidencePanel.vue";
 import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
 import type {
+  C3MessageClaimEvidenceRecord,
+  DraftApprovalBinding,
+  DraftVerificationContext,
+  VerificationRequest,
+} from "@/utils/claim-evidence-v2";
+import type {
   AuthorizedScientificResource,
   MarkdownSurface,
   ScientificCitationActivation,
@@ -63,6 +80,9 @@ const props = withDefaults(
     content: string;
     references?: readonly unknown[];
     claimEvidence?: readonly ClaimEvidenceItem[];
+    claimEvidenceV2?: C3MessageClaimEvidenceRecord | null;
+    claimEvidenceVerifying?: boolean;
+    draftVerificationContext?: DraftVerificationContext | null;
     resources?: readonly AuthorizedScientificResource[];
     instantMessage?: boolean;
     ns: string;
@@ -81,6 +101,9 @@ const emit = defineEmits<{
   finish: [];
   "citation-activate": [activation: ScientificCitationActivation];
   "resource-activate": [activation: ScientificResourceActivation];
+  "approve-draft": [payload: DraftApprovalBinding];
+  "request-supplement": [payload: VerificationRequest];
+  "request-recheck": [payload: VerificationRequest];
 }>();
 
 const referenceListRef = ref<{

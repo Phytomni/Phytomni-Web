@@ -7,6 +7,7 @@ export interface ClientTurnDraft {
   attachments: readonly string[];
   interopMode?: "off" | "auto" | "required";
   interopTargets?: readonly string[];
+  verification?: unknown;
 }
 
 const PRE_DISPATCH_4XX = new Set([
@@ -43,6 +44,9 @@ export function clientTurnDraftFingerprint(draft: ClientTurnDraft): string {
     interopMode,
     interopTargets:
       interopMode === "off" ? [] : [...(draft.interopTargets ?? [])],
+    ...(draft.verification !== undefined && draft.verification !== null
+      ? { verification: draft.verification }
+      : {}),
   });
 }
 
@@ -100,6 +104,9 @@ export function clientTurnDraftFingerprintMatches(
           attachments: record.attachments,
           interopMode,
           interopTargets: interopMode === "off" ? [] : interopTargets,
+          ...(record.verification !== undefined && record.verification !== null
+            ? { verification: record.verification }
+            : {}),
         }),
       };
     } catch {

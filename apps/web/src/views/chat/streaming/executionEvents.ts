@@ -10,6 +10,12 @@ import {
   deduplicateClaimEvidence,
   type ClaimEvidenceItem,
 } from "@/utils/citation-presentation";
+import {
+  c3MessageRecordEqual,
+  decodeEvidenceRef,
+  isSafeClaimEvidencePublicString,
+  type C3MessageClaimEvidenceRecord,
+} from "@/utils/claim-evidence-v2";
 
 export const EXECUTION_EVENT_KINDS = [
   "execution.admitted",
@@ -394,6 +400,8 @@ export interface ExecutionProjection {
   executionStage: ExecutionStageState | null;
   reportWarningCodes?: BotReportWarningCode[];
   claimEvidence?: ClaimEvidenceItem[];
+  claimEvidenceV2?: C3MessageClaimEvidenceRecord;
+  claimEvidenceV2Revision?: number;
 }
 
 export interface ExecutionEventPage {
@@ -512,6 +520,8 @@ export interface ExecutionRunState {
   executionStage: ExecutionStageState | null;
   reportWarningCodes?: BotReportWarningCode[];
   claimEvidence?: ClaimEvidenceItem[];
+  claimEvidenceV2?: C3MessageClaimEvidenceRecord;
+  claimEvidenceV2Revision?: number;
 }
 
 export interface ExecutionWorkspaceTab {
@@ -613,7 +623,82 @@ type DurableMessageChunk = {
   text: string;
   references?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   claimEvidence?: ClaimEvidenceItem[];
+  claimEvidenceV2?: C3MessageClaimEvidenceRecord;
 };
+
+function decodeChunkClaimEvidenceV2(
+  value: Readonly<Record<string, unknown>>,
+  revision: number,
+  messageId: string,
+  digest: string,
+  chunkIndex: number,
+  chunkCount: number,
+  hasLegacyClaimEvidence: boolean
+):
+  | { ok: true; value: C3MessageClaimEvidenceRecord | undefined }
+  | { ok: false } {
+  const hasState =
+    "claim_evidence_state" in value && value.claim_evidence_state !== null;
+  const hasRef =
+    "claim_evidence_ref" in value && value.claim_evidence_ref !== null;
+  const hasReason =
+    "claim_evidence_unavailable_reason" in value &&
+    value.claim_evidence_unavailable_reason !== null;
+  if (!hasState && !hasRef && !hasReason) {
+    return { ok: true, value: undefined };
+  }
+  if (hasLegacyClaimEvidence || !hasState || chunkIndex !== chunkCount - 1) {
+    return { ok: false };
+  }
+  const state = value.claim_evidence_state;
+  if (state === "reference") {
+    if (hasReason || !hasRef) return { ok: false };
+    const decodedRef = decodeEvidenceRef(value.claim_evidence_ref);
+    if (!decodedRef.ok) return { ok: false };
+    const ref = decodedRef.value;
+    if (
+      ref.answer_identity.kind !== "v2" ||
+      ref.answer_identity.message_id !== messageId ||
+      ref.answer_identity.output_revision !== revision ||
+      ref.answer_identity.answer_sha256 !== digest
+    ) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      value: {
+        schema_version: 2,
+        output_revision: revision,
+        answer_sha256: digest,
+        delivery_state: "reference",
+        claim_evidence_ref: ref,
+      },
+    };
+  }
+  if (state === "unavailable") {
+    if (hasRef || !hasReason) return { ok: false };
+    const reason = value.claim_evidence_unavailable_reason;
+    if (
+      typeof reason !== "string" ||
+      reason.trim().length === 0 ||
+      [...reason].length > 256 ||
+      !isSafeClaimEvidencePublicString(reason)
+    ) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      value: {
+        schema_version: 2,
+        output_revision: revision,
+        answer_sha256: digest,
+        delivery_state: "unavailable",
+        unavailable_reason: reason,
+      },
+    };
+  }
+  return { ok: false };
+}
 
 function decodeDurableMessageChunk(
   value: Readonly<Record<string, unknown>>
@@ -634,6 +719,9 @@ function decodeDurableMessageChunk(
     ...requiredFields,
     "references",
     "claim_evidence",
+    "claim_evidence_state",
+    "claim_evidence_ref",
+    "claim_evidence_unavailable_reason",
   ]);
   const references = decodeJournalCitationReferences(value.references);
   const claimEvidence = decodeClaimEvidenceStrict(value.claim_evidence);
@@ -677,6 +765,18 @@ function decodeDurableMessageChunk(
   ) {
     return null;
   }
+  const claimEvidenceV2 = decodeChunkClaimEvidenceV2(
+    value,
+    revision,
+    messageId,
+    digest,
+    chunkIndex,
+    chunkCount,
+    "claim_evidence" in value
+  );
+  if (!claimEvidenceV2.ok) {
+    return null;
+  }
   return {
     revision,
     messageId,
@@ -692,6 +792,9 @@ function decodeDurableMessageChunk(
     ...(claimEvidence.value === undefined
       ? {}
       : { claimEvidence: claimEvidence.value }),
+    ...(claimEvidenceV2.value === undefined
+      ? {}
+      : { claimEvidenceV2: claimEvidenceV2.value }),
   };
 }
 
@@ -795,13 +898,23 @@ export function decodeExecutionEvent(
     if (durableMessage === null) {
       return { ok: false, reason: "invalid_public_payload" };
     }
+    if (
+      durableMessage?.claimEvidenceV2?.claim_evidence_ref &&
+      durableMessage.claimEvidenceV2.claim_evidence_ref.answer_identity.kind ===
+        "v2" &&
+      durableMessage.claimEvidenceV2.claim_evidence_ref.answer_identity
+        .execution_id !== executionId
+    ) {
+      return { ok: false, reason: "invalid_public_payload" };
+    }
     const forbiddenPayload = { ...value.public_payload };
-    // Canonical citation links and claim_evidence have already passed their
-    // dedicated strict schema boundary. Scan every other field with the generic
-    // secret/URL guard.
+    // Canonical citation links, claim_evidence, and claim_evidence_ref have
+    // already passed their dedicated strict schema boundary. Scan every other
+    // field with the generic secret/URL guard.
     if (durableMessage) {
       delete forbiddenPayload.references;
       delete forbiddenPayload.claim_evidence;
+      delete forbiddenPayload.claim_evidence_ref;
     }
     if (containsForbiddenValue(forbiddenPayload)) {
       return { ok: false, reason: "forbidden_public_payload" };
@@ -3096,6 +3209,8 @@ export function applyExecutionEvent(
         next.outputRevision = chunk.revision;
         next.outputOffset = chunk.offset;
         next.outputCompleted = false;
+        next.claimEvidenceV2 = undefined;
+        next.claimEvidenceV2Revision = chunk.revision;
         appliedChunk = true;
       } else if (sameRevision && chunk.baseOffset === state.outputOffset) {
         next.outputText = state.outputText + chunk.text;
@@ -3135,6 +3250,23 @@ export function applyExecutionEvent(
           ]);
         } else if (!state.claimEvidence) {
           next.claimEvidence = [];
+        }
+      }
+      if (chunk.claimEvidenceV2 !== undefined) {
+        const currentV2Rev =
+          state.claimEvidenceV2Revision ?? state.outputRevision;
+        if (!state.claimEvidenceV2 && chunk.revision >= currentV2Rev) {
+          next.claimEvidenceV2 = chunk.claimEvidenceV2;
+          next.claimEvidenceV2Revision = chunk.revision;
+        } else if (chunk.revision > currentV2Rev) {
+          next.claimEvidenceV2 = chunk.claimEvidenceV2;
+          next.claimEvidenceV2Revision = chunk.revision;
+        } else if (
+          chunk.revision === currentV2Rev &&
+          state.claimEvidenceV2 &&
+          !c3MessageRecordEqual(state.claimEvidenceV2, chunk.claimEvidenceV2)
+        ) {
+          next.delivery = "degraded";
         }
       }
     }

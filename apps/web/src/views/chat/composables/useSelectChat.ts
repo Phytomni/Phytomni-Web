@@ -24,6 +24,11 @@ import {
   decodeClaimEvidenceList,
   deduplicateClaimEvidence,
 } from "@/utils/citation-presentation";
+import {
+  c3MessageRecordEqual,
+  type C3MessageClaimEvidenceRecord,
+} from "@/utils/claim-evidence-v2";
+import { clearClaimEvidenceCache } from "../claimEvidence";
 import { readServerFile } from "../utils/agent-log";
 import { getAnswerCheck, getConversationHistoryV2 } from "@/api/chat";
 import { normalizePositiveTaskRowId } from "@/api/task";
@@ -342,6 +347,17 @@ function mergeLiveA2uiMessages(
             ]),
           }
         : {}),
+      ...(() => {
+        const liveV2 = liveMessage.claim_evidence_v2;
+        const histV2 = message.claim_evidence_v2;
+        if (
+          liveV2 &&
+          (!histV2 || liveV2.output_revision > histV2.output_revision)
+        ) {
+          return { claim_evidence_v2: liveV2 };
+        }
+        return {};
+      })(),
       ...(liveA2uiIsOpen
         ? {
             blocks: liveMessage.blocks,
@@ -410,6 +426,39 @@ export function useSelectChat(opts: {
   };
   const hydrationGenerations = new Map<string, number>();
   const degradedHistoryWarnings = new Set<string>();
+  let lastAccountKey = "";
+  let lastForegroundChatId = "";
+
+  const reconcileAccountScopeSync = (): void => {
+    const rawUser = usernameValue();
+    if (!rawUser) return;
+    if (lastAccountKey && lastAccountKey !== rawUser) {
+      clearClaimEvidenceCache();
+    }
+    lastAccountKey = rawUser;
+  };
+
+  const reconcileClaimEvidenceV2 = (
+    dialogueId: string,
+    executionId: string,
+    messageId: string,
+    existing: C3MessageClaimEvidenceRecord | undefined,
+    incoming: C3MessageClaimEvidenceRecord | undefined
+  ): C3MessageClaimEvidenceRecord | undefined => {
+    if (!incoming) return existing;
+    if (!existing) return incoming;
+    if (incoming.output_revision > existing.output_revision) {
+      clearClaimEvidenceCache({ chatId: dialogueId, executionId, messageId });
+      return incoming;
+    }
+    if (incoming.output_revision < existing.output_revision) {
+      return existing;
+    }
+    if (!c3MessageRecordEqual(existing, incoming)) {
+      return existing;
+    }
+    return existing;
+  };
 
   const beginHydration = (dialogueId: string) => {
     const generation = (hydrationGenerations.get(dialogueId) || 0) + 1;
@@ -427,7 +476,14 @@ export function useSelectChat(opts: {
     // another dialogue's renderedChat or steals foreground URL/scroll.
     const capturedDialogueId = dialogueId;
     const chatState = getChatState(capturedDialogueId);
-    if (mode.foreground) currentChatId.value = capturedDialogueId;
+    reconcileAccountScopeSync();
+    if (mode.foreground) {
+      if (lastForegroundChatId && lastForegroundChatId !== capturedDialogueId) {
+        clearClaimEvidenceCache({ chatId: lastForegroundChatId });
+      }
+      lastForegroundChatId = capturedDialogueId;
+      currentChatId.value = capturedDialogueId;
+    }
     const chat = chatList.value.find(
       (c: Chat) => c.dialogue_id === capturedDialogueId
     );
@@ -514,6 +570,8 @@ export function useSelectChat(opts: {
               ? decodeTableMessagePresentation(item.content)
               : undefined;
           const claimEvidence = decodeClaimEvidenceList(item.claim_evidence);
+          const historyClaimV2 =
+            orderedHistory.claim_evidence_v2?.[item.message_id];
           return {
             role: item.role,
             content: table?.content ?? item.content,
@@ -532,6 +590,10 @@ export function useSelectChat(opts: {
             ...(claimEvidence === undefined
               ? {}
               : { claim_evidence: claimEvidence }),
+            ...(historyClaimV2 !== undefined &&
+            historyClaimV2.output_revision >= item.content_revision
+              ? { claim_evidence_v2: historyClaimV2 }
+              : {}),
             ...(table ?? {}),
             instantMessage: false,
             showLog: false,
@@ -608,6 +670,16 @@ export function useSelectChat(opts: {
             } else if (assistant.claim_evidence === undefined) {
               assistant.claim_evidence = [];
             }
+          }
+          const reconciledV2 = reconcileClaimEvidenceV2(
+            capturedDialogueId,
+            execution.execution_id,
+            assistant.id ?? "",
+            assistant.claim_evidence_v2,
+            run.claimEvidenceV2
+          );
+          if (reconciledV2 !== undefined) {
+            assistant.claim_evidence_v2 = reconciledV2;
           }
         }
         executionRuns[execution.execution_id] = run;

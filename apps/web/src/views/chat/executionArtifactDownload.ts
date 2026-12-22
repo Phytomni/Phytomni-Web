@@ -1,6 +1,12 @@
 import { getExecutionTargetFile } from "@/api/chat";
 import { saveAs } from "file-saver";
 import { executionTargetBlob } from "./executionTargetContent";
+import {
+  downloadVerifiedClaimEvidenceBundle,
+  type DownloadClaimEvidenceOptions,
+  type VerifiedClaimEvidenceDownload,
+} from "./claimEvidence";
+import type { EvidenceRef } from "@/utils/claim-evidence-v2";
 import type {
   ExecutionResult,
   ExecutionTarget,
@@ -43,4 +49,11 @@ export async function downloadExecutionArtifact(
     throw new TypeError("Invalid execution target content");
   }
   saveAs(blob, safeDownloadName(request.name));
+}
+
+export async function downloadVerifiedExecutionClaimEvidence(
+  ref: EvidenceRef,
+  options?: DownloadClaimEvidenceOptions
+): Promise<VerifiedClaimEvidenceDownload> {
+  return downloadVerifiedClaimEvidenceBundle(ref, options);
 }

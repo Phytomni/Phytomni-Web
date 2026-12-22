@@ -16,6 +16,16 @@ import {
   referenceListMarkdown,
   resolveClaimEvidenceRefIndex,
 } from "@/utils/citation-presentation";
+import {
+  canonicalizeC3Json,
+  decodeC3MessageClaimEvidenceRecord,
+  decodeEvidencePage,
+  decodeEvidenceRef,
+  decodeReviewVerificationBinding,
+  decodeVerificationRequest,
+  decodeViewRenewalResult,
+  parseStrictC3Json,
+} from "@/utils/claim-evidence-v2";
 import { decodeCitationDocuments } from "@/views/chat/utils/format";
 import { transformScientificCitations } from "@/utils/scientific-markdown/citations";
 import type { ScientificMarkdownNode } from "@/utils/scientific-markdown/types";
@@ -800,5 +810,182 @@ describe("claim_evidence decoding and deduplication", () => {
     ]) {
       expect(decodeClaimEvidenceStrict([invalidItem])).toEqual({ ok: false });
     }
+  });
+});
+
+describe("C3 v2 closed contract decoding and S21 canonicalization", () => {
+  it("canonicalizes S21 vectors and rejects duplicate keys and BOM", () => {
+    expect(
+      canonicalizeC3Json(parseStrictC3Json('{"a":"<>&","z":["甲",null,false]}'))
+    ).toBe('{"a":"<>&","z":["甲",null,false]}');
+    expect(
+      canonicalizeC3Json(
+        parseStrictC3Json(
+          '{"中":true,"a":"甲\\n\\t\\r\\b\\f\\u0001\\u001f\\"\\\\<>&🌾","B":0}'
+        )
+      )
+    ).toBe(
+      '{"B":0,"a":"甲\\n\\t\\r\\b\\f\\u0001\\u001f\\"\\\\<>&🌾","中":true}'
+    );
+    expect(() => parseStrictC3Json('{"a":1,"\\u0061":2}')).toThrow();
+    expect(() => parseStrictC3Json('\uFEFF{"a":1}')).toThrow();
+    expect(() => parseStrictC3Json('{"a":NaN}')).toThrow();
+  });
+
+  it("validates closed EvidenceRef, EvidencePage, ViewRenewalResult, VerificationRequest, ReviewVerificationBinding, and C3MessageClaimEvidenceRecord", () => {
+    const sha = "a".repeat(64);
+    const ref = {
+      kind: "artifact",
+      id: "art-1",
+      artifact_type: "claim_evidence",
+      schema_version: 2,
+      answer_identity: {
+        kind: "v2",
+        execution_id: "exec-1",
+        message_id: "msg-1",
+        output_revision: 1,
+        answer_sha256: sha,
+      },
+      verification_id: "ver-1",
+      view_id: "view-1",
+      claim_count: 1,
+      row_count: 1,
+      size_bytes: 100,
+      content_sha256: "b".repeat(64),
+    };
+    expect(decodeEvidenceRef(ref).ok).toBe(true);
+    expect(decodeEvidenceRef({ ...ref, claim_text: "alias" }).ok).toBe(false);
+    expect(decodeEvidenceRef({ ...ref, size_bytes: -1 }).ok).toBe(false);
+
+    expect(
+      decodeVerificationRequest({
+        request_kind: "initial",
+        mode: "selected",
+        targets: { section_ids: ["sec-1"], quotes: [], claim_ids: [] },
+        supplement: true,
+        recheck_of: null,
+      }).ok
+    ).toBe(true);
+    expect(
+      decodeVerificationRequest({
+        request_kind: "initial",
+        mode: "selected",
+        targets: { section_ids: [], quotes: [], claim_ids: [] },
+      }).ok
+    ).toBe(false);
+    expect(
+      decodeVerificationRequest({
+        request_kind: "recheck",
+        recheck_of: "ver-1",
+      }).ok
+    ).toBe(true);
+    expect(
+      decodeVerificationRequest({
+        request_kind: "recheck",
+        mode: "all",
+        recheck_of: "ver-1",
+      }).ok
+    ).toBe(false);
+
+    expect(
+      decodeReviewVerificationBinding({
+        schema_version: 2,
+        answer_identity: ref.answer_identity,
+        verification_id: "ver-1",
+        answer_sha256: sha,
+        delivery_state: "reference",
+        claim_evidence_ref: ref,
+        unavailable_reason: null,
+        verification_status: "complete",
+        incomplete_reason: null,
+      }).ok
+    ).toBe(true);
+    expect(
+      decodeReviewVerificationBinding({
+        schema_version: 2,
+        answer_identity: ref.answer_identity,
+        verification_id: "ver-1",
+        answer_sha256: sha,
+        delivery_state: "inline",
+        claim_evidence_ref: null,
+        unavailable_reason: null,
+        verification_status: "complete",
+        incomplete_reason: null,
+      }).ok
+    ).toBe(false);
+
+    expect(
+      decodeC3MessageClaimEvidenceRecord({
+        schema_version: 2,
+        output_revision: 1,
+        answer_sha256: sha,
+        delivery_state: "reference",
+        claim_evidence_ref: ref,
+      }).ok
+    ).toBe(true);
+    expect(
+      decodeC3MessageClaimEvidenceRecord({
+        schema_version: 2,
+        output_revision: 1,
+        answer_sha256: sha,
+        delivery_state: "unavailable",
+        unavailable_reason: "store_unavailable",
+      }).ok
+    ).toBe(true);
+    expect(
+      decodeC3MessageClaimEvidenceRecord({
+        schema_version: 2,
+        output_revision: 1,
+        answer_sha256: sha,
+        delivery_state: "unavailable",
+        claim_evidence_ref: ref,
+        unavailable_reason: "mixed",
+      }).ok
+    ).toBe(false);
+
+    expect(
+      decodeViewRenewalResult({
+        schema_version: 2,
+        verification_id: "ver-1",
+        claim_evidence_ref: ref,
+        redacted_material_count: 1,
+        missing_material_reasons: ["material_access_revoked"],
+      }).ok
+    ).toBe(true);
+
+    expect(
+      decodeEvidencePage({
+        schema_version: 2,
+        view: "inventory",
+        claim_id: null,
+        answer_identity: ref.answer_identity,
+        verification_id: "ver-1",
+        content_sha256: ref.content_sha256,
+        view_id: ref.view_id,
+        offset: 0,
+        limit: 10,
+        total: 0,
+        items: [],
+        next_cursor: null,
+        page_sha256: "c".repeat(64),
+      }).ok
+    ).toBe(true);
+    expect(
+      decodeEvidencePage({
+        schema_version: 2,
+        view: "detail",
+        claim_id: null,
+        answer_identity: ref.answer_identity,
+        verification_id: "ver-1",
+        content_sha256: ref.content_sha256,
+        view_id: ref.view_id,
+        offset: 0,
+        limit: 10,
+        total: 0,
+        items: [],
+        next_cursor: null,
+        page_sha256: "c".repeat(64),
+      }).ok
+    ).toBe(false);
   });
 });

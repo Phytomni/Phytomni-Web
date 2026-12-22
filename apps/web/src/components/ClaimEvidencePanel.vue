@@ -28,7 +28,7 @@ export function buildClaimEvidenceEntryKey(
 
 <template>
   <section
-    v-if="entries.length > 0"
+    v-if="hasAnyContent"
     ref="panelRef"
     class="claim-evidence-panel"
     data-testid="claim-evidence-panel"
@@ -38,12 +38,502 @@ export function buildClaimEvidenceEntryKey(
       <h3 class="claim-evidence-panel__title">
         {{ $t("chat.claimEvidence.title") }}
       </h3>
-      <span class="claim-evidence-panel__count">
+      <span
+        v-if="entries.length > 0 && !hasV2Section"
+        class="claim-evidence-panel__count"
+      >
         {{ $t("chat.claimEvidence.count", { count: entries.length }) }}
+      </span>
+      <span v-else-if="hasV2Section" class="claim-evidence-panel__count">
+        {{
+          $t("chat.claimEvidence.loadedRange", {
+            loaded: inventoryItems.length,
+            total: inventoryTotal,
+          })
+        }}
       </span>
     </header>
 
-    <ul class="claim-evidence-panel__list">
+    <div
+      v-if="verifying || effectiveVerificationStatus === 'running'"
+      class="claim-v2-banner is-verifying"
+      data-testid="claim-evidence-verifying"
+      role="status"
+      aria-live="polite"
+    >
+      {{ $t("chat.claimEvidence.verifying") }}
+    </div>
+
+    <div
+      v-if="legacyUncollected"
+      class="claim-v2-banner is-muted"
+      data-testid="claim-legacy-uncollected"
+      role="status"
+    >
+      {{ $t("chat.claimEvidence.legacyUncollected") }}
+    </div>
+
+    <div
+      v-if="claimEvidenceV2?.delivery_state === 'unavailable'"
+      class="claim-v2-banner is-warning"
+      data-testid="claim-evidence-unavailable"
+      role="status"
+    >
+      <strong>{{ $t("chat.claimEvidence.unavailableTitle") }}</strong>
+      <span v-if="claimEvidenceV2.unavailable_reason">
+        ({{ claimEvidenceV2.unavailable_reason }})
+      </span>
+    </div>
+
+    <div
+      v-if="renewalNotice"
+      class="claim-v2-banner is-warning"
+      data-testid="claim-renewal-notice"
+      role="status"
+    >
+      {{
+        $t("chat.claimEvidence.renewalNotice", {
+          count: renewalNotice.count,
+          reasons: renewalNotice.reasons.join(", "),
+        })
+      }}
+    </div>
+
+    <div v-if="hasV2Section" class="claim-v2-body">
+      <div
+        v-if="effectiveInventoryStatus || effectiveVerificationStatus"
+        class="claim-v2-status-bar"
+        data-testid="claim-check-status"
+      >
+        <span class="claim-v2-status-label">
+          {{ $t("chat.claimEvidence.checkWorkflowTitle") }}:
+        </span>
+        <span v-if="effectiveInventoryStatus" class="claim-v2-chip">
+          {{
+            $t(`chat.claimEvidence.inventoryStatus.${effectiveInventoryStatus}`)
+          }}
+        </span>
+        <span
+          v-if="effectiveVerificationStatus === 'complete'"
+          class="claim-v2-chip is-complete"
+          data-testid="claim-process-complete"
+        >
+          {{ $t("chat.claimEvidence.processComplete") }}
+        </span>
+        <span v-else-if="effectiveVerificationStatus" class="claim-v2-chip">
+          {{
+            $t(
+              `chat.claimEvidence.verificationStatus.${effectiveVerificationStatus}`
+            )
+          }}
+        </span>
+        <span
+          v-if="hasD32InaccessibleOriginal"
+          class="claim-v2-chip is-warning"
+          data-testid="claim-original-unverified"
+        >
+          {{ $t("chat.claimEvidence.originalUnverified") }}
+        </span>
+      </div>
+
+      <div
+        v-if="hasD32InaccessibleOriginal"
+        class="claim-v2-banner is-warning"
+        data-testid="claim-d32-notice"
+        role="status"
+      >
+        {{
+          $t("chat.claimEvidence.d32Notice", {
+            reason: d32Reasons.join(", "),
+          })
+        }}
+      </div>
+
+      <div
+        v-if="errorMessage"
+        class="claim-v2-banner is-danger"
+        data-testid="claim-evidence-error"
+        role="alert"
+      >
+        {{ errorMessage }}
+      </div>
+
+      <div v-if="activeRef" class="claim-v2-actions">
+        <button
+          type="button"
+          class="claim-v2-btn"
+          data-testid="claim-evidence-download"
+          :disabled="downloadState === 'loading'"
+          @click="handleDownloadBundle"
+        >
+          {{ $t("chat.claimEvidence.downloadBundle") }}
+        </button>
+        <button
+          v-if="activeClaimId"
+          type="button"
+          class="claim-v2-btn"
+          data-testid="claim-request-supplement"
+          @click="emitSupplementForActiveClaim"
+        >
+          {{ $t("chat.claimEvidence.requestSupplementButton") }}
+        </button>
+        <button
+          type="button"
+          class="claim-v2-btn"
+          data-testid="claim-request-recheck"
+          @click="emitRecheck"
+        >
+          {{ $t("chat.claimEvidence.requestRecheckButton") }}
+        </button>
+        <span
+          v-if="downloadState !== 'idle'"
+          class="claim-v2-download-status"
+          data-testid="claim-evidence-download-status"
+          role="status"
+          aria-live="polite"
+        >
+          <template v-if="downloadState === 'loading'">
+            {{ $t("chat.claimEvidence.downloadingBundle") }}
+          </template>
+          <template v-else-if="downloadState === 'complete'">
+            {{ $t("chat.claimEvidence.downloadComplete") }}
+          </template>
+          <template v-else>
+            {{
+              $t("chat.claimEvidence.downloadFailed", {
+                reason: downloadErrorReason,
+              })
+            }}
+          </template>
+        </span>
+      </div>
+
+      <section
+        class="claim-v2-section"
+        data-testid="claim-original-citations"
+        :aria-label="$t('chat.claimEvidence.originalCitationsTitle')"
+      >
+        <div class="claim-v2-section__header">
+          <h4 class="claim-v2-section__title">
+            {{ $t("chat.claimEvidence.originalCitationsTitle") }}
+          </h4>
+          <span class="claim-v2-chip">
+            <template v-if="originalSummary.total > 0">
+              {{
+                $t("chat.claimEvidence.originalCitationsRatio", {
+                  supported: originalSummary.supported,
+                  total: originalSummary.total,
+                })
+              }}
+            </template>
+            <template v-else>
+              {{ $t("chat.claimEvidence.originalCitationsNotApplicable") }}
+            </template>
+          </span>
+        </div>
+        <p v-if="originalSummary.total > 0" class="claim-v2-section__meta">
+          {{
+            $t("chat.claimEvidence.originalCitationsBreakdown", {
+              contradicted: originalSummary.contradicted,
+              relatedOnly: originalSummary.relatedOnly,
+              inaccessible: originalSummary.inaccessible,
+              unattempted: originalSummary.unattempted,
+              transientFailure: originalSummary.transientFailure,
+            })
+          }}
+        </p>
+        <ul v-if="originalSummary.items.length > 0" class="claim-v2-sublist">
+          <li
+            v-for="(cite, idx) in originalSummary.items"
+            :key="`${cite.claim_id}-${cite.occurrence_id}-${cite.citation_ref}-${idx}`"
+            class="claim-v2-subitem"
+          >
+            <span class="claim-v2-mono">{{ cite.citation_ref }}</span>
+            <span v-if="cite.section_id" class="claim-v2-chip">
+              {{ cite.section_id }}
+            </span>
+            <code class="claim-v2-mono">{{ cite.doc_id }}</code>
+            <span class="claim-v2-chip">
+              {{ $t(`chat.claimEvidence.accessibility.${cite.accessibility}`) }}
+            </span>
+            <span
+              v-if="cite.relation"
+              :class="['claim-evidence-relation', `is-${cite.relation}`]"
+            >
+              {{ $t(`chat.claimEvidence.relations.${cite.relation}`) }}
+            </span>
+            <span v-if="cite.inaccessible_reason" class="claim-v2-muted">
+              ({{ cite.inaccessible_reason }})
+            </span>
+          </li>
+        </ul>
+      </section>
+
+      <div class="claim-v2-section" data-testid="claim-traceability-summary">
+        <div class="claim-v2-section__header">
+          <h4 class="claim-v2-section__title">
+            {{ $t("chat.claimEvidence.traceabilityTitle") }}
+          </h4>
+          <span class="claim-v2-chip">
+            {{
+              $t("chat.claimEvidence.traceableCount", {
+                traceable: traceabilityCounts.traceable,
+                supported: traceabilityCounts.supported,
+              })
+            }}
+          </span>
+        </div>
+      </div>
+
+      <section
+        v-if="inventoryItems.length > 0"
+        class="claim-v2-section"
+        data-testid="claim-inventory-section"
+      >
+        <ul class="claim-evidence-panel__list">
+          <li
+            v-for="claim in inventoryItems"
+            :key="claim.claim_id"
+            class="claim-evidence-item"
+          >
+            <button
+              type="button"
+              class="claim-evidence-item__trigger"
+              :data-testid="`claim-inventory-item-${claim.claim_id}`"
+              :aria-pressed="
+                activeClaimId === claim.claim_id ? 'true' : 'false'
+              "
+              @click="selectInventoryClaim(claim.claim_id)"
+            >
+              <span class="claim-evidence-item__claim-meta">
+                <span class="claim-evidence-item__id">{{
+                  claim.claim_id
+                }}</span>
+                <span
+                  :class="['claim-v2-chip', `is-status-${claim.check_status}`]"
+                >
+                  {{
+                    $t(`chat.claimEvidence.checkStatus.${claim.check_status}`)
+                  }}
+                </span>
+                <span
+                  v-if="claim.has_conflict"
+                  class="claim-evidence-relation is-conflicts"
+                >
+                  {{ $t("chat.claimEvidence.relations.conflicts") }}
+                </span>
+              </span>
+              <span class="claim-evidence-item__text">{{ claim.text }}</span>
+              <span class="claim-evidence-item__locate">
+                {{ $t("chat.claimEvidence.locateEvidence") }}
+              </span>
+            </button>
+
+            <div
+              v-if="activeClaimId === claim.claim_id"
+              class="claim-evidence-fragment is-evidence-target"
+              data-testid="claim-detail-container"
+            >
+              <p v-if="detailLoading" class="claim-v2-muted">
+                {{ $t("common.loading") }}
+              </p>
+              <template v-else>
+                <p class="claim-v2-section__meta">
+                  {{
+                    $t("chat.claimEvidence.loadedRange", {
+                      loaded: activeDetailRows.length,
+                      total: activeDetailTotal,
+                    })
+                  }}
+                </p>
+
+                <div
+                  v-if="claim.has_conflict || conflictRows.length > 0"
+                  class="claim-v2-bucket is-conflict"
+                  data-testid="claim-conflicts"
+                >
+                  <h5 class="claim-v2-bucket__title">
+                    {{ $t("chat.claimEvidence.conflictsTitle") }}
+                  </h5>
+                  <p class="claim-v2-section__meta">
+                    {{ $t("chat.claimEvidence.conflictsNotice") }}
+                  </p>
+                  <ul v-if="conflictRows.length > 0" class="claim-v2-sublist">
+                    <li
+                      v-for="(row, rIdx) in conflictRows"
+                      :key="`conflict-${row.doc_id ?? 'none'}-${row.locator ?? 'none'}-${rIdx}`"
+                      class="claim-v2-subitem"
+                    >
+                      <span
+                        :class="[
+                          'claim-evidence-relation',
+                          `is-${row.relation}`,
+                        ]"
+                      >
+                        {{ $t(`chat.claimEvidence.relations.${row.relation}`) }}
+                      </span>
+                      <code v-if="row.doc_id" class="claim-v2-mono">{{
+                        row.doc_id
+                      }}</code>
+                      <span v-if="row.version">{{ row.version }}</span>
+                      <span v-if="row.locator">{{ row.locator }}</span>
+                      <span v-if="row.snippet" class="claim-v2-snippet">{{
+                        row.snippet
+                      }}</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div
+                  class="claim-v2-bucket"
+                  data-testid="claim-same-round-other"
+                >
+                  <h5 class="claim-v2-bucket__title">
+                    {{ $t("chat.claimEvidence.sameRoundOtherTitle") }}
+                  </h5>
+                  <ul v-if="sameRoundRows.length > 0" class="claim-v2-sublist">
+                    <li
+                      v-for="(row, rIdx) in sameRoundRows"
+                      :key="`other-${row.doc_id ?? 'none'}-${row.locator ?? 'none'}-${rIdx}`"
+                      class="claim-v2-subitem"
+                    >
+                      <span
+                        :class="[
+                          'claim-evidence-relation',
+                          `is-${row.relation}`,
+                        ]"
+                      >
+                        {{ $t(`chat.claimEvidence.relations.${row.relation}`) }}
+                      </span>
+                      <code v-if="row.doc_id" class="claim-v2-mono">{{
+                        row.doc_id
+                      }}</code>
+                      <span v-if="row.version_source" class="claim-v2-chip">
+                        {{
+                          $t(
+                            `chat.claimEvidence.versionSource.${row.version_source}`
+                          )
+                        }}
+                      </span>
+                      <span
+                        v-if="!isRowTraceable(row)"
+                        class="claim-v2-chip is-warning"
+                      >
+                        {{ $t("chat.claimEvidence.untraceableBadge") }}
+                      </span>
+                      <span v-if="row.locator">{{ row.locator }}</span>
+                      <span v-if="row.snippet" class="claim-v2-snippet">{{
+                        row.snippet
+                      }}</span>
+                    </li>
+                  </ul>
+                  <p v-else class="claim-v2-muted">
+                    {{ $t("chat.claimEvidence.scopeEmpty") }}
+                  </p>
+                </div>
+
+                <div class="claim-v2-bucket" data-testid="claim-supplement">
+                  <h5 class="claim-v2-bucket__title">
+                    {{ $t("chat.claimEvidence.supplementTitle") }}
+                  </h5>
+                  <p class="claim-v2-section__meta">
+                    {{ $t("chat.claimEvidence.supplementNotice") }}
+                  </p>
+                  <ul v-if="supplementRows.length > 0" class="claim-v2-sublist">
+                    <li
+                      v-for="(row, rIdx) in supplementRows"
+                      :key="`supp-${row.doc_id ?? 'none'}-${row.locator ?? 'none'}-${rIdx}`"
+                      class="claim-v2-subitem"
+                    >
+                      <span
+                        :class="[
+                          'claim-evidence-relation',
+                          `is-${row.relation}`,
+                        ]"
+                      >
+                        {{ $t(`chat.claimEvidence.relations.${row.relation}`) }}
+                      </span>
+                      <code v-if="row.doc_id" class="claim-v2-mono">{{
+                        row.doc_id
+                      }}</code>
+                      <span v-if="row.version">{{ row.version }}</span>
+                      <span v-if="row.locator">{{ row.locator }}</span>
+                      <span v-if="row.snippet" class="claim-v2-snippet">{{
+                        row.snippet
+                      }}</span>
+                    </li>
+                  </ul>
+                  <p v-else class="claim-v2-muted">
+                    {{ $t("chat.claimEvidence.scopeEmpty") }}
+                  </p>
+                </div>
+
+                <button
+                  v-if="activeDetailNextCursor"
+                  type="button"
+                  class="claim-v2-btn"
+                  data-testid="claim-detail-load-more"
+                  @click="loadMoreDetail(claim.claim_id)"
+                >
+                  {{ $t("chat.claimEvidence.loadMore") }}
+                </button>
+              </template>
+            </div>
+          </li>
+        </ul>
+
+        <button
+          v-if="inventoryNextCursor"
+          type="button"
+          class="claim-v2-btn"
+          data-testid="claim-inventory-load-more"
+          @click="loadMoreInventory"
+        >
+          {{ $t("chat.claimEvidence.loadMore") }}
+        </button>
+      </section>
+    </div>
+
+    <div
+      v-if="draftContext"
+      class="claim-v2-draft-approval"
+      data-testid="claim-draft-approval"
+    >
+      <h4 class="claim-v2-section__title">
+        {{ $t("chat.claimEvidence.draftApprovalTitle") }}
+      </h4>
+      <p class="claim-v2-section__meta">
+        {{
+          $t("chat.claimEvidence.draftRevisionLabel", {
+            revision: draftContext.draftRevision,
+          })
+        }}
+        ·
+        <code class="claim-v2-mono">{{
+          draftContext.answerSha256.slice(0, 12)
+        }}</code>
+      </p>
+      <p v-if="effectiveDraftGap" class="claim-v2-banner is-warning">
+        {{
+          $t("chat.claimEvidence.draftGapLabel", {
+            gap: effectiveDraftGap,
+          })
+        }}
+      </p>
+      <p class="claim-v2-section__meta">
+        {{ $t("chat.claimEvidence.draftApprovalNotice") }}
+      </p>
+      <button
+        type="button"
+        class="claim-v2-btn is-primary"
+        data-testid="claim-draft-approve-btn"
+        @click="emitDraftApproval"
+      >
+        {{ $t("chat.claimEvidence.approveDraftButton") }}
+      </button>
+    </div>
+
+    <ul v-if="entries.length > 0" class="claim-evidence-panel__list">
       <li
         v-for="entry in entries"
         :key="entry.key"
@@ -155,11 +645,33 @@ export function buildClaimEvidenceEntryKey(
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import {
   decodeClaimEvidenceList,
   resolveClaimEvidenceRefIndex,
 } from "@/utils/citation-presentation";
+import type {
+  C3MessageClaimEvidenceRecord,
+  ClaimEvidenceRow,
+  ClaimInventoryItem,
+  DraftApprovalBinding,
+  DraftVerificationContext,
+  EvidenceBundle,
+  EvidenceRef,
+  InventoryStatus,
+  VerificationRequest,
+  VerificationStatus,
+} from "@/utils/claim-evidence-v2";
+import {
+  ClaimEvidenceAccessError,
+  clearClaimEvidenceCache,
+  downloadVerifiedClaimEvidenceBundle,
+  isRowTraceable,
+  loadClaimPage,
+  renewClaimView,
+  summarizeOriginalCitations,
+} from "@/views/chat/claimEvidence";
 
 interface ClaimEvidenceEntry {
   key: string;
@@ -172,12 +684,30 @@ interface ClaimEvidenceEntry {
 const props = withDefaults(
   defineProps<{
     claimEvidence?: readonly ClaimEvidenceItem[];
+    evidenceRef?: EvidenceRef | null;
+    bundle?: EvidenceBundle | null;
+    claimEvidenceV2?: C3MessageClaimEvidenceRecord | null;
+    legacyUncollected?: boolean;
+    verifying?: boolean;
+    inventoryStatus?: InventoryStatus;
+    verificationStatus?: VerificationStatus;
+    draftContext?: DraftVerificationContext | null;
+    accountScope?: string;
+    chatId?: string;
     ns?: string;
     referencesCount?: number;
   }>(),
   {
     ns: "",
     referencesCount: 0,
+    evidenceRef: null,
+    bundle: null,
+    claimEvidenceV2: null,
+    legacyUncollected: false,
+    verifying: false,
+    draftContext: null,
+    accountScope: "",
+    chatId: "",
   }
 );
 
@@ -186,10 +716,30 @@ const emit = defineEmits<{
   "select-claim": [
     payload: { key: string; anchorId: string; item: ClaimEvidenceItem },
   ];
+  "approve-draft": [payload: DraftApprovalBinding];
+  "request-supplement": [payload: VerificationRequest];
+  "request-recheck": [payload: VerificationRequest];
 }>();
 
+const { t } = useI18n();
 const panelRef = ref<HTMLElement | null>(null);
 const activeKey = ref<string>();
+
+const activeRef = ref<EvidenceRef | null>(
+  props.evidenceRef ?? props.claimEvidenceV2?.claim_evidence_ref ?? null
+);
+const inventoryItems = ref<ClaimInventoryItem[]>([]);
+const inventoryTotal = ref(0);
+const inventoryNextCursor = ref<string | null>(null);
+const activeClaimId = ref<string | null>(null);
+const detailRowsByClaim = ref<Record<string, ClaimEvidenceRow[]>>({});
+const detailTotalByClaim = ref<Record<string, number>>({});
+const detailCursorByClaim = ref<Record<string, string | null>>({});
+const detailLoading = ref(false);
+const errorMessage = ref("");
+const renewalNotice = ref<{ count: number; reasons: string[] } | null>(null);
+const downloadState = ref<"idle" | "loading" | "complete" | "failed">("idle");
+const downloadErrorReason = ref("");
 
 const entries = computed<ClaimEvidenceEntry[]>(() => {
   const decoded = decodeClaimEvidenceList(props.claimEvidence) ?? [];
@@ -200,6 +750,372 @@ const entries = computed<ClaimEvidenceEntry[]>(() => {
     refIndex: resolveClaimEvidenceRefIndex(item, props.referencesCount),
     item,
   }));
+});
+
+const hasV2Section = computed(() => Boolean(activeRef.value || props.bundle));
+
+const hasAnyContent = computed(
+  () =>
+    entries.value.length > 0 ||
+    hasV2Section.value ||
+    Boolean(props.claimEvidenceV2) ||
+    props.legacyUncollected ||
+    props.verifying ||
+    Boolean(props.draftContext)
+);
+
+const effectiveInventoryStatus = computed<InventoryStatus | undefined>(
+  () => props.inventoryStatus ?? props.bundle?.inventory_status
+);
+
+const effectiveVerificationStatus = computed<VerificationStatus | undefined>(
+  () =>
+    props.verificationStatus ??
+    props.bundle?.verification_status ??
+    props.draftContext?.verificationBinding?.verification_status
+);
+
+const originalSummary = computed(() =>
+  summarizeOriginalCitations(inventoryItems.value)
+);
+
+const d32Reasons = computed(() =>
+  Array.from(
+    new Set(
+      originalSummary.value.items
+        .filter(
+          (item) =>
+            item.accessibility === "inaccessible" && item.inaccessible_reason
+        )
+        .map((item) => item.inaccessible_reason as string)
+    )
+  )
+);
+
+const hasD32InaccessibleOriginal = computed(
+  () =>
+    effectiveVerificationStatus.value === "complete" &&
+    originalSummary.value.inaccessible > 0
+);
+
+const activeDetailRows = computed<ClaimEvidenceRow[]>(() =>
+  activeClaimId.value
+    ? (detailRowsByClaim.value[activeClaimId.value] ?? [])
+    : []
+);
+
+const activeDetailTotal = computed<number>(() =>
+  activeClaimId.value ? (detailTotalByClaim.value[activeClaimId.value] ?? 0) : 0
+);
+
+const activeDetailNextCursor = computed<string | null>(() =>
+  activeClaimId.value
+    ? (detailCursorByClaim.value[activeClaimId.value] ?? null)
+    : null
+);
+
+const hasScope = (row: ClaimEvidenceRow, scope: string): boolean =>
+  row.associations.some((assoc) => assoc.source_scope === scope);
+
+const sameRoundRows = computed(() =>
+  activeDetailRows.value.filter((row) => hasScope(row, "same_round_other"))
+);
+
+const supplementRows = computed(() =>
+  activeDetailRows.value.filter((row) => hasScope(row, "supplement"))
+);
+
+const conflictRows = computed(() => {
+  const supports = activeDetailRows.value.filter(
+    (row) => row.relation === "supports"
+  );
+  const contradicts = activeDetailRows.value.filter(
+    (row) => row.relation === "contradicts"
+  );
+  return supports.length > 0 && contradicts.length > 0
+    ? [...supports, ...contradicts]
+    : [];
+});
+
+const traceabilityCounts = computed(() => {
+  const rows = activeClaimId.value
+    ? activeDetailRows.value
+    : Object.values(detailRowsByClaim.value).flat();
+  const supportedRows = rows.filter((row) => row.relation === "supports");
+  return {
+    supported: supportedRows.length,
+    traceable: supportedRows.filter(isRowTraceable).length,
+  };
+});
+
+const effectiveDraftGap = computed(() => {
+  if (!props.draftContext) return null;
+  return (
+    props.draftContext.verificationGap ??
+    props.draftContext.verificationBinding?.unavailable_reason ??
+    props.draftContext.verificationBinding?.incomplete_reason ??
+    null
+  );
+});
+
+function clearLocalV2State(): void {
+  inventoryItems.value = [];
+  inventoryTotal.value = 0;
+  inventoryNextCursor.value = null;
+  activeClaimId.value = null;
+  detailRowsByClaim.value = {};
+  detailTotalByClaim.value = {};
+  detailCursorByClaim.value = {};
+  detailLoading.value = false;
+  errorMessage.value = "";
+  downloadState.value = "idle";
+  downloadErrorReason.value = "";
+}
+
+function cacheScopeForRef(refValue: EvidenceRef | null) {
+  if (!refValue || refValue.answer_identity.kind !== "v2") return undefined;
+  return {
+    accountScope: props.accountScope,
+    chatId: props.chatId,
+    executionId: refValue.answer_identity.execution_id,
+    messageId: refValue.answer_identity.message_id,
+    artifactId: refValue.id,
+    viewId: refValue.view_id,
+  };
+}
+
+async function handleAccessRevoked(sourceRef: EvidenceRef): Promise<void> {
+  clearClaimEvidenceCache(cacheScopeForRef(sourceRef));
+  clearLocalV2State();
+  try {
+    const renewed = await renewClaimView(sourceRef, {
+      accountScope: props.accountScope,
+      chatId: props.chatId,
+    });
+    renewalNotice.value = {
+      count: renewed.redacted_material_count,
+      reasons: renewed.missing_material_reasons,
+    };
+    activeRef.value = renewed.claim_evidence_ref;
+    await loadInventoryPage(null, 0, false);
+  } catch {
+    errorMessage.value = t("chat.claimEvidence.loadInventoryError");
+  }
+}
+
+async function loadInventoryPage(
+  cursor: string | null,
+  expectedOffset: number,
+  append: boolean
+): Promise<void> {
+  const refValue = activeRef.value;
+  if (!refValue) return;
+  try {
+    const page = await loadClaimPage(refValue, null, cursor, {
+      accountScope: props.accountScope,
+      chatId: props.chatId,
+      expectedOffset,
+    });
+    if (activeRef.value?.id !== refValue.id) return;
+    const nextItems = page.items as ClaimInventoryItem[];
+    inventoryItems.value = append
+      ? [...inventoryItems.value, ...nextItems]
+      : nextItems;
+    inventoryTotal.value = page.total;
+    inventoryNextCursor.value = page.next_cursor;
+    errorMessage.value = "";
+  } catch (err) {
+    if (err instanceof ClaimEvidenceAccessError && err.needsRenewal) {
+      await handleAccessRevoked(refValue);
+      return;
+    }
+    errorMessage.value = t("chat.claimEvidence.loadInventoryError");
+  }
+}
+
+async function loadMoreInventory(): Promise<void> {
+  if (!inventoryNextCursor.value) return;
+  await loadInventoryPage(
+    inventoryNextCursor.value,
+    inventoryItems.value.length,
+    true
+  );
+}
+
+async function loadDetailPage(
+  claimId: string,
+  cursor: string | null,
+  expectedOffset: number,
+  append: boolean
+): Promise<void> {
+  const refValue = activeRef.value;
+  if (!refValue) return;
+  detailLoading.value = !append;
+  try {
+    const page = await loadClaimPage(refValue, claimId, cursor, {
+      accountScope: props.accountScope,
+      chatId: props.chatId,
+      expectedOffset,
+    });
+    if (activeRef.value?.id !== refValue.id) return;
+    const existing = append ? (detailRowsByClaim.value[claimId] ?? []) : [];
+    detailRowsByClaim.value = {
+      ...detailRowsByClaim.value,
+      [claimId]: [...existing, ...(page.items as ClaimEvidenceRow[])],
+    };
+    detailTotalByClaim.value = {
+      ...detailTotalByClaim.value,
+      [claimId]: page.total,
+    };
+    detailCursorByClaim.value = {
+      ...detailCursorByClaim.value,
+      [claimId]: page.next_cursor,
+    };
+    errorMessage.value = "";
+  } catch (err) {
+    if (err instanceof ClaimEvidenceAccessError && err.needsRenewal) {
+      await handleAccessRevoked(refValue);
+      return;
+    }
+    errorMessage.value = t("chat.claimEvidence.loadDetailError");
+  } finally {
+    detailLoading.value = false;
+  }
+}
+
+async function selectInventoryClaim(claimId: string): Promise<void> {
+  activeClaimId.value = claimId;
+  if (props.bundle && !activeRef.value) {
+    const rows = props.bundle.claim_evidence.filter(
+      (row) => row.claim_id === claimId
+    );
+    detailRowsByClaim.value = { ...detailRowsByClaim.value, [claimId]: rows };
+    detailTotalByClaim.value = {
+      ...detailTotalByClaim.value,
+      [claimId]: rows.length,
+    };
+    detailCursorByClaim.value = {
+      ...detailCursorByClaim.value,
+      [claimId]: null,
+    };
+    return;
+  }
+  if (!detailRowsByClaim.value[claimId]) {
+    await loadDetailPage(claimId, null, 0, false);
+  }
+}
+
+async function loadMoreDetail(claimId: string): Promise<void> {
+  const cursor = detailCursorByClaim.value[claimId];
+  if (!cursor) return;
+  const offset = detailRowsByClaim.value[claimId]?.length ?? 0;
+  await loadDetailPage(claimId, cursor, offset, true);
+}
+
+async function handleDownloadBundle(): Promise<void> {
+  const refValue = activeRef.value;
+  if (!refValue) return;
+  downloadState.value = "loading";
+  downloadErrorReason.value = "";
+  try {
+    await downloadVerifiedClaimEvidenceBundle(refValue, {
+      accountScope: props.accountScope,
+      chatId: props.chatId,
+    });
+    downloadState.value = "complete";
+  } catch (err) {
+    downloadState.value = "failed";
+    downloadErrorReason.value =
+      err instanceof Error ? err.message : "verification_failed";
+  }
+}
+
+function emitDraftApproval(): void {
+  if (!props.draftContext) return;
+  emit("approve-draft", {
+    expected_answer_sha256: props.draftContext.answerSha256,
+    expected_verification_id:
+      props.draftContext.verificationBinding?.verification_id ?? null,
+    expected_draft_revision: props.draftContext.draftRevision,
+    verification_gap: effectiveDraftGap.value,
+    approval_scope: "text_only",
+  });
+}
+
+function emitSupplementForActiveClaim(): void {
+  if (!activeClaimId.value) return;
+  emit("request-supplement", {
+    request_kind: "initial",
+    mode: "selected",
+    targets: {
+      section_ids: [],
+      quotes: [],
+      claim_ids: [activeClaimId.value],
+    },
+    supplement: true,
+    recheck_of: null,
+  });
+}
+
+function emitRecheck(): void {
+  const verificationId =
+    activeRef.value?.verification_id ?? props.bundle?.verification_id;
+  if (!verificationId) return;
+  emit("request-recheck", {
+    request_kind: "recheck",
+    recheck_of: verificationId,
+  });
+}
+
+function hydrateFromProps(): void {
+  clearLocalV2State();
+  renewalNotice.value = null;
+  if (
+    props.bundle &&
+    !props.evidenceRef &&
+    !props.claimEvidenceV2?.claim_evidence_ref
+  ) {
+    activeRef.value = null;
+    inventoryItems.value = [...props.bundle.claim_inventory];
+    inventoryTotal.value = props.bundle.claim_count;
+    return;
+  }
+  const nextRef =
+    props.evidenceRef ?? props.claimEvidenceV2?.claim_evidence_ref ?? null;
+  activeRef.value = nextRef;
+  if (nextRef && nextRef.answer_identity.kind === "v2") {
+    void loadInventoryPage(null, 0, false);
+  }
+}
+
+watch(
+  () => [
+    props.accountScope,
+    props.chatId,
+    props.evidenceRef?.id ??
+      props.claimEvidenceV2?.claim_evidence_ref?.id ??
+      "",
+    props.evidenceRef?.view_id ??
+      props.claimEvidenceV2?.claim_evidence_ref?.view_id ??
+      "",
+    props.evidenceRef?.content_sha256 ??
+      props.claimEvidenceV2?.claim_evidence_ref?.content_sha256 ??
+      "",
+    props.bundle?.verification_id ?? "",
+  ],
+  (_next, prev) => {
+    if (prev && activeRef.value) {
+      clearClaimEvidenceCache(cacheScopeForRef(activeRef.value));
+    }
+    hydrateFromProps();
+  },
+  { immediate: true }
+);
+
+onBeforeUnmount(() => {
+  if (activeRef.value) {
+    clearClaimEvidenceCache(cacheScopeForRef(activeRef.value));
+  }
 });
 
 function findFragmentElement(anchorId: string): HTMLElement | undefined {
@@ -283,6 +1199,191 @@ defineExpose({ focusClaimByAnchorId });
   line-height: 1.4;
 }
 
+.claim-v2-body {
+  display: grid;
+  gap: var(--phy-space-12);
+  margin-bottom: var(--phy-space-12);
+}
+
+.claim-v2-banner {
+  padding: var(--phy-space-8) var(--phy-space-12);
+  border: 1px solid var(--phy-color-border-subtle);
+  border-radius: var(--phy-radius-md);
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin-bottom: var(--phy-space-8);
+}
+
+.claim-v2-banner.is-verifying {
+  background: var(--phy-color-brand-blue-soft);
+  color: var(--phy-color-action-text);
+  border-color: var(--phy-color-action-text);
+}
+
+.claim-v2-banner.is-warning {
+  color: var(--el-color-warning);
+  background: color-mix(
+    in srgb,
+    var(--el-color-warning) 12%,
+    var(--phy-color-bg-elevated)
+  );
+  border-color: var(--el-color-warning);
+}
+
+.claim-v2-banner.is-danger {
+  color: var(--el-color-danger);
+  background: color-mix(
+    in srgb,
+    var(--el-color-danger) 12%,
+    var(--phy-color-bg-elevated)
+  );
+  border-color: var(--el-color-danger);
+}
+
+.claim-v2-banner.is-muted {
+  background: var(--phy-color-fill-subtle);
+  color: var(--phy-color-text-secondary);
+}
+
+.claim-v2-status-bar,
+.claim-v2-actions,
+.claim-v2-section__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--phy-space-8);
+}
+
+.claim-v2-status-label {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.claim-v2-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px var(--phy-space-8);
+  border: 1px solid var(--phy-color-border-subtle);
+  border-radius: var(--phy-radius-pill);
+  background: var(--phy-color-fill-subtle);
+  color: var(--phy-color-text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.claim-v2-chip.is-complete {
+  color: var(--phy-color-accent-text);
+  background: var(--phy-color-accent-soft);
+  border-color: var(--phy-color-accent);
+}
+
+.claim-v2-chip.is-warning {
+  color: var(--el-color-warning);
+  border-color: var(--el-color-warning);
+}
+
+.claim-v2-section {
+  display: grid;
+  gap: var(--phy-space-8);
+  padding: var(--phy-space-8) var(--phy-space-12);
+  border: 1px solid var(--phy-color-border-subtle);
+  border-radius: var(--phy-radius-md);
+  background: var(--phy-color-bg-elevated);
+}
+
+.claim-v2-section__title,
+.claim-v2-bucket__title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--phy-color-text);
+}
+
+.claim-v2-section__meta,
+.claim-v2-muted {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--phy-color-text-secondary);
+}
+
+.claim-v2-bucket {
+  display: grid;
+  gap: var(--phy-space-4);
+  margin-top: var(--phy-space-8);
+  padding: var(--phy-space-8);
+  border: 1px solid var(--phy-color-border-subtle);
+  border-radius: var(--phy-radius-sm);
+  background: var(--phy-color-bg-elevated);
+}
+
+.claim-v2-bucket.is-conflict {
+  border-color: var(--el-color-danger);
+}
+
+.claim-v2-sublist {
+  display: grid;
+  gap: var(--phy-space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.claim-v2-subitem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--phy-space-8);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.claim-v2-mono {
+  font-family: var(--phy-font-mono);
+  font-size: 12px;
+}
+
+.claim-v2-snippet {
+  color: var(--phy-color-text-secondary);
+}
+
+.claim-v2-btn {
+  padding: var(--phy-space-4) var(--phy-space-12);
+  border: 1px solid var(--phy-color-border-control);
+  border-radius: var(--phy-radius-sm);
+  background: var(--phy-color-bg-elevated);
+  color: var(--phy-color-action-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.claim-v2-btn.is-primary {
+  background: var(--phy-color-brand-blue-soft);
+  border-color: var(--phy-color-action-text);
+}
+
+.claim-v2-btn:focus-visible {
+  outline: 2px solid var(--phy-color-focus);
+  outline-offset: 2px;
+}
+
+.claim-v2-download-status {
+  font-size: 12px;
+  color: var(--phy-color-text-secondary);
+}
+
+.claim-v2-draft-approval {
+  display: grid;
+  gap: var(--phy-space-8);
+  margin-bottom: var(--phy-space-12);
+  padding: var(--phy-space-12);
+  border: 1px solid var(--phy-color-border-control);
+  border-radius: var(--phy-radius-md);
+  background: var(--phy-color-fill-subtle);
+}
+
 .claim-evidence-panel__list {
   display: grid;
   gap: var(--phy-space-8);
@@ -355,7 +1456,8 @@ defineExpose({ focusClaimByAnchorId });
   border-color: var(--phy-color-accent);
 }
 
-.claim-evidence-relation.is-conflicts {
+.claim-evidence-relation.is-conflicts,
+.claim-evidence-relation.is-contradicts {
   color: var(--el-color-danger);
   background: color-mix(
     in srgb,
@@ -365,13 +1467,15 @@ defineExpose({ focusClaimByAnchorId });
   border-color: var(--el-color-danger);
 }
 
-.claim-evidence-relation.is-related {
+.claim-evidence-relation.is-related,
+.claim-evidence-relation.is-related_only {
   color: var(--phy-color-action-text);
   background: var(--phy-color-brand-blue-soft);
   border-color: var(--phy-color-action-text);
 }
 
-.claim-evidence-relation.is-unlocated {
+.claim-evidence-relation.is-unlocated,
+.claim-evidence-relation.is-unsupported {
   color: var(--el-color-warning);
   background: color-mix(
     in srgb,

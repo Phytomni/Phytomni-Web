@@ -18,6 +18,10 @@ import {
   decodeClaimEvidenceList,
   deduplicateClaimEvidence,
 } from "@/utils/citation-presentation";
+import {
+  decodeClaimEvidenceDeliveryEnvelope,
+  type ClaimEvidenceDeliveryEnvelope,
+} from "@/utils/claim-evidence-v2";
 
 // ReducerState folds the AG-UI event stream into ordered content blocks plus
 // the fields the message needs to finalize (run id, follow-ups, done/error).
@@ -27,6 +31,9 @@ export interface ReducerState {
   followUp: string[];
   references: CitationDocument[]; // phyto.references doc_list (P1 cited streaming)
   claimEvidence: ClaimEvidenceItem[]; // phyto.claim_evidence normalized items
+  claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope;
+  claimEvidenceVerifying?: boolean;
+  claimEvidenceRevision?: number;
   contextNotice?: ChatContextNotice;
   /** Durable public execution facts, separate from transcript blocks. */
   executionRun?: ExecutionRunState;
@@ -124,12 +131,53 @@ export function reduceAGUIEvent(
         const references = decodeCitationDocuments(value.doc_list);
         if (references?.length) next.references = references;
       } else if (name === "phyto.claim_evidence" && isRecord(value)) {
+        const frameRevision =
+          typeof value.output_revision === "number" &&
+          Number.isSafeInteger(value.output_revision) &&
+          value.output_revision >= 0
+            ? value.output_revision
+            : undefined;
+        if (
+          frameRevision !== undefined &&
+          next.claimEvidenceRevision !== undefined &&
+          frameRevision < next.claimEvidenceRevision
+        ) {
+          break;
+        }
+        if (value.schema_version === 2 && "delivery_state" in value) {
+          const envelopeInput = { ...value };
+          delete envelopeInput.output_revision;
+          const decodedEnvelope =
+            decodeClaimEvidenceDeliveryEnvelope(envelopeInput);
+          if (decodedEnvelope.ok) {
+            next.claimEvidenceEnvelope = decodedEnvelope.value;
+            next.claimEvidenceVerifying = false;
+            if (frameRevision !== undefined) {
+              next.claimEvidenceRevision = frameRevision;
+            }
+          }
+          break;
+        }
+        if (
+          value.status === "running" ||
+          value.verification_status === "running"
+        ) {
+          next.claimEvidenceVerifying = true;
+          if (frameRevision !== undefined) {
+            next.claimEvidenceRevision = frameRevision;
+          }
+          break;
+        }
         const claimEvidence = decodeClaimEvidenceList(value.claim_evidence);
         if (claimEvidence?.length) {
+          next.claimEvidenceVerifying = false;
           next.claimEvidence = deduplicateClaimEvidence([
             ...next.claimEvidence,
             ...claimEvidence,
           ]);
+          if (frameRevision !== undefined) {
+            next.claimEvidenceRevision = frameRevision;
+          }
         }
       } else if (name === "phyto.context_staged") {
         const contextNotice = decodeContextStagedValue(value);

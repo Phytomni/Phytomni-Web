@@ -24,6 +24,12 @@ import {
   decodeJournalCitationReferences,
   type ClaimEvidenceItem,
 } from "@/utils/citation-presentation";
+import {
+  decodeC3MessageClaimEvidenceRecord,
+  type C3MessageClaimEvidenceRecord,
+  type EvidenceRef,
+  type VerificationRequest,
+} from "@/utils/claim-evidence-v2";
 import { indexScientificResources } from "@/utils/scientific-markdown/resources";
 
 export type ApiDetail = GatewayErrorDetail | string | null;
@@ -138,6 +144,7 @@ export interface QueryRequest {
   mode?: "instant" | "expert";
   interop_mode?: "off" | "auto" | "required";
   interop_targets?: string[];
+  verification?: VerificationRequest;
 }
 
 export interface ConversationContextNotice {
@@ -208,6 +215,8 @@ export interface QueryData extends ConversationContextNotice {
   result_archive_v1?: boolean;
   delivery?: AgentResultDelivery;
   claim_evidence?: ClaimEvidenceItem[];
+  claim_evidence_v2?: C3MessageClaimEvidenceRecord;
+  claim_evidence_ref?: EvidenceRef;
   route_reason_code?: string;
   schema_version?: number;
   execution_id?: string;
@@ -293,6 +302,7 @@ export interface ConversationHistoryV2 {
   conversation_id: string;
   messages: ConversationTimelineItemV2[];
   executions: ConversationExecutionHistoryV2[];
+  claim_evidence_v2?: Record<string, C3MessageClaimEvidenceRecord>;
 }
 
 export interface FeedbackRequest {
@@ -1386,6 +1396,13 @@ export function decodeQueryData(value: unknown): DecodedQueryData {
       result.claim_evidence = claimEvidence.value;
     }
   }
+  if (hasOwn(value, "claim_evidence_v2")) {
+    const decodedV2 = decodeC3MessageClaimEvidenceRecord(
+      value.claim_evidence_v2
+    );
+    if (!decodedV2.ok) invalid("chat response");
+    result.claim_evidence_v2 = decodedV2.value;
+  }
   const contextNotice = decodeConversationContextNotice(value);
   if (contextNotice) {
     if (contextNotice.context_rebuilt !== undefined) {
@@ -1714,11 +1731,27 @@ export function decodeConversationHistoryV2(
   ) {
     invalid("conversation history v2");
   }
+  let claimEvidenceV2: Record<string, C3MessageClaimEvidenceRecord> | undefined;
+  if (
+    hasOwn(value, "claim_evidence_v2") &&
+    value.claim_evidence_v2 !== undefined
+  ) {
+    if (!isRecord(value.claim_evidence_v2)) invalid("conversation history v2");
+    claimEvidenceV2 = {};
+    for (const [messageId, rawRecord] of Object.entries(
+      value.claim_evidence_v2
+    )) {
+      const decoded = decodeC3MessageClaimEvidenceRecord(rawRecord);
+      if (!decoded.ok) invalid("conversation history v2");
+      claimEvidenceV2[messageId] = decoded.value;
+    }
+  }
   return {
     schema_version: 2,
     conversation_id: conversationId,
     messages,
     executions: value.executions.map(decodeConversationExecutionHistoryV2),
+    ...(claimEvidenceV2 ? { claim_evidence_v2: claimEvidenceV2 } : {}),
   };
 }
 

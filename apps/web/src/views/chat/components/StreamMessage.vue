@@ -47,12 +47,23 @@
       still has no safe citation targets — do not invent rows here.
     -->
     <ClaimEvidencePanel
-      v-if="claimEvidence && claimEvidence.length > 0"
+      v-if="
+        (claimEvidence && claimEvidence.length > 0) ||
+        claimEvidenceV2 ||
+        claimEvidenceVerifying ||
+        draftVerificationContext
+      "
       ref="claimEvidencePanelRef"
       :claim-evidence="claimEvidence"
+      :claim-evidence-v2="claimEvidenceV2"
+      :verifying="claimEvidenceVerifying"
+      :draft-context="draftVerificationContext"
       :references-count="references?.length ?? 0"
       :ns="claimEvidenceNs"
       @focus-reference="handleFocusReference"
+      @approve-draft="emit('approve-draft', $event)"
+      @request-supplement="emit('request-supplement', $event)"
+      @request-recheck="emit('request-recheck', $event)"
     />
     <CitationReferenceList
       v-if="references && references.length > 0"
@@ -73,6 +84,12 @@ import ClaimEvidencePanel, {
   sanitizeClaimAnchorPart,
 } from "@/components/ClaimEvidencePanel.vue";
 import type { ClaimEvidenceItem } from "@/utils/citation-presentation";
+import type {
+  C3MessageClaimEvidenceRecord,
+  DraftApprovalBinding,
+  DraftVerificationContext,
+  VerificationRequest,
+} from "@/utils/claim-evidence-v2";
 import ChatActivity from "./ChatActivity.vue";
 import MarkdownBlock from "./blocks/MarkdownBlock.vue";
 import ReasoningBlock from "./blocks/ReasoningBlock.vue";
@@ -97,6 +114,12 @@ const props = withDefaults(
     references?: readonly unknown[];
     /** Normalized claim-to-evidence verification rows. */
     claimEvidence?: readonly ClaimEvidenceItem[];
+    /** Revision-bound C3 v2 claim-evidence reference or unavailable state. */
+    claimEvidenceV2?: C3MessageClaimEvidenceRecord | null;
+    /** True while streaming verification is running before final result lands. */
+    claimEvidenceVerifying?: boolean;
+    /** Optional E2 draft approval verification binding context. */
+    draftVerificationContext?: DraftVerificationContext | null;
     /** Server message id when present (preferred Activity identity). */
     messageId?: string;
     /** Runtime-only request-key stamp on the streaming placeholder. */
@@ -130,6 +153,9 @@ const emit = defineEmits<{
   "a2ui-action": [event: A2uiSurfaceActionEvent];
   "a2ui-retry": [surfaceId: string];
   "citation-activate": [activation: ScientificCitationActivation];
+  "approve-draft": [payload: DraftApprovalBinding];
+  "request-supplement": [payload: VerificationRequest];
+  "request-recheck": [payload: VerificationRequest];
 }>();
 
 const messageKey = computed(() =>

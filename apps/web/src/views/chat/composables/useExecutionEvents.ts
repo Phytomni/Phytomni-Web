@@ -18,6 +18,11 @@ import {
   deduplicateClaimEvidence,
   type ClaimEvidenceItem,
 } from "@/utils/citation-presentation";
+import {
+  c3MessageRecordEqual,
+  type C3MessageClaimEvidenceRecord,
+} from "@/utils/claim-evidence-v2";
+import { clearClaimEvidenceCache } from "../claimEvidence";
 import { executionReportProjection } from "../utils/report-presentation";
 import { splitSSEFrames } from "../streaming/aguiEvents";
 import {
@@ -353,6 +358,40 @@ export function useExecutionEvents(options: {
         nextClaimEvidence = [];
       }
     }
+    let nextClaimEvidenceV2: C3MessageClaimEvidenceRecord | undefined =
+      current.claim_evidence_v2;
+    let clearClaimEvidenceV2Field = false;
+    const runV2 = run.claimEvidenceV2;
+    const runV2Rev = run.claimEvidenceV2Revision ?? run.outputRevision;
+    const currentV2Rev = current.claim_evidence_v2?.output_revision ?? -1;
+    if (runV2 !== undefined) {
+      if (runV2Rev > currentV2Rev) {
+        if (current.claim_evidence_v2) {
+          clearClaimEvidenceCache({
+            chatId: dialogueId,
+            executionId: run.executionId,
+            messageId: current.id,
+          });
+        }
+        nextClaimEvidenceV2 = runV2;
+      } else if (
+        runV2Rev === currentV2Rev &&
+        current.claim_evidence_v2 &&
+        !c3MessageRecordEqual(current.claim_evidence_v2, runV2)
+      ) {
+        nextClaimEvidenceV2 = current.claim_evidence_v2;
+      } else if (!current.claim_evidence_v2) {
+        nextClaimEvidenceV2 = runV2;
+      }
+    } else if (hasNewerContent && current.claim_evidence_v2) {
+      clearClaimEvidenceCache({
+        chatId: dialogueId,
+        executionId: run.executionId,
+        messageId: current.id,
+      });
+      nextClaimEvidenceV2 = undefined;
+      clearClaimEvidenceV2Field = true;
+    }
     const table =
       event?.kind === "message.completed"
         ? decodeTableMessagePresentation(run.outputText)
@@ -364,7 +403,7 @@ export function useExecutionEvents(options: {
     const botProjection = toolName
       ? executionReportProjection(run, toolName, run.outputText)
       : undefined;
-    messages.splice(index, 1, {
+    const nextMessage = {
       ...current,
       ...(hasNewerContent
         ? {
@@ -384,6 +423,9 @@ export function useExecutionEvents(options: {
       ...(nextClaimEvidence === undefined
         ? {}
         : { claim_evidence: nextClaimEvidence }),
+      ...(nextClaimEvidenceV2 === undefined
+        ? {}
+        : { claim_evidence_v2: nextClaimEvidenceV2 }),
       status: run.status,
       executionId: run.executionId,
       executionRun: run,
@@ -392,7 +434,11 @@ export function useExecutionEvents(options: {
       ...(run.routeReasonCode
         ? { route_reason_code: run.routeReasonCode }
         : {}),
-    });
+    };
+    if (clearClaimEvidenceV2Field) {
+      delete nextMessage.claim_evidence_v2;
+    }
+    messages.splice(index, 1, nextMessage);
   }
 
   function setRun(
