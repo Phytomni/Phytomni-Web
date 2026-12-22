@@ -422,12 +422,15 @@ export async function loadClaimPage(
   });
   if (!response.ok) {
     if (
-      response.status === 400 ||
-      response.status === 403 ||
-      response.status === 409 ||
-      response.status === 410
+      !options?.signal?.aborted &&
+      (response.status === 400 ||
+        response.status === 403 ||
+        response.status === 409 ||
+        response.status === 410)
     ) {
       clearClaimEvidenceCache({
+        accountScope: scope.accountScope,
+        chatId: scope.chatId,
         executionId: scope.executionId,
         artifactId: scope.artifactId,
         viewId: scope.viewId,
@@ -592,12 +595,15 @@ export async function downloadVerifiedClaimEvidenceBundle(
   });
   if (!response.ok) {
     if (
-      response.status === 400 ||
-      response.status === 403 ||
-      response.status === 409 ||
-      response.status === 410
+      !options?.signal?.aborted &&
+      (response.status === 400 ||
+        response.status === 403 ||
+        response.status === 409 ||
+        response.status === 410)
     ) {
       clearClaimEvidenceCache({
+        accountScope: scope.accountScope,
+        chatId: scope.chatId,
         executionId: scope.executionId,
         artifactId: scope.artifactId,
         viewId: scope.viewId,

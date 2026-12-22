@@ -211,7 +211,7 @@ describe("claimEvidence loader, cache, and integrity verification", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(getClaimEvidenceCacheSize()).toBe(2);
 
-    // 403 revocation immediately purges matching cached pages
+    // 403 revocation immediately purges alice's matching cached pages without evicting bob's scope
     const revokedFetcher = vi.fn(
       async () => new Response(JSON.stringify({ code: 403 }), { status: 403 })
     );
@@ -222,7 +222,23 @@ describe("claimEvidence loader, cache, and integrity verification", () => {
         fetcher: revokedFetcher,
       })
     ).rejects.toBeInstanceOf(ClaimEvidenceAccessError);
-    expect(getClaimEvidenceCacheSize()).toBe(0);
+    expect(getClaimEvidenceCacheSize()).toBe(1);
+
+    // Aborted 403 MUST NOT evict bob's cached page on the same (executionId, artifactId, viewId)
+    const abortedController = new AbortController();
+    await expect(
+      loadClaimPage(ref1, "claim-1", null, {
+        accountScope: "bob",
+        chatId: "dlg-a",
+        signal: abortedController.signal,
+        fetcher: async () => {
+          abortedController.abort();
+          return new Response(JSON.stringify({ code: 403 }), { status: 403 });
+        },
+      })
+    ).rejects.toBeInstanceOf(ClaimEvidenceAccessError);
+    expect(getClaimEvidenceCacheSize()).toBe(1);
+    clearClaimEvidenceCache();
 
     // Tampered page_sha256 fails closed
     const badPage = { ...page1, page_sha256: "f".repeat(64) };
@@ -967,9 +983,10 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
   });
 
   it("rejects duplicate-key phyto.claim_evidence frames, drops tampered inline SSE envelopes, enforces V2 identity revision fallback, and clears stale claim_evidence_verifying", async () => {
-    // Duplicate JSON keys inside phyto.claim_evidence frame must be rejected strictly.
+    // Duplicate JSON keys inside phyto.claim_evidence frame must be rejected strictly
+    // (plain JSON.parse would keep the second "running" value and accept it).
     const dupFrame = parseExecutionSSEFrame(
-      `event: Custom\ndata: {"type":"Custom","name":"phyto.claim_evidence","value":{"status":"running","status":"done"}}\n\n`
+      `event: Custom\ndata: {"type":"Custom","name":"phyto.claim_evidence","value":{"status":"done","status":"running"}}\n\n`
     );
     expect(dupFrame).toEqual({
       type: "invalid",
@@ -999,6 +1016,97 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
     const inlineBytes = new TextEncoder().encode(
       canonicalizeC3Json(inlineBundle)
     );
+    const { getChatState } = useChatStates();
+
+    // Isolated tampered inline SSE stream (no subsequent frames to mask failure) MUST drop the envelope.
+    const sseTamperedInline = `event: Custom\ndata: ${JSON.stringify({
+      type: "Custom",
+      name: "phyto.claim_evidence",
+      value: {
+        schema_version: 2,
+        delivery_state: "inline",
+        bundle: inlineBundle,
+        transport_metadata: {
+          size_bytes: inlineBytes.byteLength,
+          content_sha256: "f".repeat(64),
+          claim_count: 0,
+          row_count: 0,
+          view_id: "view-tampered",
+        },
+      },
+    })}\n\n`;
+    const stateInline = getChatState("dlg-inline-tampered");
+    stateInline.renderedChat = {
+      messages: [
+        {
+          id: "msg-inline",
+          role: "assistant",
+          content: "ok",
+          executionId: "exec-inline",
+          contentRevision: 1,
+          contentOffset: 2,
+        },
+      ],
+    };
+    const eventsInline = useExecutionEvents({
+      getChatState,
+      currentChatId: ref("dlg-inline-tampered"),
+      client: {
+        getEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-inline",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "ok",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        getExecutionEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getExecutionProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-inline",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "ok",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        openExecutionStream: async () =>
+          new Response(sseTamperedInline, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      },
+    });
+    eventsInline.attachExecution("dlg-inline-tampered", "exec-inline");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    eventsInline.dispose();
+    expect(
+      stateInline.renderedChat?.messages[0]?.claim_evidence_envelope
+    ).toBeUndefined();
+
+    // Dedicated V2 answer_identity.output_revision fallback stream (no top-level output_revision).
     const staleV2Ref = makeRef({
       id: "art-stale-r1",
       answer_identity: {
@@ -1010,23 +1118,6 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
       },
     });
     const sseBody =
-      `event: Custom\ndata: ${JSON.stringify({
-        type: "Custom",
-        name: "phyto.claim_evidence",
-        value: {
-          schema_version: 2,
-          delivery_state: "inline",
-          bundle: inlineBundle,
-          transport_metadata: {
-            size_bytes: inlineBytes.byteLength,
-            content_sha256: "f".repeat(64),
-            claim_count: 0,
-            row_count: 0,
-            view_id: "view-tampered",
-          },
-        },
-      })}\n\n` +
-      // No top-level output_revision; V2 answer_identity.output_revision=1 must be treated as stale vs rev 2.
       `event: Custom\ndata: ${JSON.stringify({
         type: "Custom",
         name: "phyto.claim_evidence",
@@ -1058,7 +1149,6 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
         },
       })}\n\n`;
 
-    const { getChatState } = useChatStates();
     const state = getChatState("dlg-ev2");
     state.renderedChat = {
       messages: [

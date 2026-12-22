@@ -797,8 +797,9 @@ export function useExecutionEvents(options: {
                     continue;
                   }
                 }
+                const latestState = ownerState();
                 const current = withStreamContact(
-                  liveState.executionRuns[executionId] ??
+                  latestState.executionRuns[executionId] ??
                     createExecutionRunState(executionId, 2)
                 );
                 const incomingRev =
