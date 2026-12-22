@@ -499,7 +499,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 	webReqID := ensureWebRequestID(ctx)
 	name, _ := ctx.Get("username")
 	email, _ := name.(string)
-	var serviceCtx context.Context = utils.WithRequestID(ctx, webReqID)
+	var serviceCtx context.Context = utils.WithRequestID(api_service.DetachGinContext(ctx), webReqID)
 	headerClientTurnID := strings.TrimSpace(ctx.GetHeader(clientTurnIDHeader))
 
 	// Reject inert accounts before any body parsing or Bot relay.

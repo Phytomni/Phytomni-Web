@@ -72,9 +72,7 @@ type reliabilityPipelineContextKey struct{}
 type reliabilityEntryRecordedContextKey struct{}
 
 func WithReliabilityPipeline(ctx context.Context, pipeline string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = DetachGinContext(ctx)
 	return context.WithValue(ctx, reliabilityPipelineContextKey{}, sanitizeLedgerPipeline(pipeline))
 }
 
@@ -89,9 +87,7 @@ func ReliabilityPipelineFromContext(ctx context.Context) string {
 }
 
 func WithReliabilityEntryRecorded(ctx context.Context) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = DetachGinContext(ctx)
 	return context.WithValue(ctx, reliabilityEntryRecordedContextKey{}, true)
 }
 
@@ -133,6 +129,7 @@ func webRequestIDFromContext(ctx context.Context) string {
 }
 
 func EnsureWebRequestID(ctx context.Context) (context.Context, string) {
+	ctx = DetachGinContext(ctx)
 	if id := webRequestIDFromContext(ctx); id != "" {
 		return ctx, id
 	}
@@ -350,21 +347,45 @@ func hasReliabilityLedgerTable(gdb *gorm.DB) bool {
 	return gdb != nil && gdb.Migrator().HasTable(&model.ReliabilityLedgerRecord{})
 }
 
-func safeSQLContext(ctx context.Context) context.Context {
+type ginSnapshotContext struct {
+	context.Context
+	keys map[string]any
+}
+
+func (c ginSnapshotContext) Value(key any) any {
+	if name, ok := key.(string); ok {
+		if val, exists := c.keys[name]; exists {
+			return val
+		}
+	}
+	return c.Context.Value(key)
+}
+
+// DetachGinContext snapshots Gin middleware metadata onto the underlying HTTP
+// request lifetime so SQL drivers, outbound HTTP transports, and child
+// context.WithValue wrappers never retain a pooled *gin.Context after ServeHTTP.
+func DetachGinContext(ctx context.Context) context.Context {
 	if ctx == nil {
 		return context.Background()
 	}
 	if ginCtx, ok := ctx.(*gin.Context); ok {
+		snapshot := ginCtx.Copy()
 		reqCtx := context.Background()
-		if ginCtx.Request != nil && ginCtx.Request.Context() != nil {
-			reqCtx = ginCtx.Request.Context()
+		if snapshot.Request != nil && snapshot.Request.Context() != nil {
+			reqCtx = snapshot.Request.Context()
 		}
 		if reqID := webRequestIDFromContext(ginCtx); reqID != "" {
-			reqCtx = utils.WithRequestID(reqCtx, reqID)
+			if _, hasTyped := utils.RequestID(reqCtx); !hasTyped {
+				reqCtx = utils.WithRequestID(reqCtx, reqID)
+			}
 		}
-		return reqCtx
+		return ginSnapshotContext{Context: reqCtx, keys: snapshot.Keys}
 	}
 	return ctx
+}
+
+func safeSQLContext(ctx context.Context) context.Context {
+	return DetachGinContext(ctx)
 }
 
 func isReliabilityRetryableTxErr(err error) bool {

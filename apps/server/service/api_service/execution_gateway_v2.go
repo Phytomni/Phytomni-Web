@@ -397,6 +397,7 @@ func (ps *Service) OpenExecutionTargetContentWithQueryV2(
 	username, executionID, kind, targetID string,
 	query rxBot.ClaimEvidenceContentQuery,
 ) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, error) {
+	ctx = DetachGinContext(ctx)
 	if err := validateClaimEvidenceContentQuery(query); err != nil {
 		return nil, rxBot.ExecutionTargetContentMetadataV2{}, err
 	}

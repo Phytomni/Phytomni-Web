@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 
@@ -858,5 +860,98 @@ func TestReliabilityLedgerConcurrentUpsertAndCallbackSafety(t *testing.T) {
 	}
 	if len(cbRows) != 1 || cbRows[0].AttemptIndex != cbCount {
 		t.Fatalf("concurrent callbacks rows=%+v, want 1 row with attempt_index=%d", cbRows, cbCount)
+	}
+}
+
+func TestDetachGinContextPreventsWrappedGinPoolDataRace(t *testing.T) {
+	setupReliabilityLedgerTestDB(t)
+	prevMode := gin.Mode()
+	gin.SetMode(gin.TestMode)
+	t.Cleanup(func() { gin.SetMode(prevMode) })
+
+	deadline := time.Now().Add(time.Hour)
+	parent, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+
+	ginCtx, engine := gin.CreateTestContext(httptest.NewRecorder())
+	engine.ContextWithFallback = true
+	ginCtx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/conversations/0/messages", nil).WithContext(parent)
+	ginCtx.Set("username", "alice@example.com")
+	ginCtx.Set("user_id", int64(42))
+	ginCtx.Set("x-request-id", "req-gin-snapshot-1")
+
+	wrapped := WithReliabilityPipeline(
+		utils.WithRequestID(DetachGinContext(ginCtx), "req-gin-snapshot-1"),
+		ReliabilityPipelineV2,
+	)
+
+	if got := wrapped.Value("username"); got != "alice@example.com" {
+		t.Fatalf("username = %v, want alice@example.com", got)
+	}
+	if got := wrapped.Value("user_id"); got != int64(42) {
+		t.Fatalf("user_id = %v, want 42", got)
+	}
+	if got := wrapped.Value("x-request-id"); got != "req-gin-snapshot-1" {
+		t.Fatalf("x-request-id = %v, want req-gin-snapshot-1", got)
+	}
+	if id, ok := utils.RequestID(wrapped); !ok || id != "req-gin-snapshot-1" {
+		t.Fatalf("utils.RequestID = (%q, %v), want (req-gin-snapshot-1, true)", id, ok)
+	}
+	if got, ok := wrapped.Deadline(); !ok || !got.Equal(deadline) {
+		t.Fatalf("deadline = (%v, %v), want (%v, true)", got, ok, deadline)
+	}
+	if wrapped.Done() != parent.Done() {
+		t.Fatal("detached context lost parent request cancellation channel")
+	}
+
+	// Simulate Gin's sync.Pool reusing ginCtx concurrently while SQL queries
+	// execute with the wrapped context under -race.
+	var wg sync.WaitGroup
+	wg.Add(2)
+	errCh := make(chan error, 1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			ginCtx.Request = httptest.NewRequest(http.MethodPost, "/api/v1/conversations/0/messages", nil)
+			ginCtx.Set("username", fmt.Sprintf("other-%d@example.com", i))
+			ginCtx.Set("user_id", int64(100+i))
+			ginCtx.Set("x-request-id", fmt.Sprintf("req-reused-%d", i))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			if err := RecordReliabilityEntryRejection(wrapped, ReliabilityEntryRejectionInput{
+				WebRequestID:      fmt.Sprintf("req-gin-race-%d", i),
+				ExecutionID:       fmt.Sprintf("turn-gin-race-%d", i),
+				Pipeline:          ReliabilityPipelineV2,
+				Mode:              "instant",
+				RequestedTool:     "KnowledgeAgent",
+				EntryRejectReason: "gateway_disabled",
+				ErrorCode:         "gateway_disabled",
+			}); err != nil {
+				errCh <- err
+				return
+			}
+			var count int64
+			if err := model.DB(wrapped).Model(&model.ReliabilityLedgerRecord{}).Count(&count).Error; err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		if err != nil {
+			t.Fatalf("wrapped detached context SQL failed: %v", err)
+		}
+	}
+	if got := wrapped.Value("username"); got != "alice@example.com" {
+		t.Fatalf("username mutated after ginCtx reuse: got %v, want alice@example.com", got)
+	}
+	cancel()
+	if !errors.Is(wrapped.Err(), context.Canceled) {
+		t.Fatalf("wrapped.Err() = %v, want context.Canceled", wrapped.Err())
 	}
 }

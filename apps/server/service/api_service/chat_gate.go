@@ -267,6 +267,7 @@ func (ps *Service) CheckRemoteProductAllowed(ctx context.Context, email, tool st
 // contract only for a new key; an accepted retry therefore cannot be revoked by
 // later catalog drift. The private context key cannot be supplied by a browser.
 func (ps *Service) AdmitRemoteProduct(ctx context.Context, email, tool string) (context.Context, error) {
+	ctx = DetachGinContext(ctx)
 	admission, err := ps.checkRemoteProductAccess(ctx, email, tool)
 	if err != nil {
 		return ctx, err
@@ -290,6 +291,7 @@ func (ps *Service) CompleteRemoteProductAdmission(
 	email string,
 	tool string,
 ) (context.Context, RemoteProductInputLimits, error) {
+	ctx = DetachGinContext(ctx)
 	admission, ok := remoteProductAdmissionFromContext(ctx, email, tool)
 	if !ok {
 		var err error
