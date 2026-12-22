@@ -680,5 +680,91 @@
         }
       ]
     }
+  },
+  "claim_evidence_reference_event": {
+    "schema_version": 2,
+    "event_id": "evt-c3-ref-1",
+    "execution_id": "exec-s5-001",
+    "seq": 8,
+    "type": "message.completed",
+    "status": "succeeded",
+    "occurred_at": "2026-12-22T00:00:00Z",
+    "source": "message",
+    "span_id": "span-root",
+    "parent_span_id": null,
+    "work_unit_id": null,
+    "attempt": 1,
+    "summary": {
+      "key": "message.completed",
+      "text": "Message completed"
+    },
+    "public_payload": {
+      "output_revision": 1,
+      "message_id": "msg-s5-001",
+      "source_message_id": "msg-s5-001",
+      "base_offset": 0,
+      "offset": 167,
+      "total_length": 167,
+      "chunk_index": 0,
+      "chunk_count": 1,
+      "content_sha256": "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880",
+      "text": "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice.",
+      "claim_evidence_state": "reference",
+      "claim_evidence_ref": {
+        "kind": "artifact",
+        "id": "art-s5-001",
+        "artifact_type": "claim_evidence",
+        "schema_version": 2,
+        "answer_identity": {
+          "kind": "v2",
+          "execution_id": "exec-s5-001",
+          "message_id": "msg-s5-001",
+          "output_revision": 1,
+          "answer_sha256": "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880"
+        },
+        "verification_id": "ver-s5-001",
+        "view_id": "view-s5-owner",
+        "claim_count": 6,
+        "row_count": 4,
+        "size_bytes": 6949,
+        "content_sha256": "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533"
+      }
+    },
+    "target": null,
+    "idempotency_key": "exec-s5-001:msg-s5-001:1:0:completed"
+  },
+  "claim_evidence_unavailable_event": {
+    "schema_version": 2,
+    "event_id": "evt-c3-unavail-1",
+    "execution_id": "exec-s5-001",
+    "seq": 8,
+    "type": "message.completed",
+    "status": "succeeded",
+    "occurred_at": "2026-12-22T00:00:00Z",
+    "source": "message",
+    "span_id": "span-root",
+    "parent_span_id": null,
+    "work_unit_id": null,
+    "attempt": 1,
+    "summary": {
+      "key": "message.completed",
+      "text": "Message completed"
+    },
+    "public_payload": {
+      "output_revision": 1,
+      "message_id": "msg-s5-001",
+      "source_message_id": "msg-s5-001",
+      "base_offset": 0,
+      "offset": 167,
+      "total_length": 167,
+      "chunk_index": 0,
+      "chunk_count": 1,
+      "content_sha256": "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880",
+      "text": "OsSYN1 boosts stem length [1]. OsSYN1 inhibits root growth. OsSYN1 binds OsSYN9 directly. OsSYN1 doubles yield [2]. OsSYN1 maps to locus LOC1. Background note on rice.",
+      "claim_evidence_state": "unavailable",
+      "claim_evidence_unavailable_reason": "artifact_expired"
+    },
+    "target": null,
+    "idempotency_key": "exec-s5-001:msg-s5-001:1:0:unavailable"
   }
 }

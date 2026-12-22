@@ -467,3 +467,78 @@ func TestExecutionRuntimeV2AcceptsAndValidatesClaimEvidence(t *testing.T) {
 		t.Fatal("combined text + claim_evidence exceeding MaxEventBytes was accepted")
 	}
 }
+
+func TestExecutionRuntimeV2ClaimEvidenceFixturesMatchSharedContract(t *testing.T) {
+	path := filepath.Join(
+		"..", "..", "..", "..", "docs", "reference",
+		"execution-runtime.v2.fixtures.json",
+	)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read shared execution runtime fixture: %v", err)
+	}
+	var fixtures map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fixtures); err != nil {
+		t.Fatalf("decode shared execution runtime fixture: %v", err)
+	}
+
+	rawRefEvent, ok := fixtures["claim_evidence_reference_event"]
+	if !ok || len(bytes.TrimSpace(rawRefEvent)) == 0 {
+		t.Fatal("shared fixture missing claim_evidence_reference_event")
+	}
+	if err := validateRawExecutionClaimEvidenceRefV2(rawRefEvent); err != nil {
+		t.Fatalf("raw claim_evidence_reference_event failed strict C3 check: %v", err)
+	}
+	var refEvent ExecutionEventV2
+	if err := json.Unmarshal(rawRefEvent, &refEvent); err != nil {
+		t.Fatalf("unmarshal claim_evidence_reference_event: %v", err)
+	}
+	if err := validateExecutionEventV2(refEvent, refEvent.ExecutionID); err != nil {
+		t.Fatalf("validateExecutionEventV2(claim_evidence_reference_event): %v", err)
+	}
+	if _, hasInline := refEvent.PublicPayload["claim_evidence"]; hasInline {
+		t.Fatal("claim_evidence_reference_event must not embed inline claim_evidence")
+	}
+	refState, err := ExtractExecutionClaimEvidenceStateV2(refEvent)
+	if err != nil || refState == nil || refState.State != citation.C3DeliveryReference || refState.Ref == nil {
+		t.Fatalf("unexpected reference C3 state: state=%#v err=%v", refState, err)
+	}
+	if refState.Ref.ID != "art-s5-001" ||
+		refState.Ref.VerificationID != "ver-s5-001" ||
+		refState.Ref.AnswerIdentity.Kind != "v2" ||
+		refState.Ref.AnswerIdentity.ExecutionID != "exec-s5-001" ||
+		refState.Ref.AnswerIdentity.MessageID != "msg-s5-001" ||
+		refState.Ref.AnswerIdentity.OutputRevision == nil ||
+		*refState.Ref.AnswerIdentity.OutputRevision != 1 ||
+		refState.Ref.ClaimCount != 6 ||
+		refState.Ref.RowCount != 4 ||
+		refState.Ref.SizeBytes != 6949 {
+		t.Fatalf("unexpected claim_evidence_ref fields: %#v", refState.Ref)
+	}
+
+	rawUnavailableEvent, ok := fixtures["claim_evidence_unavailable_event"]
+	if !ok || len(bytes.TrimSpace(rawUnavailableEvent)) == 0 {
+		t.Fatal("shared fixture missing claim_evidence_unavailable_event")
+	}
+	var unavailableEvent ExecutionEventV2
+	if err := json.Unmarshal(rawUnavailableEvent, &unavailableEvent); err != nil {
+		t.Fatalf("unmarshal claim_evidence_unavailable_event: %v", err)
+	}
+	if err := validateExecutionEventV2(unavailableEvent, unavailableEvent.ExecutionID); err != nil {
+		t.Fatalf("validateExecutionEventV2(claim_evidence_unavailable_event): %v", err)
+	}
+	if _, hasInline := unavailableEvent.PublicPayload["claim_evidence"]; hasInline {
+		t.Fatal("claim_evidence_unavailable_event must not embed inline claim_evidence")
+	}
+	if _, hasRef := unavailableEvent.PublicPayload["claim_evidence_ref"]; hasRef {
+		t.Fatal("claim_evidence_unavailable_event must not include claim_evidence_ref")
+	}
+	unavailableState, err := ExtractExecutionClaimEvidenceStateV2(unavailableEvent)
+	if err != nil || unavailableState == nil ||
+		unavailableState.State != citation.C3DeliveryUnavailable ||
+		unavailableState.Ref != nil ||
+		unavailableState.UnavailableReason == nil ||
+		*unavailableState.UnavailableReason != "artifact_expired" {
+		t.Fatalf("unexpected unavailable C3 state: state=%#v err=%v", unavailableState, err)
+	}
+}

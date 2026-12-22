@@ -1169,4 +1169,67 @@ describe("execution run reducer", () => {
       expect(decodeExecutionTraceResolution(raw)).toMatchObject({ ok: false });
     }
   );
+
+  it("decodes shared C3 v2 message.completed reference and unavailable fixtures", () => {
+    const shared = runtimeFixtures as Record<string, unknown>;
+    const rawRef = shared.claim_evidence_reference_event;
+    const rawUnavailable = shared.claim_evidence_unavailable_event;
+    expect(rawRef).toBeDefined();
+    expect(rawUnavailable).toBeDefined();
+
+    const refDecoded = decodeExecutionEvent(rawRef);
+    expect(refDecoded.ok).toBe(true);
+    if (!refDecoded.ok) return;
+    expect(refDecoded.value.payload).not.toHaveProperty("claim_evidence");
+    const baseState = {
+      ...createExecutionRunState("exec-s5-001", 2),
+      latestSeq: 7,
+    };
+    const refState = applyExecutionEvent(baseState, refDecoded.value);
+    expect(refState.outputCompleted).toBe(true);
+    expect(refState.outputRevision).toBe(1);
+    expect(refState.claimEvidenceV2).toMatchObject({
+      schema_version: 2,
+      output_revision: 1,
+      answer_sha256:
+        "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880",
+      delivery_state: "reference",
+      claim_evidence_ref: {
+        kind: "artifact",
+        id: "art-s5-001",
+        artifact_type: "claim_evidence",
+        schema_version: 2,
+        verification_id: "ver-s5-001",
+        view_id: "view-s5-owner",
+        claim_count: 6,
+        row_count: 4,
+        size_bytes: 6949,
+        content_sha256:
+          "de1ea2fa76ea3df1fe302cbcecc016e21a4c813f337ff6d52a6f0bf85a547533",
+      },
+    });
+
+    const unavailableDecoded = decodeExecutionEvent(rawUnavailable);
+    expect(unavailableDecoded.ok).toBe(true);
+    if (!unavailableDecoded.ok) return;
+    expect(unavailableDecoded.value.payload).not.toHaveProperty(
+      "claim_evidence"
+    );
+    expect(unavailableDecoded.value.payload).not.toHaveProperty(
+      "claim_evidence_ref"
+    );
+    const unavailableState = applyExecutionEvent(
+      baseState,
+      unavailableDecoded.value
+    );
+    expect(unavailableState.outputCompleted).toBe(true);
+    expect(unavailableState.claimEvidenceV2).toEqual({
+      schema_version: 2,
+      output_revision: 1,
+      answer_sha256:
+        "cf703ae987fb29ce68f0f60d45c02627f9312f92c5fc059d7438ab61f2c0a880",
+      delivery_state: "unavailable",
+      unavailable_reason: "artifact_expired",
+    });
+  });
 });

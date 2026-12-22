@@ -296,3 +296,144 @@ Do not translate `reconcile` to legacy dead-letter/failed state, copy a Bot
 answer into legacy aggregate tables, clear correlation fields, or drop the
 additive columns. Bot rollback is last and is forbidden while a Web
 `reconcile` row can still refer to an admitted Bot execution.
+
+## Claim-Evidence Verification (C3 v2)
+
+Execution V2 carries claim-evidence verification state by reference rather than
+embedding claim or evidence rows in durable message events. Synthetic reference
+and unavailable event examples are maintained in
+`execution-runtime.v2.fixtures.json` under `claim_evidence_reference_event` and
+`claim_evidence_unavailable_event` without altering existing fixture keys.
+
+### Message payload fields
+
+On the final chunk (`chunk_index == chunk_count - 1`) of `message.snapshot` or
+`message.completed`, `public_payload` may carry the closed C3 v2 fields:
+
+- `claim_evidence_state`: `"reference"` or `"unavailable"`. Mixing C3 v2 fields
+  with legacy inline `claim_evidence` rows is rejected fail-closed.
+- `claim_evidence_ref`: required when `claim_evidence_state` is `"reference"`
+  and forbidden otherwise. It must contain `kind: "artifact"`,
+  `artifact_type: "claim_evidence"`, `schema_version: 2`, `id`,
+  `verification_id`, `view_id`, `claim_count`, `row_count`, `size_bytes`,
+  `content_sha256`, and a V2 `answer_identity` matching the exact
+  `(execution_id, message_id, output_revision, answer_sha256)` tuple of the
+  message chunk.
+- `claim_evidence_unavailable_reason`: required when `claim_evidence_state` is
+  `"unavailable"` and forbidden otherwise. It is a non-blank sanitized public
+  string of at most 256 characters.
+
+Execution V2 message events never inline claim or evidence rows under C3 v2.
+Malformed references, duplicate JSON keys, missing required fields, non-final
+chunk placement, or identity mismatches fail closed at the Go and browser
+decoders.
+
+### Authenticated Web proxy and export routes
+
+All browser claim-evidence reads require an authenticated owner session; there
+is no anonymous entry point, and unknown or foreign owners receive `404`.
+
+- `GET /api/v1/executions/:execution_id/targets/:kind/:target_id/content`
+  proxies authorized artifact content from Bot after re-checking execution
+  ownership and permissions.
+  - Query parameters for paged C3 v2 reads (`kind` must be `artifact`):
+    `view=inventory|detail|renew`, `claim_id`, `cursor` (at most 1,024
+    characters), and `page_size` (`1`–`200`). `inventory` forbids `claim_id`;
+    `detail` requires `claim_id` (at most 128 characters); `renew` forbids
+    paging parameters.
+  - Omitting `view` streams the raw artifact bounded to the verified bundle size
+    with `Content-Disposition: attachment` and propagates
+    `X-Claim-Evidence-Sha256` and `X-Claim-Evidence-View-Id` when present.
+  - Paged and renewal JSON responses are capped at 2 MiB (`2,097,152` bytes),
+    verified against `X-Claim-Evidence-Sha256` and `X-Claim-Evidence-View-Id`
+    headers before returning, and served with `Cache-Control: private, no-store`
+    and `X-Content-Type-Options: nosniff`. Missing or mismatched headers fail
+    closed with `502`.
+  - Upstream `400`, `403`, `404`, `409`, `410`, and `422` errors are preserved
+    without exposing internal details: `403` (authorization changed), `409`
+    (conflict), and `410` (expired or revoked view) trigger client-side view
+    renewal or cache eviction scoped strictly to the matching non-aborted
+    `(accountScope, chatId, executionId, artifactId, viewId)` tuple.
+- `GET /api/v1/executions/:execution_id/claim-evidence/export` streams a
+  controlled UTF-8 JSONL export (`application/x-ndjson; charset=utf-8`,
+  `filename="claim-evidence-export.jsonl"`, `Cache-Control: private, no-store`,
+  `X-Content-Type-Options: nosniff`, `X-Accel-Buffering: no`).
+  - Query parameters: `scope=both|stream|history` (defaults to `both`) and
+    optional non-negative `output_revision`.
+  - Each record keeps its independent `provenance_scope` (`stream` or
+    `history`) and emits canonical `header`, optional `claim` and `evidence`
+    lines, and a closing `end` line. Legacy or uncollected records emit
+    `bundle_state: "unverified"` with explicit reasons such as
+    `legacy_not_collected`, `stale_verification_record`, or
+    `newer_revision_missing_verification`.
+  - Snapshot validation runs fail-closed before HTTP `200` is sent, checking
+    request context liveness, owner authorization, strict schema, and preflight
+    invariants. Raw canonical bundle references spool lazily up to 64 MiB
+    (`67,108,864` bytes) without buffering the full bundle in memory; any
+    mid-stream integrity mismatch, read error, or cancellation aborts without
+    writing a closing `end` line.
+
+### Query verification forwarding
+
+`POST /api/v1/conversations/:id/messages` and
+`POST /api/v1/agent-products/:tool/runs` accept an optional bounded multipart
+form field named `verification` (at most 64 KiB JSON), validated strictly before
+dispatch:
+
+- Supported Agents are `knowledge`, `brief_gene`, and `review` (plus the
+  private `expert-router` pre-route sentinel); uncovered Agents reject
+  `verification` controls with `400`.
+- Initial verification requests carry `mode` (`"auto"`, `"all"`, or
+  `"selected"` with targets) and an independent `supplement` boolean flag.
+- Recheck requests set `request_kind: "recheck"` with `recheck_of` referencing a
+  prior `verification_id`. An empty query string is permitted strictly on
+  `recheck`; mixing `query`, attachments, `gene_id`, `to_id`, `species_code`,
+  non-`off` `interop_mode`, or `interop_targets` is rejected. Web forwards
+  strictly `{"verification"}` (plus `locale` when `en-US` or `zh-CN`).
+- `brief_gene` forwards `verification` as a structured sibling field without
+  splicing options into `user_query` or mutating BriefGene identifiers. Changing
+  the verification scope changes the execution command fingerprint.
+
+### Ordering, disclosure, draft approval, and large downloads
+
+- **Revision monotonicity (S20):** Late older revisions are preserved in
+  journal/history order without overwriting the active newer revision. Same
+  revision conflicting C3 v2 records fail closed (`degraded` delivery in the
+  browser reducer; projector conflict error server-side). When a newer output
+  revision arrives without `claim_evidence_state`, the projector clears stale
+  persisted `claim_evidence_json` and `target_json`, and the browser clears
+  stale `claimEvidenceV2`, `claimEvidenceEnvelope`, and
+  `claimEvidenceVerifying` state. Export marks an older persisted record under a
+  newer message revision as `stale_verification_record`, and a newer final
+  stream revision lacking C3 v2 state as `newer_revision_missing_verification`.
+- **D32 dual-state disclosure:** When `verification_status` is `"complete"` yet
+  original citations remain `inaccessible`, the UI keeps the verification
+  status visible alongside the inaccessible-original count and reasons rather
+  than hiding those gaps.
+- **E2 text-only version-bound draft approval:** Pre-approval verification
+  status and gaps are surfaced alongside the draft. Approval binds strictly to
+  the reviewed text version via `expected_answer_sha256`,
+  `expected_verification_id`, and `expected_draft_revision`.
+- **Full-bundle integrity (>1 MiB downloads):** Server-side inline resolution
+  (`ResolveClaimEvidence`) caps bundles at 1 MiB (`1,048,576` bytes). Bundles
+  larger than 1 MiB download through the authenticated `content` proxy bounded
+  to `ref.size_bytes`; the browser verifies `X-Claim-Evidence-Sha256`,
+  `X-Claim-Evidence-View-Id`, exact byte length, and the full-bundle SHA-256
+  digest before saving the file.
+
+### Zero-DDL persistence and rollback semantics
+
+C3 v2 reuses the existing Runtime V2 `claim_evidence_json`, `target_json`,
+`projection_json`, and `event_json` columns with zero relational table, column,
+or DDL migration changes. Rolling back Web leaves those columns and rows intact:
+older records without C3 v2 envelopes continue to read as unverified history
+(`legacy_not_collected`), while unavailable bundles surface
+`claim_evidence_state: "unavailable"` with a sanitized reason.
+
+### Verification boundary
+
+Offline contract, fixture, unit, and handler checks validate Web decoders,
+forwarding rules, proxy headers, export framing, and UI guards against synthetic
+fixtures. Live Bot+Web integration, MySQL migration/rollback drills, staging
+canaries, and production acceptance remain external pending checks and are not
+marked complete by this document.
