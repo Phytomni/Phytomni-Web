@@ -661,6 +661,7 @@ export function buildClaimEvidenceEntryKey(
                   type="button"
                   class="claim-v2-btn"
                   data-testid="claim-detail-load-more"
+                  :disabled="detailLoading"
                   @click="loadMoreDetail(claim.claim_id)"
                 >
                   {{ $t("chat.claimEvidence.loadMore") }}
@@ -675,6 +676,7 @@ export function buildClaimEvidenceEntryKey(
           type="button"
           class="claim-v2-btn"
           data-testid="claim-inventory-load-more"
+          :disabled="inventoryLoading"
           @click="loadMoreInventory"
         >
           {{ $t("chat.claimEvidence.loadMore") }}
@@ -957,15 +959,79 @@ const downloadState = ref<"idle" | "loading" | "complete" | "failed">("idle");
 const downloadErrorReason = ref("");
 
 let disposed = false;
-let loadGen = 0;
-let activeController: AbortController | null = null;
+let scopeGen = 0;
+let inventoryGen = 0;
+let detailGen = 0;
+let downloadGen = 0;
+let inventoryController: AbortController | null = null;
+let detailController: AbortController | null = null;
+let downloadController: AbortController | null = null;
 let lastRefSnapshot: EvidenceRef | null = null;
 
-function beginGeneration(): { gen: number; signal: AbortSignal } {
-  activeController?.abort();
-  activeController = new AbortController();
-  loadGen += 1;
-  return { gen: loadGen, signal: activeController.signal };
+type RequestLane = "inventory" | "detail" | "download";
+
+function abortAllLanes(): void {
+  scopeGen += 1;
+  inventoryGen += 1;
+  detailGen += 1;
+  downloadGen += 1;
+  inventoryController?.abort();
+  inventoryController = null;
+  detailController?.abort();
+  detailController = null;
+  downloadController?.abort();
+  downloadController = null;
+}
+
+function laneGenFor(lane: RequestLane): number {
+  if (lane === "inventory") return inventoryGen;
+  if (lane === "detail") return detailGen;
+  return downloadGen;
+}
+
+function beginInventoryGeneration(): {
+  scope: number;
+  gen: number;
+  signal: AbortSignal;
+} {
+  inventoryController?.abort();
+  inventoryController = new AbortController();
+  inventoryGen += 1;
+  return {
+    scope: scopeGen,
+    gen: inventoryGen,
+    signal: inventoryController.signal,
+  };
+}
+
+function beginDetailGeneration(): {
+  scope: number;
+  gen: number;
+  signal: AbortSignal;
+} {
+  detailController?.abort();
+  detailController = new AbortController();
+  detailGen += 1;
+  return {
+    scope: scopeGen,
+    gen: detailGen,
+    signal: detailController.signal,
+  };
+}
+
+function beginDownloadGeneration(): {
+  scope: number;
+  gen: number;
+  signal: AbortSignal;
+} {
+  downloadController?.abort();
+  downloadController = new AbortController();
+  downloadGen += 1;
+  return {
+    scope: scopeGen,
+    gen: downloadGen,
+    signal: downloadController.signal,
+  };
 }
 
 function isSameRef(
@@ -1211,30 +1277,41 @@ function cacheScopeForRef(
 
 async function handleAccessRevoked(
   sourceRef: EvidenceRef,
-  gen: number,
-  signal: AbortSignal
+  expectedScope: number,
+  lane: RequestLane,
+  expectedLaneGen: number
 ): Promise<void> {
+  if (
+    disposed ||
+    expectedScope !== scopeGen ||
+    expectedLaneGen !== laneGenFor(lane) ||
+    !isSameRef(activeRef.value, sourceRef)
+  ) {
+    return;
+  }
   clearClaimEvidenceCache(
     cacheScopeForRef(sourceRef, props.accountScope, props.chatId)
   );
-  if (disposed || gen !== loadGen) return;
+  abortAllLanes();
   clearLocalV2State();
+  const ctx = beginInventoryGeneration();
   try {
     const renewed = await renewClaimView(sourceRef, {
       accountScope: props.accountScope,
       chatId: props.chatId,
-      signal,
+      signal: ctx.signal,
     });
-    if (disposed || gen !== loadGen) return;
+    if (disposed || ctx.scope !== scopeGen || ctx.gen !== inventoryGen) return;
     renewalNotice.value = {
       count: renewed.redacted_material_count,
       reasons: renewed.missing_material_reasons,
     };
     activeRef.value = renewed.claim_evidence_ref;
     lastRefSnapshot = renewed.claim_evidence_ref;
-    await loadInventoryPage(null, 0, false, gen, signal);
+    await loadInventoryPage(null, 0, false, ctx.scope, ctx.gen, ctx.signal);
   } catch {
-    if (disposed || gen !== loadGen) return;
+    if (disposed || ctx.scope !== scopeGen || ctx.gen !== inventoryGen) return;
+    if (ctx.signal.aborted) return;
     errorMessage.value = t("chat.claimEvidence.loadInventoryError");
   }
 }
@@ -1243,15 +1320,18 @@ async function loadInventoryPage(
   cursor: string | null,
   expectedOffset: number,
   append: boolean,
+  scopeOverride?: number,
   genOverride?: number,
   signalOverride?: AbortSignal
 ): Promise<void> {
   const refValue = activeRef.value;
   if (!refValue || refValue.answer_identity.kind !== "v2") return;
   const ctx =
-    genOverride !== undefined && signalOverride !== undefined
-      ? { gen: genOverride, signal: signalOverride }
-      : beginGeneration();
+    scopeOverride !== undefined &&
+    genOverride !== undefined &&
+    signalOverride !== undefined
+      ? { scope: scopeOverride, gen: genOverride, signal: signalOverride }
+      : beginInventoryGeneration();
   inventoryLoading.value = !append;
   try {
     const page = await loadClaimPage(refValue, null, cursor, {
@@ -1262,10 +1342,12 @@ async function loadInventoryPage(
     });
     if (
       disposed ||
-      ctx.gen !== loadGen ||
+      ctx.scope !== scopeGen ||
+      ctx.gen !== inventoryGen ||
       !isSameRef(activeRef.value, refValue)
-    )
+    ) {
       return;
+    }
     const nextItems = page.items as ClaimInventoryItem[];
     inventoryItems.value = append
       ? [...inventoryItems.value, ...nextItems]
@@ -1274,14 +1356,21 @@ async function loadInventoryPage(
     inventoryNextCursor.value = page.next_cursor;
     errorMessage.value = "";
   } catch (err) {
-    if (disposed || ctx.gen !== loadGen) return;
+    if (
+      disposed ||
+      ctx.scope !== scopeGen ||
+      ctx.gen !== inventoryGen ||
+      ctx.signal.aborted
+    ) {
+      return;
+    }
     if (err instanceof ClaimEvidenceAccessError && err.needsRenewal) {
-      await handleAccessRevoked(refValue, ctx.gen, ctx.signal);
+      await handleAccessRevoked(refValue, ctx.scope, "inventory", ctx.gen);
       return;
     }
     errorMessage.value = t("chat.claimEvidence.loadInventoryError");
   } finally {
-    if (!disposed && ctx.gen === loadGen) {
+    if (!disposed && ctx.scope === scopeGen && ctx.gen === inventoryGen) {
       inventoryLoading.value = false;
     }
   }
@@ -1304,7 +1393,7 @@ async function loadDetailPage(
 ): Promise<void> {
   const refValue = activeRef.value;
   if (!refValue || refValue.answer_identity.kind !== "v2") return;
-  const ctx = beginGeneration();
+  const ctx = beginDetailGeneration();
   detailLoading.value = !append;
   try {
     const page = await loadClaimPage(refValue, claimId, cursor, {
@@ -1315,10 +1404,12 @@ async function loadDetailPage(
     });
     if (
       disposed ||
-      ctx.gen !== loadGen ||
+      ctx.scope !== scopeGen ||
+      ctx.gen !== detailGen ||
       !isSameRef(activeRef.value, refValue)
-    )
+    ) {
       return;
+    }
     const existing = append ? (detailRowsByClaim.value[claimId] ?? []) : [];
     detailRowsByClaim.value = {
       ...detailRowsByClaim.value,
@@ -1334,14 +1425,21 @@ async function loadDetailPage(
     };
     errorMessage.value = "";
   } catch (err) {
-    if (disposed || ctx.gen !== loadGen) return;
+    if (
+      disposed ||
+      ctx.scope !== scopeGen ||
+      ctx.gen !== detailGen ||
+      ctx.signal.aborted
+    ) {
+      return;
+    }
     if (err instanceof ClaimEvidenceAccessError && err.needsRenewal) {
-      await handleAccessRevoked(refValue, ctx.gen, ctx.signal);
+      await handleAccessRevoked(refValue, ctx.scope, "detail", ctx.gen);
       return;
     }
     errorMessage.value = t("chat.claimEvidence.loadDetailError");
   } finally {
-    if (!disposed && ctx.gen === loadGen) {
+    if (!disposed && ctx.scope === scopeGen && ctx.gen === detailGen) {
       detailLoading.value = false;
     }
   }
@@ -1379,7 +1477,7 @@ async function loadMoreDetail(claimId: string): Promise<void> {
 async function handleDownloadBundle(): Promise<void> {
   const refValue = activeRef.value;
   if (!refValue || refValue.answer_identity.kind !== "v2") return;
-  const ctx = beginGeneration();
+  const ctx = beginDownloadGeneration();
   downloadState.value = "loading";
   downloadErrorReason.value = "";
   try {
@@ -1390,18 +1488,26 @@ async function handleDownloadBundle(): Promise<void> {
     });
     if (
       disposed ||
-      ctx.gen !== loadGen ||
+      ctx.scope !== scopeGen ||
+      ctx.gen !== downloadGen ||
       !isSameRef(activeRef.value, refValue)
-    )
+    ) {
       return;
+    }
     downloadState.value = "complete";
   } catch (err) {
     if (
       disposed ||
-      ctx.gen !== loadGen ||
+      ctx.scope !== scopeGen ||
+      ctx.gen !== downloadGen ||
       !isSameRef(activeRef.value, refValue)
-    )
+    ) {
       return;
+    }
+    if (ctx.signal.aborted) {
+      downloadState.value = "idle";
+      return;
+    }
     downloadState.value = "failed";
     downloadErrorReason.value =
       err instanceof Error ? err.message : "verification_failed";
@@ -1484,7 +1590,7 @@ watch(
         cacheScopeForRef(lastRefSnapshot, prevAccountScope, prevChatId)
       );
     }
-    beginGeneration();
+    abortAllLanes();
     hydrateFromProps();
   },
   { immediate: true }
@@ -1492,7 +1598,7 @@ watch(
 
 onBeforeUnmount(() => {
   disposed = true;
-  activeController?.abort();
+  abortAllLanes();
   if (activeRef.value) {
     clearClaimEvidenceCache(
       cacheScopeForRef(activeRef.value, props.accountScope, props.chatId)

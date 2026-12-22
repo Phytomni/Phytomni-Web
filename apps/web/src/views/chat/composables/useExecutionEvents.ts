@@ -21,6 +21,8 @@ import {
 import {
   c3MessageRecordEqual,
   decodeClaimEvidenceDeliveryEnvelope,
+  parseStrictC3Json,
+  verifyInlineClaimEvidenceEnvelope,
   type C3MessageClaimEvidenceRecord,
   type ClaimEvidenceDeliveryEnvelope,
 } from "@/utils/claim-evidence-v2";
@@ -121,6 +123,19 @@ export type ParsedExecutionSSE =
   | { type: "heartbeat" }
   | { type: "invalid"; reason: string };
 
+function envelopeRevisionFallback(
+  envelope: ClaimEvidenceDeliveryEnvelope | undefined
+): number | undefined {
+  if (!envelope) return undefined;
+  if (envelope.claim_evidence_ref?.answer_identity.kind === "v2") {
+    return envelope.claim_evidence_ref.answer_identity.output_revision;
+  }
+  if (envelope.bundle?.answer_identity.kind === "v2") {
+    return envelope.bundle.answer_identity.output_revision;
+  }
+  return undefined;
+}
+
 export function parseExecutionSSEFrame(frame: string): ParsedExecutionSSE {
   let eventName = "message";
   const dataLines: string[] = [];
@@ -133,9 +148,10 @@ export function parseExecutionSSEFrame(frame: string): ParsedExecutionSSE {
   }
   if (dataLines.length === 0) return { type: "heartbeat" };
   if (eventName === "execution_gap") return { type: "gap" };
+  const rawData = dataLines.join("\n");
   let value: unknown;
   try {
-    value = JSON.parse(dataLines.join("\n")) as unknown;
+    value = JSON.parse(rawData) as unknown;
   } catch {
     return { type: "invalid", reason: "invalid_stream_json" };
   }
@@ -199,7 +215,28 @@ export function parseExecutionSSEFrame(frame: string): ParsedExecutionSSE {
       record.value !== null &&
       !Array.isArray(record.value)
     ) {
-      const frameValue = record.value as Record<string, unknown>;
+      let strictRecord: Record<string, unknown>;
+      try {
+        const strictValue = parseStrictC3Json(rawData);
+        if (
+          typeof strictValue !== "object" ||
+          strictValue === null ||
+          Array.isArray(strictValue)
+        ) {
+          return { type: "invalid", reason: "invalid_claim_evidence" };
+        }
+        strictRecord = strictValue as Record<string, unknown>;
+      } catch {
+        return { type: "invalid", reason: "invalid_claim_evidence" };
+      }
+      if (
+        typeof strictRecord.value !== "object" ||
+        strictRecord.value === null ||
+        Array.isArray(strictRecord.value)
+      ) {
+        return { type: "invalid", reason: "invalid_claim_evidence" };
+      }
+      const frameValue = strictRecord.value as Record<string, unknown>;
       const frameRevision =
         typeof frameValue.output_revision === "number" &&
         Number.isSafeInteger(frameValue.output_revision) &&
@@ -213,15 +250,18 @@ export function parseExecutionSSEFrame(frame: string): ParsedExecutionSSE {
         }
         const decodedEnvelope =
           decodeClaimEvidenceDeliveryEnvelope(envelopeInput);
-        return decodedEnvelope.ok
-          ? {
-              type: "claim_evidence_v2_envelope",
-              envelope: decodedEnvelope.value,
-              ...(frameRevision === undefined
-                ? {}
-                : { outputRevision: frameRevision }),
-            }
-          : { type: "invalid", reason: "invalid_claim_evidence" };
+        if (!decodedEnvelope.ok) {
+          return { type: "invalid", reason: "invalid_claim_evidence" };
+        }
+        const resolvedRevision =
+          frameRevision ?? envelopeRevisionFallback(decodedEnvelope.value);
+        return {
+          type: "claim_evidence_v2_envelope",
+          envelope: decodedEnvelope.value,
+          ...(resolvedRevision === undefined
+            ? {}
+            : { outputRevision: resolvedRevision }),
+        };
       }
       if (
         frameValue.status === "running" ||
@@ -435,12 +475,19 @@ export function useExecutionEvents(options: {
     const effectiveOutputRevision = hasNewerContent
       ? run.outputRevision
       : currentRevision;
+    const resolvedEnvelopeRevision =
+      run.claimEvidenceRevision ??
+      envelopeRevisionFallback(run.claimEvidenceEnvelope);
     const envelopeFresh =
-      run.claimEvidenceRevision === undefined ||
-      run.claimEvidenceRevision >= effectiveOutputRevision;
+      resolvedEnvelopeRevision === undefined ||
+      resolvedEnvelopeRevision >= effectiveOutputRevision;
     const clearClaimEvidenceEnvelopeField =
       hasNewerContent &&
       Boolean(current.claim_evidence_envelope) &&
+      !envelopeFresh;
+    const clearClaimEvidenceVerifyingField =
+      hasNewerContent &&
+      current.claim_evidence_verifying !== undefined &&
       !envelopeFresh;
     const table =
       event?.kind === "message.completed"
@@ -496,6 +543,9 @@ export function useExecutionEvents(options: {
     }
     if (clearClaimEvidenceEnvelopeField) {
       delete nextMessage.claim_evidence_envelope;
+    }
+    if (clearClaimEvidenceVerifyingField) {
+      delete nextMessage.claim_evidence_verifying;
     }
     messages.splice(index, 1, nextMessage);
   }
@@ -739,14 +789,25 @@ export function useExecutionEvents(options: {
                 continue;
               }
               if (parsed.type === "claim_evidence_v2_envelope") {
+                if (parsed.envelope.delivery_state === "inline") {
+                  const verified = await verifyInlineClaimEvidenceEnvelope(
+                    parsed.envelope
+                  );
+                  if (!verified.ok || controller.signal.aborted) {
+                    continue;
+                  }
+                }
                 const current = withStreamContact(
                   liveState.executionRuns[executionId] ??
                     createExecutionRunState(executionId, 2)
                 );
+                const incomingRev =
+                  parsed.outputRevision ??
+                  envelopeRevisionFallback(parsed.envelope);
                 if (
-                  parsed.outputRevision !== undefined &&
+                  incomingRev !== undefined &&
                   current.claimEvidenceRevision !== undefined &&
-                  parsed.outputRevision < current.claimEvidenceRevision
+                  incomingRev < current.claimEvidenceRevision
                 ) {
                   continue;
                 }
@@ -754,9 +815,9 @@ export function useExecutionEvents(options: {
                   ...current,
                   claimEvidenceEnvelope: parsed.envelope,
                   claimEvidenceVerifying: false,
-                  ...(parsed.outputRevision === undefined
+                  ...(incomingRev === undefined
                     ? {}
-                    : { claimEvidenceRevision: parsed.outputRevision }),
+                    : { claimEvidenceRevision: incomingRev }),
                 });
                 continue;
               }

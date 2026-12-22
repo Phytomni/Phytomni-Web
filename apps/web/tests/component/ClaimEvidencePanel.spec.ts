@@ -1283,5 +1283,315 @@ describe("ClaimEvidencePanel", () => {
       wrapper.unmount();
       expect(getClaimEvidenceCacheSize()).toBe(0);
     });
+
+    it("keeps download, inventory, and detail lanes independent and ignores stale 403 before evicting the new scope cache", async () => {
+      const bundlePayload = JSON.stringify({ schema_version: 2, ok: true });
+      const bundleBytes = new TextEncoder().encode(bundlePayload);
+      const bundleSha = await sha256HexForTest(bundleBytes);
+      const makeLaneRef = (id: string, outputRevision: number) => ({
+        kind: "artifact",
+        id,
+        artifact_type: "claim_evidence",
+        schema_version: 2,
+        answer_identity: {
+          kind: "v2",
+          execution_id: "exec-lanes",
+          message_id: "msg-lanes",
+          output_revision: outputRevision,
+          answer_sha256: answerSha,
+        },
+        verification_id: "ver-lanes",
+        view_id: `view-${id}`,
+        claim_count: 1,
+        row_count: 1,
+        size_bytes: bundleBytes.byteLength,
+        content_sha256: bundleSha,
+      });
+      const ref1 = makeLaneRef("art-lane-1", 1);
+      const ref2 = makeLaneRef("art-lane-2", 2);
+      const inv1 = await sealPageForTest({
+        schema_version: 2,
+        view: "inventory",
+        claim_id: null,
+        answer_identity: ref1.answer_identity,
+        verification_id: ref1.verification_id,
+        content_sha256: ref1.content_sha256,
+        view_id: ref1.view_id,
+        offset: 0,
+        limit: 1,
+        total: 2,
+        items: [
+          {
+            claim_id: "claim-lane-1",
+            text: "Lane one claim.",
+            qualifiers: [],
+            in_target_scope: true,
+            scope_status: "in_scope",
+            check_status: "complete",
+            has_conflict: false,
+            incomplete_reason: null,
+            parent_binding: null,
+            occurrences: [
+              {
+                occurrence_id: "occ-lane-1",
+                quote: "Lane one claim.",
+                context: "Lane one claim.",
+                start: 0,
+                end: 15,
+                section_id: null,
+                candidate_locators: [],
+                original_citations: [],
+              },
+            ],
+          },
+        ],
+        next_cursor: "cur-lane-2",
+      });
+      const inv1More = await sealPageForTest({
+        ...inv1,
+        offset: 1,
+        items: [
+          {
+            claim_id: "claim-lane-2",
+            text: "Lane two claim.",
+            qualifiers: [],
+            in_target_scope: true,
+            scope_status: "in_scope",
+            check_status: "complete",
+            has_conflict: false,
+            incomplete_reason: null,
+            parent_binding: null,
+            occurrences: [
+              {
+                occurrence_id: "occ-lane-2",
+                quote: "Lane two claim.",
+                context: "Lane two claim.",
+                start: 0,
+                end: 15,
+                section_id: null,
+                candidate_locators: [],
+                original_citations: [],
+              },
+            ],
+          },
+        ],
+        next_cursor: null,
+      });
+      delete (inv1More as Record<string, unknown>).page_sha256;
+      const sealedInv1More = await sealPageForTest(inv1More);
+
+      const inv2 = await sealPageForTest({
+        schema_version: 2,
+        view: "inventory",
+        claim_id: null,
+        answer_identity: ref2.answer_identity,
+        verification_id: ref2.verification_id,
+        content_sha256: ref2.content_sha256,
+        view_id: ref2.view_id,
+        offset: 0,
+        limit: 10,
+        total: 1,
+        items: [
+          {
+            claim_id: "claim-lane-r2",
+            text: "Ref two claim.",
+            qualifiers: [],
+            in_target_scope: true,
+            scope_status: "in_scope",
+            check_status: "complete",
+            has_conflict: false,
+            incomplete_reason: null,
+            parent_binding: null,
+            occurrences: [
+              {
+                occurrence_id: "occ-lane-r2",
+                quote: "Ref two claim.",
+                context: "Ref two claim.",
+                start: 0,
+                end: 14,
+                section_id: null,
+                candidate_locators: [],
+                original_citations: [],
+              },
+            ],
+          },
+        ],
+        next_cursor: null,
+      });
+      const detail1 = await sealPageForTest({
+        schema_version: 2,
+        view: "detail",
+        claim_id: "claim-lane-1",
+        answer_identity: ref1.answer_identity,
+        verification_id: ref1.verification_id,
+        content_sha256: ref1.content_sha256,
+        view_id: ref1.view_id,
+        offset: 0,
+        limit: 10,
+        total: 1,
+        items: [
+          {
+            claim_id: "claim-lane-1",
+            text: "Lane one claim.",
+            doc_id: null,
+            version: null,
+            version_source: null,
+            version_byte_length: null,
+            locator: null,
+            relation: "unsupported",
+            snippet: null,
+            doc_title: null,
+            verification_origin: "auto_suggested",
+            associations: [],
+          },
+        ],
+        next_cursor: null,
+      });
+
+      let resolveDownload: ((res: Response) => void) | null = null;
+      let resolveDetail: ((res: Response) => void) | null = null;
+      let resolveInvMore: ((res: Response) => void) | null = null;
+      let downloadAborted = false;
+      let detailAborted = false;
+      let invMoreAborted = false;
+      let rejectOldDetailWith403 = false;
+      let resolveOld403: ((res: Response) => void) | null = null;
+
+      globalThis.fetch = vi.fn(
+        async (input: string | URL, init?: RequestInit) => {
+          const url = String(input);
+          const signal = init?.signal;
+          if (url.includes("art-lane-2") && url.includes("view=inventory")) {
+            return new Response(JSON.stringify(inv2), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json",
+                "X-Claim-Evidence-Sha256": ref2.content_sha256,
+                "X-Claim-Evidence-View-Id": ref2.view_id,
+              },
+            });
+          }
+          if (url.includes("cursor=cur-lane-2")) {
+            signal?.addEventListener("abort", () => {
+              invMoreAborted = true;
+            });
+            return new Promise<Response>((resolve) => {
+              resolveInvMore = resolve;
+            });
+          }
+          if (url.includes("view=inventory")) {
+            return new Response(JSON.stringify(inv1), {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json",
+                "X-Claim-Evidence-Sha256": ref1.content_sha256,
+                "X-Claim-Evidence-View-Id": ref1.view_id,
+              },
+            });
+          }
+          if (url.includes("view=detail")) {
+            if (rejectOldDetailWith403) {
+              return new Promise<Response>((resolve) => {
+                resolveOld403 = resolve;
+              });
+            }
+            signal?.addEventListener("abort", () => {
+              detailAborted = true;
+            });
+            return new Promise<Response>((resolve) => {
+              resolveDetail = resolve;
+            });
+          }
+          signal?.addEventListener("abort", () => {
+            downloadAborted = true;
+          });
+          return new Promise<Response>((resolve) => {
+            resolveDownload = resolve;
+          });
+        }
+      ) as unknown as typeof fetch;
+
+      const wrapper = mountPanel({
+        accountScope: "acct-alice",
+        chatId: "dlg-lanes",
+        evidenceRef: ref1,
+      });
+      try {
+        await settleAsync();
+        // Start download, load more inventory, and load detail concurrently.
+        await wrapper
+          .get('[data-testid="claim-evidence-download"]')
+          .trigger("click");
+        await wrapper
+          .get('[data-testid="claim-inventory-load-more"]')
+          .trigger("click");
+        await wrapper
+          .get('[data-testid="claim-inventory-item-claim-lane-1"]')
+          .trigger("click");
+
+        expect(downloadAborted).toBe(false);
+        expect(invMoreAborted).toBe(false);
+        expect(detailAborted).toBe(false);
+
+        resolveInvMore?.(
+          new Response(JSON.stringify(sealedInv1More), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          })
+        );
+        resolveDetail?.(
+          new Response(JSON.stringify(detail1), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          })
+        );
+        resolveDownload?.(
+          new Response(bundleBytes, {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Claim-Evidence-Sha256": ref1.content_sha256,
+              "X-Claim-Evidence-View-Id": ref1.view_id,
+            },
+          })
+        );
+        await settleAsync();
+
+        expect(saveAsMock).toHaveBeenCalledTimes(1);
+        expect(
+          wrapper.get('[data-testid="claim-evidence-download-status"]').text()
+        ).toContain("Download complete");
+        expect(
+          wrapper
+            .find('[data-testid="claim-inventory-item-claim-lane-2"]')
+            .exists()
+        ).toBe(true);
+        expect(
+          wrapper.get('[data-testid="claim-unsupported"]').text()
+        ).toContain("Unsupported");
+
+        // Late 403 from previous scope MUST NOT clear the new scope's cache.
+        rejectOldDetailWith403 = true;
+        await wrapper
+          .get('[data-testid="claim-inventory-item-claim-lane-2"]')
+          .trigger("click");
+        await wrapper.setProps({ accountScope: "acct-bob", evidenceRef: ref2 });
+        await settleAsync();
+        expect(getClaimEvidenceCacheSize()).toBe(1);
+        resolveOld403?.(new Response("forbidden", { status: 403 }));
+        await settleAsync();
+        expect(getClaimEvidenceCacheSize()).toBe(1);
+      } finally {
+        wrapper.unmount();
+      }
+    });
   });
 });

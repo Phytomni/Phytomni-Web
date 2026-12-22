@@ -965,4 +965,271 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
       "art-q-1"
     );
   });
+
+  it("rejects duplicate-key phyto.claim_evidence frames, drops tampered inline SSE envelopes, enforces V2 identity revision fallback, and clears stale claim_evidence_verifying", async () => {
+    // Duplicate JSON keys inside phyto.claim_evidence frame must be rejected strictly.
+    const dupFrame = parseExecutionSSEFrame(
+      `event: Custom\ndata: {"type":"Custom","name":"phyto.claim_evidence","value":{"status":"running","status":"done"}}\n\n`
+    );
+    expect(dupFrame).toEqual({
+      type: "invalid",
+      reason: "invalid_claim_evidence",
+    });
+
+    const inlineBundle = {
+      schema_version: 2,
+      answer_identity: {
+        kind: "non_v2" as const,
+        answer_id: "ans-sse-inline",
+        answer_sha256: ANSWER_SHA_R1,
+      },
+      verification_id: "ver-sse-inline",
+      record_kind: "initial" as const,
+      parent_verification_id: null,
+      scope_summary: "All claims",
+      inventory_status: "complete" as const,
+      verification_status: "complete" as const,
+      incomplete_reason: null,
+      claim_count: 0,
+      row_count: 0,
+      material_summary: [],
+      claim_inventory: [],
+      claim_evidence: [],
+    };
+    const inlineBytes = new TextEncoder().encode(
+      canonicalizeC3Json(inlineBundle)
+    );
+    const staleV2Ref = makeRef({
+      id: "art-stale-r1",
+      answer_identity: {
+        kind: "v2",
+        execution_id: "exec-2",
+        message_id: "msg-2",
+        output_revision: 1,
+        answer_sha256: ANSWER_SHA_R1,
+      },
+    });
+    const sseBody =
+      `event: Custom\ndata: ${JSON.stringify({
+        type: "Custom",
+        name: "phyto.claim_evidence",
+        value: {
+          schema_version: 2,
+          delivery_state: "inline",
+          bundle: inlineBundle,
+          transport_metadata: {
+            size_bytes: inlineBytes.byteLength,
+            content_sha256: "f".repeat(64),
+            claim_count: 0,
+            row_count: 0,
+            view_id: "view-tampered",
+          },
+        },
+      })}\n\n` +
+      // No top-level output_revision; V2 answer_identity.output_revision=1 must be treated as stale vs rev 2.
+      `event: Custom\ndata: ${JSON.stringify({
+        type: "Custom",
+        name: "phyto.claim_evidence",
+        value: {
+          schema_version: 2,
+          delivery_state: "reference",
+          claim_evidence_ref: staleV2Ref,
+        },
+      })}\n\n` +
+      `event: execution_event\ndata: ${JSON.stringify({
+        ...makeV2MessageEvent({
+          seq: 1,
+          eventId: "e-rev2-clean",
+          revision: 2,
+          digest: ANSWER_SHA_R2,
+          text: "Revised v2",
+        }),
+        execution_id: "exec-2",
+        public_payload: {
+          ...makeV2MessageEvent({
+            seq: 1,
+            eventId: "e-rev2-clean",
+            revision: 2,
+            digest: ANSWER_SHA_R2,
+            text: "Revised v2",
+          }).public_payload,
+          message_id: "msg-2",
+          source_message_id: "msg-2",
+        },
+      })}\n\n`;
+
+    const { getChatState } = useChatStates();
+    const state = getChatState("dlg-ev2");
+    state.renderedChat = {
+      messages: [
+        {
+          id: "msg-2",
+          role: "assistant",
+          content: "v1",
+          executionId: "exec-2",
+          contentRevision: 1,
+          contentOffset: 2,
+          claim_evidence_verifying: true,
+        },
+      ],
+    };
+    const eventsApi = useExecutionEvents({
+      getChatState,
+      currentChatId: ref("dlg-ev2"),
+      client: {
+        getEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-2",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "v1",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        getExecutionEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getExecutionProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-2",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "v1",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        openExecutionStream: async () =>
+          new Response(sseBody, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      },
+    });
+    eventsApi.attachExecution("dlg-ev2", "exec-2");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    eventsApi.dispose();
+    const projected = state.renderedChat?.messages[0];
+    expect(projected?.contentRevision).toBe(2);
+    expect(projected?.claim_evidence_envelope).toBeUndefined();
+    expect(projected?.claim_evidence_verifying).toBeUndefined();
+
+    // Also prove stale claim_evidence_verifying=true from rev 1 clears when rev 2 arrives without fresh envelope.
+    const sseVerifyingThenRev2 =
+      `event: Custom\ndata: ${JSON.stringify({
+        type: "Custom",
+        name: "phyto.claim_evidence",
+        value: { status: "running", output_revision: 1 },
+      })}\n\n` +
+      `event: execution_event\ndata: ${JSON.stringify({
+        ...makeV2MessageEvent({
+          seq: 1,
+          eventId: "e-rev2-after-verifying",
+          revision: 2,
+          digest: ANSWER_SHA_R2,
+          text: "Revised v2",
+        }),
+        execution_id: "exec-3",
+        public_payload: {
+          ...makeV2MessageEvent({
+            seq: 1,
+            eventId: "e-rev2-after-verifying",
+            revision: 2,
+            digest: ANSWER_SHA_R2,
+            text: "Revised v2",
+          }).public_payload,
+          message_id: "msg-3",
+          source_message_id: "msg-3",
+        },
+      })}\n\n`;
+    const state3 = getChatState("dlg-ev3");
+    state3.renderedChat = {
+      messages: [
+        {
+          id: "msg-3",
+          role: "assistant",
+          content: "v1",
+          executionId: "exec-3",
+          contentRevision: 1,
+          contentOffset: 2,
+        },
+      ],
+    };
+    const eventsApi3 = useExecutionEvents({
+      getChatState,
+      currentChatId: ref("dlg-ev3"),
+      client: {
+        getEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-3",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "v1",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        getExecutionEvents: async () => ({
+          code: 200,
+          data: { events: [], latest_seq: 0, has_more: false },
+        }),
+        getExecutionProjection: async () => ({
+          code: 200,
+          data: {
+            schema_version: 2,
+            execution_id: "exec-3",
+            status: "running",
+            latest_seq: 0,
+            operation_revision: 0,
+            output_revision: 1,
+            output_offset: 2,
+            output_completed: false,
+            text: "v1",
+            spans: [],
+            artifacts: [],
+          },
+        }),
+        openExecutionStream: async () =>
+          new Response(sseVerifyingThenRev2, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          }),
+      },
+    });
+    eventsApi3.attachExecution("dlg-ev3", "exec-3");
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    eventsApi3.dispose();
+    expect(state3.renderedChat?.messages[0]?.contentRevision).toBe(2);
+    expect(
+      state3.renderedChat?.messages[0]?.claim_evidence_verifying
+    ).toBeUndefined();
+  });
 });

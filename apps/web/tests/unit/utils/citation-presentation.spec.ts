@@ -1135,12 +1135,12 @@ describe("C3 v2 closed contract decoding and S21 canonicalization", () => {
             parent_binding: {
               parent_claim_id: "p-1",
               selected_occurrence_ids: ["occ-1", "occ-1"],
-              binding_reason: "selected",
+              answer_sha256: sha,
             },
           },
         ],
-      }).ok
-    ).toBe(false);
+      })
+    ).toEqual({ ok: false, reason: "identifier_conflict" });
     // incomplete claim/bundle/binding missing incomplete_reason
     expect(
       decodeEvidenceBundle({
@@ -1221,8 +1221,8 @@ describe("C3 v2 closed contract decoding and S21 canonicalization", () => {
           validClaim,
           { ...validClaim, claim_id: "claim-2", text: "Other claim." },
         ],
-      }).ok
-    ).toBe(false);
+      })
+    ).toEqual({ ok: false, reason: "identifier_conflict" });
     // associations[].occurrence_id FK check
     expect(
       decodeEvidenceBundle({
