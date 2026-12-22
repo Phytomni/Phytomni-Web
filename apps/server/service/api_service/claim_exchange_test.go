@@ -1376,20 +1376,32 @@ func verifyCrossRevisionSpliceRejected(ctx context.Context, svc *Service, state 
 	}
 	rawSrc, err := makeRawExportRecordSource(ctx, svc, *rev2Rec, "stream")
 	if err != nil {
-		return err
+		if !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			return fmt.Errorf("makeRawExportRecordSource cross-revision splice err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
+	} else {
+		var buf bytes.Buffer
+		expErr := WriteClaimExport(ctx, &buf, ExportSnapshot{
+			BatchID:    "neg-cross-rev-splice",
+			Owner:      c3ExchangeOwner,
+			Authorized: true,
+			Records:    []ExportRecordSource{rawSrc},
+		})
+		if !errors.Is(expErr, ErrClaimEvidenceIntegrity) {
+			return fmt.Errorf("WriteClaimExport cross-revision splice err=%v, want ErrClaimEvidenceIntegrity", expErr)
+		}
+		if strings.Contains(buf.String(), `"line_type":"end"`) {
+			return errors.New("cross-revision splice emitted a closing end line")
+		}
 	}
-	var buf bytes.Buffer
-	expErr := WriteClaimExport(ctx, &buf, ExportSnapshot{
-		BatchID:    "neg-cross-rev-splice",
-		Owner:      c3ExchangeOwner,
-		Authorized: true,
-		Records:    []ExportRecordSource{rawSrc},
-	})
-	if !errors.Is(expErr, ErrClaimEvidenceIntegrity) {
-		return fmt.Errorf("WriteClaimExport cross-revision splice err=%v, want ErrClaimEvidenceIntegrity", expErr)
-	}
-	if strings.Contains(buf.String(), `"line_type":"end"`) {
-		return errors.New("cross-revision splice emitted a closing end line")
+	if len(rev1Rec.BundleBytes) == len(rev2Rec.BundleBytes) {
+		unequal := append(append([]byte(nil), rev1Rec.BundleBytes...), ' ')
+		state.mu.Lock()
+		state.bundleOverride[key] = unequal
+		state.mu.Unlock()
+		if _, err := makeRawExportRecordSource(ctx, svc, *rev2Rec, "stream"); !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			return fmt.Errorf("makeRawExportRecordSource unequal-length cross-revision splice err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
 	}
 	if len(rev1Rec.InventoryPages) > 0 {
 		page, err := VerifyClaimEvidencePageBytes(
