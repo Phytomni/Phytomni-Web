@@ -1,6 +1,9 @@
 package api_handler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"phytomni-server/common/citation"
 	"phytomni-server/common/i18n"
 	"phytomni-server/db"
 	rxBot "phytomni-server/external/bot"
 	"phytomni-server/model"
+	"phytomni-server/service/api_service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -223,5 +228,202 @@ func TestExecutionTargetContentClaimEvidenceProxy(t *testing.T) {
 	renewResp := call("alice", "artifact", "/api/v1/executions/exec-s5-001/targets/artifact/art-s5-001/content?view=renew")
 	if renewResp.Code != http.StatusOK || renewResp.Body.String() != string(rawRenew) {
 		t.Fatalf("renew resp code=%d body=%s", renewResp.Code, renewResp.Body.String())
+	}
+}
+
+func TestExecutionClaimEvidenceExportHandler(t *testing.T) {
+	t.Setenv("PHYTOMNI_BOT_SERVICE_TOKEN", "handler-export-token")
+	t.Setenv("PHYTOMNI_API_SERVICE_TOKEN", "")
+
+	rawFixture := readHandlerVendoredC3Fixture(t, "s5_contradict_and_unsupported_bundle.json")
+	bundle, err := citation.DecodeEvidenceBundle(rawFixture)
+	if err != nil {
+		t.Fatalf("decode fixture bundle: %v", err)
+	}
+	canon, err := citation.CanonicalC3(bundle)
+	if err != nil {
+		t.Fatalf("canonicalize fixture bundle: %v", err)
+	}
+	sum := sha256.Sum256(canon)
+	bundleSHA := hex.EncodeToString(sum[:])
+	execID := bundle.AnswerIdentity.ExecutionID
+	msgID := bundle.AnswerIdentity.MessageID
+	rev := *bundle.AnswerIdentity.OutputRevision
+	ansSHA := bundle.AnswerIdentity.AnswerSHA256
+	ref := citation.EvidenceRef{
+		Kind:           "artifact",
+		ID:             "art-s5-001",
+		ArtifactType:   "claim_evidence",
+		SchemaVersion:  2,
+		AnswerIdentity: bundle.AnswerIdentity,
+		VerificationID: bundle.VerificationID,
+		ViewID:         "view-export-handler",
+		ClaimCount:     bundle.ClaimCount,
+		RowCount:       bundle.RowCount,
+		SizeBytes:      int64(len(canon)),
+		ContentSHA256:  bundleSHA,
+	}
+
+	revoked := false
+	fakeBot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Phyto-Owner") != "alice" {
+			http.Error(w, `{"error":{"type":"auth","code":403,"message":"forbidden"}}`, http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/v2/executions/"+execID+"/targets/artifact/"+ref.ID {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":2,"execution_id":"` + execID + `","target":{"kind":"artifact","id":"` + ref.ID + `"},"resolution":"authorized","delivery_available":true,"name":"claim-evidence.json","media_type":"application/json","size_bytes":10}`))
+			return
+		}
+		if r.URL.Path == "/v2/executions/"+execID+"/targets/artifact/"+ref.ID+"/content" {
+			if revoked {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"error":{"type":"claim_evidence","code":403,"message":"claim_view_authorization_changed"}}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="claim-evidence.json"`)
+			w.Header().Set("X-Claim-Evidence-Sha256", bundleSHA)
+			w.Header().Set("X-Claim-Evidence-View-Id", ref.ViewID)
+			_, _ = w.Write(canon)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer fakeBot.Close()
+
+	prevCfg := rxBot.BotConfig
+	rxBot.BotConfig = &rxBot.Config{BaseURL: fakeBot.URL, ProxyEnabled: true, TimeoutSeconds: 5}
+	t.Cleanup(func() { rxBot.BotConfig = prevCfg })
+
+	gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sqlDB, err := gdb.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	if err := gdb.AutoMigrate(
+		&model.QuestionAgentExecutionAdmission{},
+		&model.QuestionAgentExecutionEventV2{},
+		&model.ConversationMessageV2{},
+	); err != nil {
+		t.Fatal(err)
+	}
+	runID := "run-export-handler"
+	now := time.Now().UTC()
+	if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+		UserName: "alice", ExecutionID: execID, RequestFingerprint: strings.Repeat("e", 64),
+		FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+		CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	recBytes, err := citation.MarshalJSONNoEscape(api_service.C3MessageClaimEvidenceRecord{
+		SchemaVersion:    2,
+		OutputRevision:   rev,
+		AnswerSHA256:     ansSHA,
+		DeliveryState:    citation.C3DeliveryReference,
+		ClaimEvidenceRef: &ref,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Create(&model.ConversationMessageV2{
+		MessageID: msgID, UserName: "alice", DialogueID: "dlg-h-1", MessageIndex: 1,
+		ExecutionID: execID, SourceMessageID: msgID, MessageType: "assistant", Role: "assistant",
+		Visibility: "user", ContentRevision: rev, ContentSHA256: ansSHA, Content: "answer",
+		ClaimEvidenceJSON: string(recBytes), Status: "complete", OccurredAt: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	eventRaw, err := json.Marshal(map[string]any{
+		"schema_version": 2,
+		"execution_id":   execID,
+		"event_id":       "evt-h-1",
+		"seq":            1,
+		"type":           "message.completed",
+		"source":         "bot",
+		"occurred_at":    now.Format(time.RFC3339),
+		"trace_id":       "trace-h-1",
+		"public_payload": map[string]any{
+			"message_id":           msgID,
+			"output_revision":      rev,
+			"content_sha256":       ansSHA,
+			"chunk_index":          0,
+			"chunk_count":          1,
+			"claim_evidence_state": citation.C3DeliveryReference,
+			"claim_evidence_ref":   ref,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+		UserName: "alice", ExecutionID: execID, EventID: "evt-h-1", Seq: 1,
+		EventType: "message.completed", EventJSON: string(eventRaw), CreatedAt: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	db.Set("phytomni-server", gdb)
+
+	call := func(authUser string, hasAuth bool, targetPath string) *httptest.ResponseRecorder {
+		gin.SetMode(gin.TestMode)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, targetPath, nil)
+		c.Request.Header.Set("X-Phyto-Owner", "alice")
+		c.Params = gin.Params{{Key: "execution_id", Value: execID}}
+		if hasAuth {
+			c.Set("username", authUser)
+		}
+		i18n.Localize()(c)
+		NewHandler().ExecutionClaimEvidenceExport(c)
+		return w
+	}
+
+	// Unauthenticated request rejected with 401.
+	if w := call("", false, "/api/v1/executions/"+execID+"/claim-evidence/export"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Cross-account request rejected with 404 even with spoofed owner query/header.
+	if w := call("mallory", true, "/api/v1/executions/"+execID+"/claim-evidence/export?owner=alice"); w.Code != http.StatusNotFound {
+		t.Fatalf("mallory status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Invalid query values rejected with 400.
+	if w := call("alice", true, "/api/v1/executions/"+execID+"/claim-evidence/export?scope=invalid"); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid scope status=%d body=%s", w.Code, w.Body.String())
+	}
+	if w := call("alice", true, "/api/v1/executions/"+execID+"/claim-evidence/export?output_revision=-1"); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid rev status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Revoked upstream view rejected with 403 and no NDJSON leaked.
+	revoked = true
+	if w := call("alice", true, "/api/v1/executions/"+execID+"/claim-evidence/export"); w.Code != http.StatusForbidden {
+		t.Fatalf("revoked status=%d body=%s", w.Code, w.Body.String())
+	}
+	revoked = false
+
+	// Authorized dual-provenance export streams valid NDJSON with hardened headers.
+	resp := call("alice", true, "/api/v1/executions/"+execID+"/claim-evidence/export?scope=both")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("export status=%d body=%s", resp.Code, resp.Body.String())
+	}
+	if got := resp.Header().Get("Content-Type"); got != "application/x-ndjson; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", got)
+	}
+	if got := resp.Header().Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("Cache-Control = %q", got)
+	}
+	if got := resp.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+	records, err := citation.DecodeClaimExportJSONL(resp.Body.Bytes())
+	if err != nil {
+		t.Fatalf("DecodeClaimExportJSONL failed: %v\nbody:\n%s", err, resp.Body.String())
+	}
+	if len(records) != 2 || records[0].Header.ProvenanceScope != "stream" || records[1].Header.ProvenanceScope != "history" {
+		t.Fatalf("unexpected exported records: %+v", records)
 	}
 }

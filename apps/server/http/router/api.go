@@ -106,6 +106,7 @@ func Api(r *gin.RouterGroup) {
 		apiV1Router.GET("/executions/:execution_id/operations/:operation_id", apiHandler.ExecutionOperation)
 		apiV1Router.GET("/executions/:execution_id/targets/:kind/:target_id", apiHandler.ExecutionTarget)
 		apiV1Router.GET("/executions/:execution_id/targets/:kind/:target_id/content", apiHandler.ExecutionTargetContent)
+		apiV1Router.GET("/executions/:execution_id/claim-evidence/export", apiHandler.ExecutionClaimEvidenceExport)
 		apiV1Router.POST("/executions/:execution_id/actions", apiHandler.ExecutionAction)
 		apiV1Router.POST("/executions/:execution_id/cancel", apiHandler.ExecutionCancel)
 		apiV1Router.GET("/conversations/:id/messages/:message_id/artifacts/:artifact_id/download-url", apiHandler.ConversationArtifactDownloadURL) // click-time artifact signer

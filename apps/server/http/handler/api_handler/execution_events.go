@@ -383,6 +383,43 @@ func (ph *Handler) ExecutionTargetContent(ctx *gin.Context) {
 	_, _ = io.Copy(ctx.Writer, body)
 }
 
+func (ph *Handler) ExecutionClaimEvidenceExport(ctx *gin.Context) {
+	username, executionID, ok := publicExecutionIdentity(ctx)
+	if !ok {
+		ctx.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "message": i18n.T(ctx, "execution.unauthorized")})
+		return
+	}
+	scope := strings.TrimSpace(ctx.DefaultQuery("scope", "both"))
+	if scope != "both" && scope != "stream" && scope != "history" {
+		ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "execution.invalid_cursor")})
+		return
+	}
+	var opts api_service.ClaimExportOptions
+	opts.Scope = scope
+	if rawRev := strings.TrimSpace(ctx.Query("output_revision")); rawRev != "" {
+		rev, err := strconv.ParseInt(rawRev, 10, 64)
+		if err != nil || rev < 0 {
+			ctx.JSON(http.StatusBadRequest, gin.H{"code": http.StatusBadRequest, "message": i18n.T(ctx, "execution.invalid_content_revision")})
+			return
+		}
+		opts.OutputRevision = &rev
+	}
+	reqCtx := ctx.Request.Context()
+	snapshot, err := ph.service.BuildClaimExportSnapshot(reqCtx, username, executionID, opts)
+	if err != nil {
+		claimEvidenceContentError(ctx, err)
+		return
+	}
+	ctx.Header("Content-Type", "application/x-ndjson; charset=utf-8")
+	ctx.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "claim-evidence-export.jsonl"}))
+	ctx.Header("Cache-Control", "private, no-store")
+	ctx.Header("X-Content-Type-Options", "nosniff")
+	ctx.Header("X-Accel-Buffering", "no")
+	ctx.Status(http.StatusOK)
+	flusher, _ := ctx.Writer.(http.Flusher)
+	_ = api_service.WriteClaimExport(reqCtx, executionFlushWriter{writer: ctx.Writer, flusher: flusher}, snapshot)
+}
+
 func (ph *Handler) ExecutionEventStream(ctx *gin.Context) {
 	username, executionID, ok := publicExecutionIdentity(ctx)
 	if !ok {

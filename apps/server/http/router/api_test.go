@@ -267,9 +267,26 @@ func TestApiV1ExecutionRoutesIncludeOwnerScopedTargetContent(t *testing.T) {
 			"GET /api/v1/executions/:execution_id/targets/:kind/:target_id",
 			"GET /api/v1/executions/:execution_id/operations/:operation_id",
 			"GET /api/v1/executions/:execution_id/targets/:kind/:target_id/content",
+			"GET /api/v1/executions/:execution_id/claim-evidence/export",
 		},
-		nil,
+		[]string{
+			"GET /api/v1/auth/executions/:execution_id/claim-evidence/export",
+			"GET /api/v1/downloads/claim-evidence/export",
+		},
 	)
+}
+
+func TestClaimEvidenceExportRouteRequiresAuthentication(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	Api(engine.Group("/"))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/executions/exec-s5-001/claim-evidence/export", nil)
+	res := httptest.NewRecorder()
+	engine.ServeHTTP(res, req)
+	if res.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated export status = %d, want %d (body=%s)", res.Code, http.StatusUnauthorized, res.Body.String())
+	}
 }
 
 func TestAgentTaskLifecycleRouteRequiresAuthentication(t *testing.T) {
