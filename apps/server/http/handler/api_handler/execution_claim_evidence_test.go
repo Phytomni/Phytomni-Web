@@ -1,9 +1,11 @@
 package api_handler
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -425,5 +427,131 @@ func TestExecutionClaimEvidenceExportHandler(t *testing.T) {
 	}
 	if len(records) != 2 || records[0].Header.ProvenanceScope != "stream" || records[1].Header.ProvenanceScope != "history" {
 		t.Fatalf("unexpected exported records: %+v", records)
+	}
+
+	// Pre-cancelled context must NOT commit HTTP 200 OK with empty body.
+	gin.SetMode(gin.TestMode)
+	cancelW := httptest.NewRecorder()
+	cancelC, _ := gin.CreateTestContext(cancelW)
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelC.Request = httptest.NewRequest(http.MethodGet, "/api/v1/executions/"+execID+"/claim-evidence/export?scope=both", nil).WithContext(cancelledCtx)
+	cancelC.Params = gin.Params{{Key: "execution_id", Value: execID}}
+	cancelC.Set("username", "alice")
+	i18n.Localize()(cancelC)
+	NewHandler().ExecutionClaimEvidenceExport(cancelC)
+	if cancelW.Code == http.StatusOK {
+		t.Fatalf("pre-cancelled export returned 200 OK (body=%q)", cancelW.Body.String())
+	}
+
+	// >1 MiB reference bundle streams cleanly over the HTTP handler without hitting the 1 MiB inline cap.
+	largeExec := "exec-http-large-1"
+	largeMsg := "msg-http-large-1"
+	largeRev := int64(0)
+	largeAns := "OsSYN1 regulates stem height."
+	largeAnsSum := sha256.Sum256([]byte(largeAns))
+	largeAnsSHA := hex.EncodeToString(largeAnsSum[:])
+	largeOcc := "occ-hl-1"
+	ver := "v1"
+	verSrc := "upstream"
+	origin := "auto_suggested"
+	pad := strings.Repeat("y", 220)
+	largeRows := make([]citation.C3ClaimEvidenceRow, 0, 3300)
+	for i := 0; i < 3300; i++ {
+		docID := fmt.Sprintf("doc-hl-%05d", i)
+		loc := fmt.Sprintf("section:results#p%d", i)
+		snip := fmt.Sprintf("Row %05d %s", i, pad)
+		title := fmt.Sprintf("Paper %05d", i)
+		largeRows = append(largeRows, citation.C3ClaimEvidenceRow{
+			ClaimID: "claim-hl-1", Text: largeAns, DocID: &docID, Version: &ver, VersionSource: &verSrc,
+			Locator: &loc, Relation: "supports", Snippet: &snip, DocTitle: &title, VerificationOrigin: &origin,
+			Associations: []citation.C3EvidenceAssociation{{OccurrenceID: &largeOcc, SourceScope: "same_round_other"}},
+		})
+	}
+	largeBundle := citation.EvidenceBundle{
+		SchemaVersion: 2,
+		AnswerIdentity: citation.C3AnswerIdentity{
+			Kind: "v2", ExecutionID: largeExec, MessageID: largeMsg, OutputRevision: &largeRev, AnswerSHA256: largeAnsSHA,
+		},
+		VerificationID: "ver-hl-1", RecordKind: "initial", ScopeSummary: "Large HTTP stream.",
+		InventoryStatus: "complete", VerificationStatus: "complete",
+		ClaimCount: 1, RowCount: 3300, MaterialSummary: []citation.C3MaterialSummaryEntry{},
+		ClaimInventory: []citation.C3ClaimInventoryItem{{
+			ClaimID: "claim-hl-1", Text: largeAns, Qualifiers: []string{}, InTargetScope: true,
+			ScopeStatus: "in_scope", CheckStatus: "complete",
+			Occurrences: []citation.C3ClaimOccurrence{{
+				OccurrenceID: largeOcc, Quote: largeAns, Context: largeAns, Start: 0, End: int64(len([]rune(largeAns))),
+				CandidateLocators: []citation.C3CandidateLocator{}, OriginalCitations: []citation.C3OriginalCitationCheck{},
+			}},
+		}},
+		ClaimEvidence: largeRows,
+	}
+	largeCanon, err := citation.CanonicalC3(largeBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(len(largeCanon)) <= api_service.MaxInlineClaimEvidenceBytes {
+		t.Fatalf("large HTTP bundle size = %d, want > %d", len(largeCanon), api_service.MaxInlineClaimEvidenceBytes)
+	}
+	largeSum := sha256.Sum256(largeCanon)
+	largeSHA := hex.EncodeToString(largeSum[:])
+	largeRef := citation.EvidenceRef{
+		Kind: "artifact", ID: "art-hl-1", ArtifactType: "claim_evidence", SchemaVersion: 2,
+		AnswerIdentity: largeBundle.AnswerIdentity, VerificationID: "ver-hl-1", ViewID: "view-hl-1",
+		ClaimCount: 1, RowCount: 3300, SizeBytes: int64(len(largeCanon)), ContentSHA256: largeSHA,
+	}
+	largeBot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v2/executions/"+largeExec+"/targets/artifact/art-hl-1" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":2,"execution_id":"` + largeExec + `","target":{"kind":"artifact","id":"art-hl-1"},"resolution":"authorized","delivery_available":true,"name":"claim-evidence.json","media_type":"application/json","size_bytes":` + fmt.Sprintf("%d", len(largeCanon)) + `}`))
+			return
+		}
+		if r.URL.Path == "/v2/executions/"+largeExec+"/targets/artifact/art-hl-1/content" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="claim-evidence.json"`)
+			w.Header().Set("X-Claim-Evidence-Sha256", largeSHA)
+			w.Header().Set("X-Claim-Evidence-View-Id", "view-hl-1")
+			_, _ = w.Write(largeCanon)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer largeBot.Close()
+	rxBot.BotConfig = &rxBot.Config{BaseURL: largeBot.URL, ProxyEnabled: true, TimeoutSeconds: 10}
+	if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+		UserName: "alice", ExecutionID: largeExec, RequestFingerprint: strings.Repeat("f", 64),
+		FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+		CreatedAt: now, UpdatedAt: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	largeRecBytes, err := citation.MarshalJSONNoEscape(api_service.C3MessageClaimEvidenceRecord{
+		SchemaVersion: 2, OutputRevision: largeRev, AnswerSHA256: largeAnsSHA,
+		DeliveryState: citation.C3DeliveryReference, ClaimEvidenceRef: &largeRef,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Create(&model.ConversationMessageV2{
+		MessageID: largeMsg, UserName: "alice", DialogueID: "dlg-hl", MessageIndex: 1,
+		ExecutionID: largeExec, SourceMessageID: largeMsg, MessageType: "assistant", Role: "assistant",
+		Visibility: "user", ContentRevision: largeRev, ContentSHA256: largeAnsSHA, Content: largeAns,
+		ClaimEvidenceJSON: string(largeRecBytes), Status: "complete", OccurredAt: now,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	hlW := httptest.NewRecorder()
+	hlC, _ := gin.CreateTestContext(hlW)
+	hlC.Request = httptest.NewRequest(http.MethodGet, "/api/v1/executions/"+largeExec+"/claim-evidence/export?scope=history", nil)
+	hlC.Params = gin.Params{{Key: "execution_id", Value: largeExec}}
+	hlC.Set("username", "alice")
+	i18n.Localize()(hlC)
+	NewHandler().ExecutionClaimEvidenceExport(hlC)
+	if hlW.Code != http.StatusOK {
+		t.Fatalf("large HTTP export status=%d body=%s", hlW.Code, hlW.Body.String())
+	}
+	hlRecs, err := citation.DecodeClaimExportJSONL(hlW.Body.Bytes())
+	if err != nil || len(hlRecs) != 1 || hlRecs[0].Header.RowCount != 3300 {
+		t.Fatalf("large HTTP export decode failed: recs=%d err=%v", len(hlRecs), err)
 	}
 }

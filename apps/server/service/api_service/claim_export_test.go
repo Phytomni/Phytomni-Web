@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -750,4 +751,771 @@ func TestC3ExportCompleteness(t *testing.T) {
 			t.Fatalf("s20 export unexpected: recs=%+v err=%v", s20Recs, err)
 		}
 	})
+
+	t.Run("HTMLCharsUnescapedLiterally", func(t *testing.T) {
+		answer := `Gene <tag>&"val" boosts growth [1].`
+		ansSum := sha256.Sum256([]byte(answer))
+		ansSHA := hex.EncodeToString(ansSum[:])
+		quote := `Gene <tag>&"val" boosts growth [1].`
+		ver := "v1"
+		verSrc := "upstream"
+		rel := "supports"
+		secID := "sec-1"
+		docID := "doc-html-1"
+		loc := "section:abstract#p1"
+		snippet := `Observed <tag>&"val" elevation.`
+		title := `Study <A>&"B"`
+		origin := "auto_suggested"
+		occID := "occ-html-1"
+		rev := int64(0)
+		htmlBundle := citation.EvidenceBundle{
+			SchemaVersion: 2,
+			AnswerIdentity: citation.C3AnswerIdentity{
+				Kind:           "v2",
+				ExecutionID:    "exec-html-1",
+				MessageID:      "msg-html-1",
+				OutputRevision: &rev,
+				AnswerSHA256:   ansSHA,
+			},
+			VerificationID:     "ver-html-1",
+			RecordKind:         "initial",
+			ScopeSummary:       `Check <tag>&"val".`,
+			InventoryStatus:    "complete",
+			VerificationStatus: "complete",
+			ClaimCount:         1,
+			RowCount:           1,
+			MaterialSummary: []citation.C3MaterialSummaryEntry{
+				{
+					DocID:            docID,
+					Version:          &ver,
+					VersionSource:    &verSrc,
+					MaterialType:     "paper",
+					SourceChannels:   []string{"retrieval"},
+					AcquisitionScope: "excerpt",
+				},
+			},
+			ClaimInventory: []citation.C3ClaimInventoryItem{
+				{
+					ClaimID:       "claim-html-1",
+					Text:          `Gene <tag>&"val" boosts growth.`,
+					Qualifiers:    []string{},
+					InTargetScope: true,
+					ScopeStatus:   "in_scope",
+					CheckStatus:   "complete",
+					Occurrences: []citation.C3ClaimOccurrence{
+						{
+							OccurrenceID:      occID,
+							Quote:             quote,
+							Context:           answer,
+							Start:             0,
+							End:               int64(len([]rune(quote))),
+							SectionID:         &secID,
+							CandidateLocators: []citation.C3CandidateLocator{},
+							OriginalCitations: []citation.C3OriginalCitationCheck{
+								{
+									CitationRef:   "[1]",
+									DocID:         docID,
+									Version:       &ver,
+									VersionSource: &verSrc,
+									Accessibility: "accessible",
+									Relation:      &rel,
+								},
+							},
+						},
+					},
+				},
+			},
+			ClaimEvidence: []citation.C3ClaimEvidenceRow{
+				{
+					ClaimID:            "claim-html-1",
+					Text:               `Gene <tag>&"val" boosts growth.`,
+					DocID:              &docID,
+					Version:            &ver,
+					VersionSource:      &verSrc,
+					Locator:            &loc,
+					Relation:           rel,
+					Snippet:            &snippet,
+					DocTitle:           &title,
+					VerificationOrigin: &origin,
+					Associations:       []citation.C3EvidenceAssociation{{OccurrenceID: &occID, SourceScope: "original_citation"}},
+				},
+			},
+		}
+		var buf bytes.Buffer
+		err := WriteClaimExport(context.Background(), &buf, ExportSnapshot{
+			BatchID:    "batch-c3-html-001",
+			Owner:      "alice",
+			Authorized: true,
+			Records:    []ExportRecordSource{{Owner: "alice", ProvenanceScope: "stream", Bundle: &htmlBundle}},
+		})
+		if err != nil {
+			t.Fatalf("WriteClaimExport html failed: %v", err)
+		}
+		rawOut := buf.String()
+		if !strings.Contains(rawOut, `<tag>&\"val\"`) {
+			t.Fatalf("expected literal unescaped <tag>&\\\"val\\\" in output:\n%s", rawOut)
+		}
+		for _, esc := range []string{`\u003c`, `\u003e`, `\u0026`} {
+			if strings.Contains(rawOut, esc) {
+				t.Fatalf("found forbidden HTML escape %s in output:\n%s", esc, rawOut)
+			}
+		}
+		recs, err := citation.DecodeClaimExportJSONL(buf.Bytes())
+		if err != nil || len(recs) != 1 || recs[0].Claims[0].Text != `Gene <tag>&"val" boosts growth.` || *recs[0].Evidence[0].Snippet != snippet {
+			t.Fatalf("html export decode mismatch: recs=%+v err=%v", recs, err)
+		}
+	})
+
+	t.Run("PagedHappyPathAndMutatedRowAbort", func(t *testing.T) {
+		var buf bytes.Buffer
+		err := WriteClaimExport(context.Background(), &buf, ExportSnapshot{
+			BatchID:    "batch-c3-paged-ok-001",
+			Owner:      "alice",
+			Authorized: true,
+			Records: []ExportRecordSource{
+				{
+					Owner:           "alice",
+					ProvenanceScope: "stream",
+					Paged: &ExportPagedBundleSource{
+						Meta: ExportBundleMeta{
+							AnswerIdentity:     s4Bundle.AnswerIdentity,
+							VerificationID:     s4Bundle.VerificationID,
+							RecordKind:         s4Bundle.RecordKind,
+							ScopeSummary:       s4Bundle.ScopeSummary,
+							InventoryStatus:    s4Bundle.InventoryStatus,
+							VerificationStatus: s4Bundle.VerificationStatus,
+							ClaimCount:         s4Bundle.ClaimCount,
+							RowCount:           s4Bundle.RowCount,
+							MaterialSummary:    s4Bundle.MaterialSummary,
+							ContentSHA256:      s4SHA,
+						},
+						NextClaimPage: func(ctx context.Context, cursor string) (ExportClaimPage, error) {
+							if cursor == "" {
+								return ExportClaimPage{
+									ProvenanceScope: "stream",
+									VerificationID:  s4Bundle.VerificationID,
+									ContentSHA256:   s4SHA,
+									Items:           []citation.C3ClaimInventoryItem{s4Bundle.ClaimInventory[0]},
+									NextCursor:      "c2",
+								}, nil
+							}
+							return ExportClaimPage{
+								ProvenanceScope: "stream",
+								VerificationID:  s4Bundle.VerificationID,
+								ContentSHA256:   s4SHA,
+								Items:           []citation.C3ClaimInventoryItem{s4Bundle.ClaimInventory[1]},
+							}, nil
+						},
+						NextEvidencePage: func(ctx context.Context, claimID, cursor string) (ExportEvidencePage, error) {
+							for _, row := range s4Bundle.ClaimEvidence {
+								if row.ClaimID == claimID {
+									return ExportEvidencePage{
+										ProvenanceScope: "stream",
+										VerificationID:  s4Bundle.VerificationID,
+										ContentSHA256:   s4SHA,
+										Items:           []citation.C3ClaimEvidenceRow{row},
+									}, nil
+								}
+							}
+							return ExportEvidencePage{ProvenanceScope: "stream", VerificationID: s4Bundle.VerificationID, ContentSHA256: s4SHA}, nil
+						},
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("paged happy path failed: %v", err)
+		}
+		recs, err := citation.DecodeClaimExportJSONL(buf.Bytes())
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("paged DecodeClaimExportJSONL failed: recs=%d err=%v", len(recs), err)
+		}
+		assertEveryLineDeletionFails(t, buf.Bytes())
+
+		// Mutated row on second evidence call must fail rebuilt content_sha256 without end line.
+		var mutated bytes.Buffer
+		mutErr := WriteClaimExport(context.Background(), &mutated, ExportSnapshot{
+			BatchID:    "batch-c3-paged-mut-001",
+			Owner:      "alice",
+			Authorized: true,
+			Records: []ExportRecordSource{
+				{
+					Owner:           "alice",
+					ProvenanceScope: "history",
+					Paged: &ExportPagedBundleSource{
+						Meta: ExportBundleMeta{
+							AnswerIdentity:     s4Bundle.AnswerIdentity,
+							VerificationID:     s4Bundle.VerificationID,
+							RecordKind:         s4Bundle.RecordKind,
+							ScopeSummary:       s4Bundle.ScopeSummary,
+							InventoryStatus:    s4Bundle.InventoryStatus,
+							VerificationStatus: s4Bundle.VerificationStatus,
+							ClaimCount:         s4Bundle.ClaimCount,
+							RowCount:           s4Bundle.RowCount,
+							MaterialSummary:    s4Bundle.MaterialSummary,
+							ContentSHA256:      s4SHA,
+						},
+						NextClaimPage: func(ctx context.Context, cursor string) (ExportClaimPage, error) {
+							return ExportClaimPage{
+								ProvenanceScope: "history",
+								VerificationID:  s4Bundle.VerificationID,
+								ContentSHA256:   s4SHA,
+								Items:           s4Bundle.ClaimInventory,
+							}, nil
+						},
+						NextEvidencePage: func(ctx context.Context, claimID, cursor string) (ExportEvidencePage, error) {
+							for idx, row := range s4Bundle.ClaimEvidence {
+								if row.ClaimID == claimID {
+									if idx == 1 {
+										tampered := "TAMPERED snippet."
+										row.Snippet = &tampered
+									}
+									return ExportEvidencePage{
+										ProvenanceScope: "history",
+										VerificationID:  s4Bundle.VerificationID,
+										ContentSHA256:   s4SHA,
+										Items:           []citation.C3ClaimEvidenceRow{row},
+									}, nil
+								}
+							}
+							return ExportEvidencePage{ProvenanceScope: "history", VerificationID: s4Bundle.VerificationID, ContentSHA256: s4SHA}, nil
+						},
+					},
+				},
+			},
+		})
+		if !errors.Is(mutErr, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("mutated row err = %v, want ErrClaimEvidenceIntegrity", mutErr)
+		}
+		if strings.Contains(mutated.String(), `"line_type":"end"`) {
+			t.Fatalf("mutated paged export emitted end line:\n%s", mutated.String())
+		}
+		if _, err := citation.DecodeClaimExportJSONL(mutated.Bytes()); err == nil {
+			t.Fatalf("mutated truncated export unexpectedly validated")
+		}
+	})
+
+	t.Run("PreflightPagedMetaAndHugeCountsRejectedSafely", func(t *testing.T) {
+		badMetas := []struct {
+			name string
+			meta ExportBundleMeta
+		}{
+			{
+				name: "blank_scope_summary",
+				meta: ExportBundleMeta{
+					AnswerIdentity:     s4Bundle.AnswerIdentity,
+					VerificationID:     s4Bundle.VerificationID,
+					RecordKind:         "initial",
+					ScopeSummary:       " ",
+					InventoryStatus:    "complete",
+					VerificationStatus: "complete",
+					ClaimCount:         1,
+					RowCount:           1,
+					MaterialSummary:    s4Bundle.MaterialSummary,
+					ContentSHA256:      s4SHA,
+				},
+			},
+			{
+				name: "invalid_inventory_status",
+				meta: ExportBundleMeta{
+					AnswerIdentity:     s4Bundle.AnswerIdentity,
+					VerificationID:     s4Bundle.VerificationID,
+					RecordKind:         "initial",
+					ScopeSummary:       "ok",
+					InventoryStatus:    "bogus",
+					VerificationStatus: "complete",
+					ClaimCount:         1,
+					RowCount:           1,
+					MaterialSummary:    s4Bundle.MaterialSummary,
+					ContentSHA256:      s4SHA,
+				},
+			},
+			{
+				name: "zero_claims_positive_rows",
+				meta: ExportBundleMeta{
+					AnswerIdentity:     s4Bundle.AnswerIdentity,
+					VerificationID:     s4Bundle.VerificationID,
+					RecordKind:         "initial",
+					ScopeSummary:       "ok",
+					InventoryStatus:    "complete",
+					VerificationStatus: "complete",
+					ClaimCount:         0,
+					RowCount:           1,
+					MaterialSummary:    s4Bundle.MaterialSummary,
+					ContentSHA256:      s4SHA,
+				},
+			},
+			{
+				name: "invalid_answer_identity",
+				meta: ExportBundleMeta{
+					AnswerIdentity:     citation.C3AnswerIdentity{Kind: "bogus"},
+					VerificationID:     s4Bundle.VerificationID,
+					RecordKind:         "initial",
+					ScopeSummary:       "ok",
+					InventoryStatus:    "complete",
+					VerificationStatus: "complete",
+					ClaimCount:         1,
+					RowCount:           1,
+					MaterialSummary:    s4Bundle.MaterialSummary,
+					ContentSHA256:      s4SHA,
+				},
+			},
+		}
+		for _, tc := range badMetas {
+			t.Run(tc.name, func(t *testing.T) {
+				var buf bytes.Buffer
+				err := WriteClaimExport(context.Background(), &buf, ExportSnapshot{
+					BatchID:    "batch-c3-preflight-001",
+					Owner:      "alice",
+					Authorized: true,
+					Records: []ExportRecordSource{{
+						Owner:           "alice",
+						ProvenanceScope: "stream",
+						Paged: &ExportPagedBundleSource{
+							Meta: tc.meta,
+							NextClaimPage: func(ctx context.Context, cursor string) (ExportClaimPage, error) {
+								return ExportClaimPage{}, errors.New("must not read")
+							},
+							NextEvidencePage: func(ctx context.Context, claimID, cursor string) (ExportEvidencePage, error) {
+								return ExportEvidencePage{}, errors.New("must not read")
+							},
+						},
+					}},
+				})
+				if !errors.Is(err, ErrClaimEvidenceIntegrity) || buf.Len() != 0 {
+					t.Fatalf("%s: err=%v bytes=%d, want ErrClaimEvidenceIntegrity and 0 bytes", tc.name, err, buf.Len())
+				}
+			})
+		}
+
+		// Huge declared claim_count / row_count must not panic/OOM during slice allocation.
+		var hugeBuf bytes.Buffer
+		hugeErr := WriteClaimExport(context.Background(), &hugeBuf, ExportSnapshot{
+			BatchID:    "batch-c3-hugecount-001",
+			Owner:      "alice",
+			Authorized: true,
+			Records: []ExportRecordSource{{
+				Owner:           "alice",
+				ProvenanceScope: "stream",
+				Paged: &ExportPagedBundleSource{
+					Meta: ExportBundleMeta{
+						AnswerIdentity:     s4Bundle.AnswerIdentity,
+						VerificationID:     s4Bundle.VerificationID,
+						RecordKind:         "initial",
+						ScopeSummary:       "ok",
+						InventoryStatus:    "complete",
+						VerificationStatus: "complete",
+						ClaimCount:         1 << 40,
+						RowCount:           1 << 40,
+						MaterialSummary:    s4Bundle.MaterialSummary,
+						ContentSHA256:      s4SHA,
+					},
+					NextClaimPage: func(ctx context.Context, cursor string) (ExportClaimPage, error) {
+						return ExportClaimPage{
+							ProvenanceScope: "stream",
+							VerificationID:  s4Bundle.VerificationID,
+							ContentSHA256:   s4SHA,
+							Items:           []citation.C3ClaimInventoryItem{},
+						}, nil
+					},
+					NextEvidencePage: func(ctx context.Context, claimID, cursor string) (ExportEvidencePage, error) {
+						return ExportEvidencePage{}, nil
+					},
+				},
+			}},
+		})
+		if !errors.Is(hugeErr, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("huge count err=%v, want ErrClaimEvidenceIntegrity", hugeErr)
+		}
+		if strings.Contains(hugeBuf.String(), `"line_type":"end"`) {
+			t.Fatalf("huge count export emitted end line")
+		}
+	})
+
+	t.Run("OverOneMiBBundleAndIdentityS20Regressions", func(t *testing.T) {
+		t.Setenv("PHYTOMNI_BOT_SERVICE_TOKEN", "export-large-token")
+		t.Setenv("PHYTOMNI_API_SERVICE_TOKEN", "")
+
+		// Build a valid canonical bundle > 1 MiB (exceeds MaxInlineClaimEvidenceBytes).
+		largeBundle, largeCanon, largeSHA := buildSyntheticLargeC3Bundle(t, "exec-large-exp-1", "msg-large-exp-1", 1, 3300)
+		if int64(len(largeCanon)) <= MaxInlineClaimEvidenceBytes {
+			t.Fatalf("synthetic large bundle size = %d, want > %d", len(largeCanon), MaxInlineClaimEvidenceBytes)
+		}
+		largeRef := citation.EvidenceRef{
+			Kind:           "artifact",
+			ID:             "art-large-001",
+			ArtifactType:   "claim_evidence",
+			SchemaVersion:  2,
+			AnswerIdentity: largeBundle.AnswerIdentity,
+			VerificationID: largeBundle.VerificationID,
+			ViewID:         "view-large-001",
+			ClaimCount:     largeBundle.ClaimCount,
+			RowCount:       largeBundle.RowCount,
+			SizeBytes:      int64(len(largeCanon)),
+			ContentSHA256:  largeSHA,
+		}
+		fakeBot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Phyto-Owner") != "alice" {
+				http.Error(w, `{"error":{"type":"auth","code":403,"message":"forbidden"}}`, http.StatusForbidden)
+				return
+			}
+			execID := largeBundle.AnswerIdentity.ExecutionID
+			if r.URL.Path == "/v2/executions/"+execID+"/targets/artifact/"+largeRef.ID {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"schema_version":2,"execution_id":"` + execID + `","target":{"kind":"artifact","id":"` + largeRef.ID + `"},"resolution":"authorized","delivery_available":true,"name":"claim-evidence.json","media_type":"application/json","size_bytes":` + fmt.Sprintf("%d", len(largeCanon)) + `}`))
+				return
+			}
+			if r.URL.Path == "/v2/executions/"+execID+"/targets/artifact/"+largeRef.ID+"/content" {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Disposition", `attachment; filename="claim-evidence.json"`)
+				w.Header().Set("X-Claim-Evidence-Sha256", largeSHA)
+				w.Header().Set("X-Claim-Evidence-View-Id", largeRef.ViewID)
+				_, _ = w.Write(largeCanon)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer fakeBot.Close()
+
+		prevCfg := rxBot.BotConfig
+		rxBot.BotConfig = &rxBot.Config{BaseURL: fakeBot.URL, ProxyEnabled: true, TimeoutSeconds: 10}
+		t.Cleanup(func() { rxBot.BotConfig = prevCfg })
+
+		gdb, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sqlDB, err := gdb.DB(); err == nil {
+			sqlDB.SetMaxOpenConns(1)
+		}
+		if err := gdb.AutoMigrate(
+			&model.QuestionAgentExecutionAdmission{},
+			&model.QuestionAgentExecutionEventV2{},
+			&model.ConversationMessageV2{},
+		); err != nil {
+			t.Fatal(err)
+		}
+		db.Set("phytomni-server", gdb)
+
+		runID := "run-large-exp"
+		now := time.Now().UTC()
+		execID := largeBundle.AnswerIdentity.ExecutionID
+		msgID := largeBundle.AnswerIdentity.MessageID
+		rev := *largeBundle.AnswerIdentity.OutputRevision
+		ansSHA := largeBundle.AnswerIdentity.AnswerSHA256
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: execID, RequestFingerprint: strings.Repeat("1", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		recBytes, err := citation.MarshalJSONNoEscape(C3MessageClaimEvidenceRecord{
+			SchemaVersion:    2,
+			OutputRevision:   rev,
+			AnswerSHA256:     ansSHA,
+			DeliveryState:    citation.C3DeliveryReference,
+			ClaimEvidenceRef: &largeRef,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.ConversationMessageV2{
+			MessageID: msgID, UserName: "alice", DialogueID: "dlg-large", MessageIndex: 1,
+			ExecutionID: execID, SourceMessageID: msgID, MessageType: "assistant", Role: "assistant",
+			Visibility: "user", ContentRevision: rev, ContentSHA256: ansSHA, Content: "large",
+			ClaimEvidenceJSON: string(recBytes), Status: "complete", OccurredAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		eventRaw, err := json.Marshal(map[string]any{
+			"schema_version": 2, "execution_id": execID, "event_id": "evt-large-1", "seq": 1,
+			"type": "message.completed", "source": "bot", "occurred_at": now.Format(time.RFC3339), "trace_id": "trace-large",
+			"public_payload": map[string]any{
+				"message_id": msgID, "output_revision": rev, "content_sha256": ansSHA,
+				"chunk_index": 0, "chunk_count": 1,
+				"claim_evidence_state": citation.C3DeliveryReference,
+				"claim_evidence_ref":   largeRef,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+			UserName: "alice", ExecutionID: execID, EventID: "evt-large-1", Seq: 1,
+			EventType: "message.completed", EventJSON: string(eventRaw), CreatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		// >1 MiB dual-provenance snapshot streams cleanly without hitting ResolveClaimEvidence 1 MiB cap.
+		snap, err := NewService().BuildClaimExportSnapshot(context.Background(), "alice", execID, ClaimExportOptions{Scope: "both"})
+		if err != nil {
+			t.Fatalf(">1 MiB BuildClaimExportSnapshot failed: %v", err)
+		}
+		defer func() { _ = snap.Close() }()
+		if err := ValidateClaimExportSnapshot(context.Background(), snap); err != nil {
+			t.Fatalf(">1 MiB ValidateClaimExportSnapshot failed: %v", err)
+		}
+		var out bytes.Buffer
+		if err := WriteClaimExport(context.Background(), &out, snap); err != nil {
+			t.Fatalf(">1 MiB WriteClaimExport failed: %v", err)
+		}
+		recs, err := citation.DecodeClaimExportJSONL(out.Bytes())
+		if err != nil || len(recs) != 2 || recs[0].Header.RowCount != 3300 || recs[1].Header.RowCount != 3300 {
+			t.Fatalf(">1 MiB decoded export unexpected: len=%d err=%v", len(recs), err)
+		}
+
+		// Negative: malformed non-legacy ClaimEvidenceJSON fails closed instead of downgrading to legacy_not_collected.
+		malExec := "exec-mal-json"
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: malExec, RequestFingerprint: strings.Repeat("2", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.ConversationMessageV2{
+			MessageID: "msg-mal-json", UserName: "alice", DialogueID: "dlg-mal", MessageIndex: 1,
+			ExecutionID: malExec, SourceMessageID: "msg-mal-json", MessageType: "assistant", Role: "assistant",
+			Visibility: "user", ContentRevision: 0, Content: "ans",
+			ClaimEvidenceJSON: "not-valid-json", Status: "complete", OccurredAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewService().BuildClaimExportSnapshot(context.Background(), "alice", malExec, ClaimExportOptions{Scope: "history"}); !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("malformed ClaimEvidenceJSON err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
+
+		// Negative: history record with OutputRevision > msg.ContentRevision fails closed.
+		futureExec := "exec-future-rev"
+		futureRev := int64(3)
+		futureRef := largeRef
+		futureRef.AnswerIdentity.ExecutionID = futureExec
+		futureRef.AnswerIdentity.MessageID = "msg-future-rev"
+		futureRef.AnswerIdentity.OutputRevision = &futureRev
+		futureRecBytes, err := citation.MarshalJSONNoEscape(C3MessageClaimEvidenceRecord{
+			SchemaVersion: 2, OutputRevision: futureRev, AnswerSHA256: ansSHA,
+			DeliveryState: citation.C3DeliveryReference, ClaimEvidenceRef: &futureRef,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: futureExec, RequestFingerprint: strings.Repeat("3", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.ConversationMessageV2{
+			MessageID: "msg-future-rev", UserName: "alice", DialogueID: "dlg-fut", MessageIndex: 1,
+			ExecutionID: futureExec, SourceMessageID: "msg-future-rev", MessageType: "assistant", Role: "assistant",
+			Visibility: "user", ContentRevision: 1, ContentSHA256: ansSHA, Content: "ans",
+			ClaimEvidenceJSON: string(futureRecBytes), Status: "complete", OccurredAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewService().BuildClaimExportSnapshot(context.Background(), "alice", futureExec, ClaimExportOptions{Scope: "history"}); !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("future OutputRevision err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
+
+		// Negative: stream duplicate output_revision with conflicting message_id fails closed.
+		dupExec := "exec-dup-msg"
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: dupExec, RequestFingerprint: strings.Repeat("4", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		for i, mID := range []string{"msg-a", "msg-b"} {
+			rawEvt, _ := json.Marshal(map[string]any{
+				"schema_version": 2, "execution_id": dupExec, "event_id": fmt.Sprintf("evt-dup-%d", i), "seq": i + 1,
+				"type": "message.completed", "source": "bot", "occurred_at": now.Format(time.RFC3339), "trace_id": "t",
+				"public_payload": map[string]any{
+					"message_id": mID, "output_revision": 1, "content_sha256": ansSHA,
+					"chunk_index": 0, "chunk_count": 1,
+					"claim_evidence_state":              citation.C3DeliveryUnavailable,
+					"claim_evidence_unavailable_reason": "timeout",
+				},
+			})
+			if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+				UserName: "alice", ExecutionID: dupExec, EventID: fmt.Sprintf("evt-dup-%d", i), Seq: int64(i + 1),
+				EventType: "message.completed", EventJSON: string(rawEvt), CreatedAt: now,
+			}).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := NewService().BuildClaimExportSnapshot(context.Background(), "alice", dupExec, ClaimExportOptions{Scope: "stream"}); !errors.Is(err, ErrClaimEvidenceConflict) {
+			t.Fatalf("conflicting stream message_id err=%v, want ErrClaimEvidenceConflict", err)
+		}
+
+		// Negative: stream newer revision finalized WITHOUT claim_evidence_state must not export older revision's C3 record.
+		gapExec := "exec-rev-gap"
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: gapExec, RequestFingerprint: strings.Repeat("5", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		oldEvt, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "execution_id": gapExec, "event_id": "evt-gap-1", "seq": 1,
+			"type": "message.completed", "source": "bot", "occurred_at": now.Format(time.RFC3339), "trace_id": "t",
+			"public_payload": map[string]any{
+				"message_id": "msg-gap-1", "output_revision": 1, "content_sha256": ansSHA,
+				"chunk_index": 0, "chunk_count": 1,
+				"claim_evidence_state":              citation.C3DeliveryUnavailable,
+				"claim_evidence_unavailable_reason": "old_reason",
+			},
+		})
+		newEvtNoC3, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "execution_id": gapExec, "event_id": "evt-gap-2", "seq": 2,
+			"type": "message.completed", "source": "bot", "occurred_at": now.Format(time.RFC3339), "trace_id": "t",
+			"public_payload": map[string]any{
+				"message_id": "msg-gap-2", "output_revision": 2, "content_sha256": strings.Repeat("9", 64),
+				"chunk_index": 0, "chunk_count": 1,
+			},
+		})
+		if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+			UserName: "alice", ExecutionID: gapExec, EventID: "evt-gap-1", Seq: 1,
+			EventType: "message.completed", EventJSON: string(oldEvt), CreatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+			UserName: "alice", ExecutionID: gapExec, EventID: "evt-gap-2", Seq: 2,
+			EventType: "message.completed", EventJSON: string(newEvtNoC3), CreatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		gapSnap, err := NewService().BuildClaimExportSnapshot(context.Background(), "alice", gapExec, ClaimExportOptions{Scope: "stream"})
+		if err != nil {
+			t.Fatalf("gap snapshot failed: %v", err)
+		}
+		var gapBuf bytes.Buffer
+		if err := WriteClaimExport(context.Background(), &gapBuf, gapSnap); err != nil {
+			t.Fatalf("gap WriteClaimExport failed: %v", err)
+		}
+		gapRecs, err := citation.DecodeClaimExportJSONL(gapBuf.Bytes())
+		if err != nil || len(gapRecs) != 1 ||
+			gapRecs[0].BundleState != "unverified" ||
+			gapRecs[0].Header.AnswerIdentity.OutputRevision == nil || *gapRecs[0].Header.AnswerIdentity.OutputRevision != 2 ||
+			gapRecs[0].Header.IncompleteReason == nil || *gapRecs[0].Header.IncompleteReason == "old_reason" {
+			t.Fatalf("gap export leaked older revision: recs=%+v err=%v", gapRecs, err)
+		}
+
+		// Negative: stream ref with mismatched MessageID fails closed.
+		badRefExec := "exec-bad-ref-msg"
+		badRef := largeRef
+		badRef.AnswerIdentity.ExecutionID = badRefExec
+		badRef.AnswerIdentity.MessageID = "msg-wrong"
+		badRefRev := int64(1)
+		badRef.AnswerIdentity.OutputRevision = &badRefRev
+		badRefEvt, _ := json.Marshal(map[string]any{
+			"schema_version": 2, "execution_id": badRefExec, "event_id": "evt-br-1", "seq": 1,
+			"type": "message.completed", "source": "bot", "occurred_at": now.Format(time.RFC3339), "trace_id": "t",
+			"public_payload": map[string]any{
+				"message_id": "msg-right", "output_revision": 1, "content_sha256": ansSHA,
+				"chunk_index": 0, "chunk_count": 1,
+				"claim_evidence_state": citation.C3DeliveryReference,
+				"claim_evidence_ref":   badRef,
+			},
+		})
+		if err := gdb.Create(&model.QuestionAgentExecutionAdmission{
+			UserName: "alice", ExecutionID: badRefExec, RequestFingerprint: strings.Repeat("6", 64),
+			FingerprintVersion: 2, BotRunID: &runID, Status: "succeeded", TrackingHealth: "healthy",
+			CreatedAt: now, UpdatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := gdb.Create(&model.QuestionAgentExecutionEventV2{
+			UserName: "alice", ExecutionID: badRefExec, EventID: "evt-br-1", Seq: 1,
+			EventType: "message.completed", EventJSON: string(badRefEvt), CreatedAt: now,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewService().BuildClaimExportSnapshot(context.Background(), "alice", badRefExec, ClaimExportOptions{Scope: "stream"}); !errors.Is(err, ErrClaimEvidenceIntegrity) {
+			t.Fatalf("mismatched ref message_id err=%v, want ErrClaimEvidenceIntegrity", err)
+		}
+	})
+}
+
+func buildSyntheticLargeC3Bundle(t *testing.T, execID, msgID string, rev int64, rowCount int) (citation.EvidenceBundle, []byte, string) {
+	t.Helper()
+	answer := "OsSYN1 regulates stem height."
+	ansSum := sha256.Sum256([]byte(answer))
+	ansSHA := hex.EncodeToString(ansSum[:])
+	occID := "occ-lg-1"
+	ver := "v1"
+	verSrc := "upstream"
+	origin := "auto_suggested"
+	pad := strings.Repeat("x", 220)
+	rows := make([]citation.C3ClaimEvidenceRow, 0, rowCount)
+	for i := 0; i < rowCount; i++ {
+		docID := fmt.Sprintf("doc-lg-%05d", i)
+		loc := fmt.Sprintf("section:results#p%d", i)
+		snip := fmt.Sprintf("Row %05d %s", i, pad)
+		title := fmt.Sprintf("Paper %05d", i)
+		rows = append(rows, citation.C3ClaimEvidenceRow{
+			ClaimID:            "claim-lg-1",
+			Text:               answer,
+			DocID:              &docID,
+			Version:            &ver,
+			VersionSource:      &verSrc,
+			Locator:            &loc,
+			Relation:           "supports",
+			Snippet:            &snip,
+			DocTitle:           &title,
+			VerificationOrigin: &origin,
+			Associations:       []citation.C3EvidenceAssociation{{OccurrenceID: &occID, SourceScope: "same_round_other"}},
+		})
+	}
+	bundle := citation.EvidenceBundle{
+		SchemaVersion: 2,
+		AnswerIdentity: citation.C3AnswerIdentity{
+			Kind:           "v2",
+			ExecutionID:    execID,
+			MessageID:      msgID,
+			OutputRevision: &rev,
+			AnswerSHA256:   ansSHA,
+		},
+		VerificationID:     "ver-lg-1",
+		RecordKind:         "initial",
+		ScopeSummary:       "Large streaming export verification.",
+		InventoryStatus:    "complete",
+		VerificationStatus: "complete",
+		ClaimCount:         1,
+		RowCount:           int64(rowCount),
+		MaterialSummary:    []citation.C3MaterialSummaryEntry{},
+		ClaimInventory: []citation.C3ClaimInventoryItem{
+			{
+				ClaimID:       "claim-lg-1",
+				Text:          answer,
+				Qualifiers:    []string{},
+				InTargetScope: true,
+				ScopeStatus:   "in_scope",
+				CheckStatus:   "complete",
+				Occurrences: []citation.C3ClaimOccurrence{
+					{
+						OccurrenceID:      occID,
+						Quote:             answer,
+						Context:           answer,
+						Start:             0,
+						End:               int64(len([]rune(answer))),
+						CandidateLocators: []citation.C3CandidateLocator{},
+						OriginalCitations: []citation.C3OriginalCitationCheck{},
+					},
+				},
+			},
+		},
+		ClaimEvidence: rows,
+	}
+	canon, err := citation.CanonicalC3(bundle)
+	if err != nil {
+		t.Fatalf("CanonicalC3(large): %v", err)
+	}
+	sum := sha256.Sum256(canon)
+	return bundle, canon, hex.EncodeToString(sum[:])
 }

@@ -3,6 +3,7 @@ package api_handler
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -405,8 +406,29 @@ func (ph *Handler) ExecutionClaimEvidenceExport(ctx *gin.Context) {
 		opts.OutputRevision = &rev
 	}
 	reqCtx := ctx.Request.Context()
+	if err := reqCtx.Err(); err != nil {
+		status := http.StatusGatewayTimeout
+		if errors.Is(err, context.Canceled) {
+			status = 499
+		}
+		ctx.JSON(status, gin.H{"code": status, "message": i18n.T(ctx, "execution.history_unavailable")})
+		return
+	}
 	snapshot, err := ph.service.BuildClaimExportSnapshot(reqCtx, username, executionID, opts)
 	if err != nil {
+		claimEvidenceContentError(ctx, err)
+		return
+	}
+	defer func() { _ = snapshot.Close() }()
+	if err := api_service.ValidateClaimExportSnapshot(reqCtx, snapshot); err != nil {
+		if errors.Is(err, context.Canceled) {
+			ctx.JSON(499, gin.H{"code": 499, "message": i18n.T(ctx, "execution.history_unavailable")})
+			return
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			ctx.JSON(http.StatusGatewayTimeout, gin.H{"code": http.StatusGatewayTimeout, "message": i18n.T(ctx, "execution.history_unavailable")})
+			return
+		}
 		claimEvidenceContentError(ctx, err)
 		return
 	}

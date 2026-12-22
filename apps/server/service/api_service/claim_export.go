@@ -21,7 +21,18 @@ import (
 const (
 	claimExportSchemaVersion int64 = 2
 	claimExportMaxPages            = 10000
+	claimExportMaxPrealloc   int64 = 1024
 )
+
+func cappedSliceHint(count int64) int {
+	if count <= 0 {
+		return 0
+	}
+	if count > claimExportMaxPrealloc {
+		return int(claimExportMaxPrealloc)
+	}
+	return int(count)
+}
 
 var (
 	// ErrClaimExportDisallowedField signals an unauthorized or unknown extra
@@ -67,10 +78,26 @@ type ExportEvidencePage struct {
 
 // ExportPagedBundleSource streams claims and evidence rows chunk-by-chunk from
 // one single provenance source without buffering an entire export in advance.
+//
+// Ordering contract: NextClaimPage must yield claim_inventory in exact canonical
+// bundle order, and NextEvidencePage must yield claim_evidence rows in exact
+// canonical bundle order grouped by claimOrder so rebuilt canonical bytes match
+// Meta.ContentSHA256. Bundles whose claim_evidence array interleaves rows across
+// claims should stream via ExportRawBundleSource instead.
 type ExportPagedBundleSource struct {
 	Meta             ExportBundleMeta
 	NextClaimPage    func(ctx context.Context, cursor string) (ExportClaimPage, error)
 	NextEvidencePage func(ctx context.Context, claimID, cursor string) (ExportEvidencePage, error)
+}
+
+// ExportRawBundleSource streams one canonical claim-evidence/v2 bundle artifact
+// lazily without imposing the 1 MiB inline resolution cap. Exactly one of Stream
+// (pre-opened and header-verified by BuildClaimExportSnapshot) or Open must be
+// non-nil; WriteClaimExport always closes the underlying reader.
+type ExportRawBundleSource struct {
+	Ref    citation.EvidenceRef
+	Stream io.ReadCloser
+	Open   func(ctx context.Context) (io.ReadCloser, error)
 }
 
 // ExportUnverifiedMeta describes an explicit non-collected or unavailable record
@@ -89,6 +116,7 @@ type ExportRecordSource struct {
 	ExpectedContentSHA256 string
 	Bundle                *citation.EvidenceBundle
 	Paged                 *ExportPagedBundleSource
+	Raw                   *ExportRawBundleSource
 	Legacy                *citation.LegacyUncollectedEnvelope
 	Unverified            *ExportUnverifiedMeta
 	ExtraFields           map[string]any
@@ -101,6 +129,23 @@ type ExportSnapshot struct {
 	Owner      string
 	Authorized bool
 	Records    []ExportRecordSource
+}
+
+// Close releases any unconsumed pre-opened raw artifact streams held by the snapshot.
+func (s *ExportSnapshot) Close() error {
+	if s == nil {
+		return nil
+	}
+	var firstErr error
+	for i := range s.Records {
+		if s.Records[i].Raw != nil && s.Records[i].Raw.Stream != nil {
+			if err := s.Records[i].Raw.Stream.Close(); err != nil && firstErr == nil {
+				firstErr = err
+			}
+			s.Records[i].Raw.Stream = nil
+		}
+	}
+	return firstErr
 }
 
 // ClaimExportOptions configures owner-scoped snapshot selection for exports.
@@ -152,31 +197,34 @@ func validateExportPagedMeta(meta ExportBundleMeta) error {
 	if !isLowerHex64(meta.ContentSHA256) {
 		return fmt.Errorf("%w: invalid content_sha256", ErrClaimEvidenceIntegrity)
 	}
+	if strings.TrimSpace(meta.ScopeSummary) == "" {
+		return fmt.Errorf("%w: blank scope_summary", ErrClaimEvidenceIntegrity)
+	}
+	if meta.MaterialSummary == nil {
+		return fmt.Errorf("%w: material_summary must be non-nil slice", ErrClaimEvidenceIntegrity)
+	}
 	if meta.ClaimCount < 0 || meta.RowCount < 0 {
 		return fmt.Errorf("%w: negative counts", ErrClaimEvidenceIntegrity)
 	}
-	if meta.RecordKind == "initial" && meta.ParentVerificationID != nil {
-		return fmt.Errorf("%w: initial record forbids parent_verification_id", ErrClaimEvidenceIntegrity)
+	if meta.ClaimCount == 0 && meta.RowCount > 0 {
+		return fmt.Errorf("%w: row_count must be zero when claim_count is zero", ErrClaimEvidenceIntegrity)
 	}
-	if meta.RecordKind != "initial" {
-		if meta.RecordKind != "supplement" && meta.RecordKind != "recheck" {
-			return fmt.Errorf("%w: invalid record_kind", ErrClaimEvidenceIntegrity)
-		}
-		if meta.ParentVerificationID == nil || *meta.ParentVerificationID == meta.VerificationID {
-			return fmt.Errorf("%w: invalid parent_verification_id", ErrClaimEvidenceIntegrity)
-		}
+	if meta.InventoryStatus != "complete" && meta.InventoryStatus != "incomplete" && meta.InventoryStatus != "not_collected" {
+		return fmt.Errorf("%w: invalid inventory_status %q", ErrClaimEvidenceIntegrity, meta.InventoryStatus)
 	}
-	if (meta.InventoryStatus == "incomplete" || meta.VerificationStatus == "incomplete") &&
-		(meta.IncompleteReason == nil || strings.TrimSpace(*meta.IncompleteReason) == "") {
-		return fmt.Errorf("%w: incomplete status requires incomplete_reason", ErrClaimEvidenceIntegrity)
+	if meta.VerificationStatus != "not_requested" && meta.VerificationStatus != "running" && meta.VerificationStatus != "complete" && meta.VerificationStatus != "incomplete" {
+		return fmt.Errorf("%w: invalid verification_status %q", ErrClaimEvidenceIntegrity, meta.VerificationStatus)
 	}
-	header := map[string]any{
+	// Always validate answer_identity, lineage, record_kind, parent_verification_id,
+	// statuses, and incomplete_reason through the locked G2 header decoder using an
+	// empty-state header probe (even when ClaimCount+RowCount > 0).
+	probeHeader := map[string]any{
 		"schema_version":         claimExportSchemaVersion,
 		"batch_id":               "preflight",
 		"record_seq":             int64(1),
 		"line_seq":               int64(1),
 		"provenance_scope":       "stream",
-		"bundle_state":           exportBundleState(meta.ClaimCount, meta.RowCount),
+		"bundle_state":           "empty",
 		"line_type":              "header",
 		"answer_identity":        meta.AnswerIdentity,
 		"verification_id":        meta.VerificationID,
@@ -185,17 +233,17 @@ func validateExportPagedMeta(meta ExportBundleMeta) error {
 		"inventory_status":       meta.InventoryStatus,
 		"verification_status":    meta.VerificationStatus,
 		"incomplete_reason":      meta.IncompleteReason,
-		"claim_count":            meta.ClaimCount,
-		"row_count":              meta.RowCount,
+		"claim_count":            int64(0),
+		"row_count":              int64(0),
 		"content_sha256":         meta.ContentSHA256,
 	}
-	end := map[string]any{
+	probeEnd := map[string]any{
 		"schema_version":   claimExportSchemaVersion,
 		"batch_id":         "preflight",
 		"record_seq":       int64(1),
 		"line_seq":         int64(2),
 		"provenance_scope": "stream",
-		"bundle_state":     exportBundleState(meta.ClaimCount, meta.RowCount),
+		"bundle_state":     "empty",
 		"line_type":        "end",
 		"verification_id":  meta.VerificationID,
 		"claim_count":      int64(0),
@@ -203,19 +251,17 @@ func validateExportPagedMeta(meta ExportBundleMeta) error {
 		"line_count":       int64(2),
 		"content_sha256":   meta.ContentSHA256,
 	}
-	if meta.ClaimCount+meta.RowCount == 0 {
-		hdrBytes, err := citation.CanonicalC3(header)
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
-		}
-		endBytes, err := citation.CanonicalC3(end)
-		if err != nil {
-			return fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
-		}
-		raw := append(append(hdrBytes, '\n'), endBytes...)
-		if _, err := citation.DecodeClaimExportJSONL(raw); err != nil {
-			return fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
-		}
+	hdrBytes, err := citation.CanonicalC3(probeHeader)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	endBytes, err := citation.CanonicalC3(probeEnd)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	raw := append(append(hdrBytes, '\n'), endBytes...)
+	if _, err := citation.DecodeClaimExportJSONL(raw); err != nil {
+		return fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
 	}
 	return nil
 }
@@ -272,6 +318,9 @@ func preflightExportSnapshot(snapshot ExportSnapshot) ([]string, error) {
 		if src.Paged != nil {
 			kindCount++
 		}
+		if src.Raw != nil {
+			kindCount++
+		}
 		if src.Legacy != nil {
 			kindCount++
 		}
@@ -296,6 +345,17 @@ func preflightExportSnapshot(snapshot ExportSnapshot) ([]string, error) {
 				return nil, err
 			}
 			digests[i] = src.Paged.Meta.ContentSHA256
+		case src.Raw != nil:
+			if err := citation.ValidateEvidenceRef(src.Raw.Ref); err != nil {
+				return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+			}
+			if src.Raw.Ref.SizeBytes > MaxClaimExportBundleBytes {
+				return nil, ErrClaimEvidenceTooLarge
+			}
+			if (src.Raw.Stream == nil) == (src.Raw.Open == nil) {
+				return nil, fmt.Errorf("%w: raw source requires exactly one of Stream or Open", ErrClaimEvidenceIntegrity)
+			}
+			digests[i] = src.Raw.Ref.ContentSHA256
 		case src.Legacy != nil:
 			canon, err := citation.CanonicalC3(*src.Legacy)
 			if err != nil {
@@ -538,10 +598,10 @@ func writeExportPagedRecord(
 		return err
 	}
 
-	rebuiltClaims := make([]citation.C3ClaimInventoryItem, 0, meta.ClaimCount)
-	rebuiltEvidence := make([]citation.C3ClaimEvidenceRow, 0, meta.RowCount)
-	claimOrder := make([]string, 0, meta.ClaimCount)
-	seenClaims := make(map[string]struct{}, meta.ClaimCount)
+	rebuiltClaims := make([]citation.C3ClaimInventoryItem, 0, cappedSliceHint(meta.ClaimCount))
+	rebuiltEvidence := make([]citation.C3ClaimEvidenceRow, 0, cappedSliceHint(meta.RowCount))
+	claimOrder := make([]string, 0, cappedSliceHint(meta.ClaimCount))
+	seenClaims := make(map[string]struct{}, cappedSliceHint(meta.ClaimCount))
 	var lineSeq int64 = 1
 
 	if meta.ClaimCount > 0 {
@@ -696,6 +756,20 @@ func writeExportUnverifiedRecord(
 	return writeCanonicalJSONLine(dst, end)
 }
 
+// ValidateClaimExportSnapshot verifies context liveness, authorization, and
+// snapshot preflight invariants without consuming any streaming reader or
+// writing output bytes.
+func ValidateClaimExportSnapshot(ctx context.Context, snapshot ExportSnapshot) error {
+	if ctx == nil {
+		return errors.New("claim export context is nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := preflightExportSnapshot(snapshot)
+	return err
+}
+
 // WriteClaimExport streams authorized claim-evidence/v2 records as canonical
 // UTF-8 JSONL conforming to the locked G2 export schema. Any mid-stream read
 // failure, integrity mismatch, or context cancellation aborts immediately
@@ -705,6 +779,7 @@ func WriteClaimExport(
 	dst io.Writer,
 	snapshot ExportSnapshot,
 ) error {
+	defer func() { _ = snapshot.Close() }()
 	if ctx == nil {
 		return errors.New("claim export context is nil")
 	}
@@ -725,6 +800,8 @@ func WriteClaimExport(
 			err = writeExportBundleRecord(ctx, dst, snapshot.BatchID, recordSeq, src.ProvenanceScope, *src.Bundle, digests[i])
 		case src.Paged != nil:
 			err = writeExportPagedRecord(ctx, dst, snapshot.BatchID, recordSeq, src.ProvenanceScope, src.Paged)
+		case src.Raw != nil:
+			err = writeExportRawBundleRecord(ctx, dst, snapshot.BatchID, recordSeq, src.ProvenanceScope, src.Raw)
 		case src.Legacy != nil:
 			reason := src.Legacy.Reason
 			err = writeExportUnverifiedRecord(ctx, dst, snapshot.BatchID, recordSeq, src.ProvenanceScope, src.Legacy.AnswerIdentity, "not_requested", &reason)
@@ -747,6 +824,36 @@ func makeClaimExportBatchID(executionID, scope string, revision *int64) string {
 	return "c3exp-" + hex.EncodeToString(sum[:12])
 }
 
+func (ps *Service) openRawReferenceExportSource(
+	ctx context.Context,
+	owner, executionID, scope string,
+	ref citation.EvidenceRef,
+) (*ExportRecordSource, error) {
+	if err := citation.ValidateEvidenceRef(ref); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
+	}
+	if ref.SizeBytes > MaxClaimExportBundleBytes {
+		return nil, ErrClaimEvidenceTooLarge
+	}
+	body, meta, err := ps.OpenExecutionTargetContentV2(ctx, owner, executionID, "artifact", ref.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkClaimEvidenceHeaders(ref, meta); err != nil {
+		_ = body.Close()
+		return nil, err
+	}
+	return &ExportRecordSource{
+		Owner:                 owner,
+		ProvenanceScope:       scope,
+		ExpectedContentSHA256: ref.ContentSHA256,
+		Raw: &ExportRawBundleSource{
+			Ref:    ref,
+			Stream: body,
+		},
+	}, nil
+}
+
 func (ps *Service) buildStreamExportRecord(
 	ctx context.Context,
 	owner, executionID string,
@@ -760,6 +867,10 @@ func (ps *Service) buildStreamExportRecord(
 	}
 	var selectedRec *C3MessageClaimEvidenceRecord
 	var selectedMsgID string
+	var latestFinalRev int64 = -1
+	var latestFinalMsgID string
+	var latestFinalDigest string
+	sawAnyC3 := false
 	for _, row := range eventRows {
 		var event rxBot.ExecutionEventV2
 		if err := json.Unmarshal([]byte(row.EventJSON), &event); err != nil {
@@ -772,9 +883,27 @@ func (ps *Service) buildStreamExportRecord(
 		if err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrClaimEvidenceIntegrity, err)
 		}
+		isFinalMsg := false
+		if event.PublicPayload != nil && (event.Type == "message.snapshot" || event.Type == "message.completed") {
+			chunkIdx, idxOK := payloadInt64(event.PublicPayload, "chunk_index")
+			chunkCnt, cntOK := payloadInt64(event.PublicPayload, "chunk_count")
+			if idxOK && cntOK && chunkCnt >= 1 && chunkIdx == chunkCnt-1 {
+				isFinalMsg = true
+			}
+		}
 		if c3State == nil {
+			if targetRevision == nil && isFinalMsg {
+				if rev, ok := payloadInt64(event.PublicPayload, "output_revision"); ok && rev > latestFinalRev {
+					latestFinalRev = rev
+					latestFinalMsgID, _ = event.PublicPayload["message_id"].(string)
+					latestFinalDigest, _ = event.PublicPayload["content_sha256"].(string)
+					selectedRec = nil
+					selectedMsgID = ""
+				}
+			}
 			continue
 		}
+		sawAnyC3 = true
 		rev, ok := payloadInt64(event.PublicPayload, "output_revision")
 		if !ok || rev < 0 {
 			return nil, ErrClaimEvidenceIntegrity
@@ -788,31 +917,58 @@ func (ps *Service) buildStreamExportRecord(
 		if rec == nil {
 			continue
 		}
+		if targetRevision == nil && rev > latestFinalRev {
+			latestFinalRev = rev
+			latestFinalMsgID = msgID
+			latestFinalDigest = digest
+		}
 		if selectedRec == nil || rev > selectedRec.OutputRevision {
+			if targetRevision == nil && rev < latestFinalRev {
+				continue
+			}
 			selectedRec = rec
 			selectedMsgID = msgID
-		} else if rev == selectedRec.OutputRevision && !c3MessageRecordEqual(selectedRec, rec) {
-			return nil, ErrClaimEvidenceConflict
+		} else if rev == selectedRec.OutputRevision {
+			if msgID != selectedMsgID || !c3MessageRecordEqual(selectedRec, rec) {
+				return nil, ErrClaimEvidenceConflict
+			}
 		}
 	}
 	if selectedRec == nil {
+		if targetRevision == nil && sawAnyC3 && latestFinalRev >= 0 {
+			if !isLowerHex64(latestFinalDigest) || !claimExportIDPattern.MatchString(latestFinalMsgID) {
+				return nil, ErrClaimEvidenceIntegrity
+			}
+			rev := latestFinalRev
+			reason := "newer_revision_missing_verification"
+			return &ExportRecordSource{
+				Owner:           owner,
+				ProvenanceScope: "stream",
+				Unverified: &ExportUnverifiedMeta{
+					AnswerIdentity: citation.C3AnswerIdentity{
+						Kind:           "v2",
+						ExecutionID:    executionID,
+						MessageID:      latestFinalMsgID,
+						OutputRevision: &rev,
+						AnswerSHA256:   latestFinalDigest,
+					},
+					VerificationStatus: "incomplete",
+					IncompleteReason:   &reason,
+				},
+			}, nil
+		}
 		return nil, nil
 	}
 	if selectedRec.DeliveryState == citation.C3DeliveryReference && selectedRec.ClaimEvidenceRef != nil {
 		ref := *selectedRec.ClaimEvidenceRef
-		if ref.AnswerIdentity.Kind != "v2" || ref.AnswerIdentity.ExecutionID != executionID {
+		if ref.AnswerIdentity.Kind != "v2" ||
+			ref.AnswerIdentity.ExecutionID != executionID ||
+			selectedMsgID == "" || ref.AnswerIdentity.MessageID != selectedMsgID ||
+			ref.AnswerIdentity.OutputRevision == nil || *ref.AnswerIdentity.OutputRevision != selectedRec.OutputRevision ||
+			ref.AnswerIdentity.AnswerSHA256 != selectedRec.AnswerSHA256 {
 			return nil, ErrClaimEvidenceIntegrity
 		}
-		bundle, err := ps.ResolveClaimEvidence(ctx, owner, ref)
-		if err != nil {
-			return nil, err
-		}
-		return &ExportRecordSource{
-			Owner:                 owner,
-			ProvenanceScope:       "stream",
-			ExpectedContentSHA256: ref.ContentSHA256,
-			Bundle:                &bundle,
-		}, nil
+		return ps.openRawReferenceExportSource(ctx, owner, executionID, "stream", ref)
 	}
 	if selectedRec.DeliveryState == citation.C3DeliveryUnavailable && selectedRec.UnavailableReason != nil {
 		rev := selectedRec.OutputRevision
@@ -856,6 +1012,14 @@ func (ps *Service) buildHistoryExportRecord(
 	if err != nil {
 		return nil, err
 	}
+	if msg.ContentRevision < 0 ||
+		!claimExportIDPattern.MatchString(executionID) ||
+		!claimExportIDPattern.MatchString(msg.MessageID) {
+		return nil, ErrClaimEvidenceIntegrity
+	}
+	if msg.ContentSHA256 != "" && !isLowerHex64(msg.ContentSHA256) {
+		return nil, ErrClaimEvidenceIntegrity
+	}
 	rev := msg.ContentRevision
 	ansSHA := msg.ContentSHA256
 	if ansSHA == "" {
@@ -869,7 +1033,24 @@ func (ps *Service) buildHistoryExportRecord(
 		AnswerSHA256:   ansSHA,
 	}
 	trimmed := strings.TrimSpace(msg.ClaimEvidenceJSON)
-	if trimmed == "" || !isC3MessageClaimEvidenceRecordJSON(trimmed) {
+	if trimmed == "" || trimmed == "null" {
+		return &ExportRecordSource{
+			Owner:           owner,
+			ProvenanceScope: "history",
+			Legacy: &citation.LegacyUncollectedEnvelope{
+				Status:         citation.C3StatusUnverified,
+				Reason:         citation.C3ReasonLegacyNotCollected,
+				AnswerIdentity: answerID,
+			},
+		}, nil
+	}
+	if !isC3MessageClaimEvidenceRecordJSON(trimmed) {
+		if trimmed[0] != '[' {
+			return nil, ErrClaimEvidenceIntegrity
+		}
+		if _, decErr := citation.DecodeClaimEvidenceRows(json.RawMessage(trimmed)); decErr != nil {
+			return nil, ErrClaimEvidenceIntegrity
+		}
 		return &ExportRecordSource{
 			Owner:           owner,
 			ProvenanceScope: "history",
@@ -883,6 +1064,9 @@ func (ps *Service) buildHistoryExportRecord(
 	rec, err := DecodeC3MessageClaimEvidenceRecord([]byte(trimmed))
 	if err != nil {
 		return nil, err
+	}
+	if rec.OutputRevision > msg.ContentRevision {
+		return nil, ErrClaimEvidenceIntegrity
 	}
 	if rec.OutputRevision == msg.ContentRevision && msg.ContentSHA256 != "" && rec.AnswerSHA256 != msg.ContentSHA256 {
 		return nil, ErrClaimEvidenceIntegrity
@@ -903,19 +1087,12 @@ func (ps *Service) buildHistoryExportRecord(
 		ref := *rec.ClaimEvidenceRef
 		if ref.AnswerIdentity.Kind != "v2" ||
 			ref.AnswerIdentity.ExecutionID != executionID ||
-			ref.AnswerIdentity.MessageID != msg.MessageID {
+			ref.AnswerIdentity.MessageID != msg.MessageID ||
+			ref.AnswerIdentity.OutputRevision == nil || *ref.AnswerIdentity.OutputRevision != msg.ContentRevision ||
+			ref.AnswerIdentity.AnswerSHA256 != rec.AnswerSHA256 {
 			return nil, ErrClaimEvidenceIntegrity
 		}
-		bundle, err := ps.ResolveClaimEvidence(ctx, owner, ref)
-		if err != nil {
-			return nil, err
-		}
-		return &ExportRecordSource{
-			Owner:                 owner,
-			ProvenanceScope:       "history",
-			ExpectedContentSHA256: ref.ContentSHA256,
-			Bundle:                &bundle,
-		}, nil
+		return ps.openRawReferenceExportSource(ctx, owner, executionID, "history", ref)
 	}
 	if rec.DeliveryState == citation.C3DeliveryUnavailable && rec.UnavailableReason != nil {
 		return &ExportRecordSource{
@@ -933,11 +1110,16 @@ func (ps *Service) buildHistoryExportRecord(
 
 // BuildClaimExportSnapshot authorizes owner access to executionID and loads
 // independent stream and history sources for the requested scope and revision.
+// Reference bundles are opened lazily for streaming without buffering full
+// bundles in memory or enforcing the 1 MiB inline resolution limit.
 func (ps *Service) BuildClaimExportSnapshot(
 	ctx context.Context,
 	owner, executionID string,
 	opts ClaimExportOptions,
 ) (ExportSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return ExportSnapshot{}, err
+	}
 	if strings.TrimSpace(owner) == "" || strings.TrimSpace(executionID) == "" {
 		return ExportSnapshot{}, ErrExecutionRunOwnership
 	}
@@ -955,10 +1137,16 @@ func (ps *Service) BuildClaimExportSnapshot(
 		return ExportSnapshot{}, err
 	}
 
+	var snapshot ExportSnapshot
 	var records []ExportRecordSource
+	cleanup := func() {
+		snapshot.Records = records
+		_ = snapshot.Close()
+	}
 	if scope == "both" || scope == "stream" {
 		rec, err := ps.buildStreamExportRecord(ctx, owner, executionID, opts.OutputRevision)
 		if err != nil {
+			cleanup()
 			return ExportSnapshot{}, err
 		}
 		if rec != nil {
@@ -968,6 +1156,7 @@ func (ps *Service) BuildClaimExportSnapshot(
 	if scope == "both" || scope == "history" {
 		rec, err := ps.buildHistoryExportRecord(ctx, owner, executionID, opts.OutputRevision)
 		if err != nil {
+			cleanup()
 			return ExportSnapshot{}, err
 		}
 		if rec != nil {
@@ -977,10 +1166,11 @@ func (ps *Service) BuildClaimExportSnapshot(
 	if len(records) == 0 {
 		return ExportSnapshot{}, ErrExecutionRunOwnership
 	}
-	return ExportSnapshot{
+	snapshot = ExportSnapshot{
 		BatchID:    makeClaimExportBatchID(executionID, scope, opts.OutputRevision),
 		Owner:      owner,
 		Authorized: true,
 		Records:    records,
-	}, nil
+	}
+	return snapshot, nil
 }
