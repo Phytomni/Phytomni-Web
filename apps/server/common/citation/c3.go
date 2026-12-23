@@ -1563,9 +1563,9 @@ func decodeClaimOccurrence(obj map[string]any, path string) (C3ClaimOccurrence, 
 	if err != nil {
 		return C3ClaimOccurrence{}, err
 	}
-	contextRunes := []rune(context)
-	if end <= start || end > int64(len(contextRunes)) || string(contextRunes[start:end]) != quote {
-		return C3ClaimOccurrence{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "quote"), "quote does not match context Unicode code-point span [%d,%d)", start, end)
+	quoteRunes := []rune(quote)
+	if end <= start || int64(len(quoteRunes)) != end-start {
+		return C3ClaimOccurrence{}, newC3Error(C3ReasonInvalidFormat, c3JoinPath(path, "quote"), "quote length does not match Unicode code-point span [%d,%d)", start, end)
 	}
 	sectionID, err := c3OptID(obj, path, "section_id", true)
 	if err != nil {

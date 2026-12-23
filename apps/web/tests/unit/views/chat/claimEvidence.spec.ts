@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 import type { EvidenceRef } from "@/utils/claim-evidence-v2";
-import { canonicalizeC3Json, sha256Hex } from "@/utils/claim-evidence-v2";
+import {
+  canonicalizeC3Json,
+  decodeEvidenceBundle,
+  decodeEvidencePage,
+  sha256Hex,
+} from "@/utils/claim-evidence-v2";
 import {
   ClaimEvidenceAccessError,
   clearClaimEvidenceCache,
@@ -1321,5 +1326,107 @@ describe("C3 v2 real send, stream reduction, and history reconciliation", () => 
     expect(
       state3.renderedChat?.messages[0]?.claim_evidence_verifying
     ).toBeUndefined();
+  });
+
+  it("accepts multi-sentence claim occurrences whose full-answer offsets exceed local context length while rejecting quote length mismatches", async () => {
+    const prefix = "Introductory sentence about rice drought genetics. ".repeat(
+      5
+    );
+    const quote = "DNA methylation improves drought yield by 25% [1].";
+    const localContext = `In field trials, ${quote}`;
+    const start = prefix.length + "In field trials, ".length;
+    const end = start + quote.length;
+    expect(end).toBeGreaterThan(localContext.length);
+    const fullAnswer = prefix + localContext;
+    const answerSha = await sha256Hex(new TextEncoder().encode(fullAnswer));
+
+    const item = {
+      claim_id: "clm-multi-ts-1",
+      text: "DNA methylation improves drought yield by 25%.",
+      qualifiers: [],
+      in_target_scope: true,
+      scope_status: "in_scope" as const,
+      check_status: "no_checkable_material" as const,
+      has_conflict: false,
+      incomplete_reason: "no_checkable_material",
+      parent_binding: null,
+      occurrences: [
+        {
+          occurrence_id: "occ-multi-ts-1",
+          quote,
+          context: localContext,
+          start,
+          end,
+          section_id: null,
+          candidate_locators: [],
+          original_citations: [],
+        },
+      ],
+    };
+    const bundle = {
+      schema_version: 2,
+      answer_identity: {
+        kind: "v2" as const,
+        execution_id: "exec-multi-ts-1",
+        message_id: "msg-multi-ts-1",
+        output_revision: 1,
+        answer_sha256: answerSha,
+      },
+      verification_id: "ver-multi-ts-1",
+      record_kind: "initial" as const,
+      parent_verification_id: null,
+      scope_summary: "all_key_claims",
+      inventory_status: "complete" as const,
+      verification_status: "complete" as const,
+      incomplete_reason: null,
+      claim_count: 1,
+      row_count: 0,
+      material_summary: [],
+      claim_inventory: [item],
+      claim_evidence: [],
+    };
+    const decodedBundle = decodeEvidenceBundle(bundle);
+    expect(decodedBundle.ok).toBe(true);
+
+    const bundleSha = await sha256Hex(
+      new TextEncoder().encode(canonicalizeC3Json(bundle))
+    );
+    const pageWithoutSha = {
+      schema_version: 2,
+      view: "inventory" as const,
+      claim_id: null,
+      answer_identity: bundle.answer_identity,
+      verification_id: "ver-multi-ts-1",
+      content_sha256: bundleSha,
+      view_id: "view-multi-ts-1",
+      offset: 0,
+      limit: 50,
+      total: 1,
+      items: [item],
+      next_cursor: null,
+    };
+    const pageSha = await sha256Hex(
+      new TextEncoder().encode(canonicalizeC3Json(pageWithoutSha))
+    );
+    const decodedPage = decodeEvidencePage({
+      ...pageWithoutSha,
+      page_sha256: pageSha,
+    });
+    expect(decodedPage.ok).toBe(true);
+
+    const badBundle = {
+      ...bundle,
+      claim_inventory: [
+        {
+          ...item,
+          occurrences: [{ ...item.occurrences[0], end: end + 1 }],
+        },
+      ],
+    };
+    const badDecoded = decodeEvidenceBundle(badBundle);
+    expect(badDecoded.ok).toBe(false);
+    if (!badDecoded.ok) {
+      expect(badDecoded.reason).toBe("invalid_format");
+    }
   });
 });

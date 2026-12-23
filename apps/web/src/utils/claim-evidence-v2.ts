@@ -1088,11 +1088,8 @@ function decodeClaimOccurrence(
   ) {
     return fail();
   }
-  const contextChars = [...value.context];
-  if (
-    value.end > contextChars.length ||
-    contextChars.slice(value.start, value.end).join("") !== value.quote
-  ) {
+  const quoteChars = [...value.quote];
+  if (quoteChars.length !== value.end - value.start) {
     return fail();
   }
   const candidates: CandidateLocator[] = [];

@@ -1033,3 +1033,118 @@ func runInvalidC3Vector(t *testing.T, vec c3VectorEntry, raw []byte, suite c3Vec
 	}
 	assertC3Error(t, err, vec.ExpectedReasonCode, vec.ExpectedFieldPath)
 }
+
+func TestDecodeEvidenceBundleAndPageAllowAnswerOffsetsBeyondLocalContext(t *testing.T) {
+	prefix := strings.Repeat("Introductory context sentence about rice epigenetics. ", 4)
+	quote := "DNA methylation improves drought yield by 25% [1]."
+	localContext := "In field trials, " + quote
+	fullAnswer := prefix + localContext
+	start := len([]rune(prefix)) + len([]rune("In field trials, "))
+	end := start + len([]rune(quote))
+	if end <= len([]rune(localContext)) {
+		t.Fatalf("test setup expected end=%d > len(localContext)=%d", end, len([]rune(localContext)))
+	}
+	answerSHA := sha256HexBytes([]byte(fullAnswer))
+
+	occ := map[string]any{
+		"occurrence_id":      "occ-multi-1",
+		"quote":              quote,
+		"context":            localContext,
+		"start":              start,
+		"end":                end,
+		"section_id":         nil,
+		"candidate_locators": []any{},
+		"original_citations": []any{},
+	}
+	claimItem := map[string]any{
+		"claim_id":          "clm-multi-1",
+		"text":              "DNA methylation improves drought yield by 25%.",
+		"qualifiers":        []any{},
+		"in_target_scope":   true,
+		"scope_status":      "in_scope",
+		"check_status":      "no_checkable_material",
+		"has_conflict":      false,
+		"incomplete_reason": "no_checkable_material",
+		"parent_binding":    nil,
+		"occurrences":       []any{occ},
+	}
+	bundleObj := map[string]any{
+		"schema_version": 2,
+		"answer_identity": map[string]any{
+			"kind":            "v2",
+			"execution_id":    "exec-multi-1",
+			"message_id":      "msg-multi-1",
+			"output_revision": 1,
+			"answer_sha256":   answerSHA,
+		},
+		"verification_id":        "ver-multi-1",
+		"record_kind":            "initial",
+		"parent_verification_id": nil,
+		"scope_summary":          "all_key_claims",
+		"inventory_status":       "complete",
+		"verification_status":    "complete",
+		"incomplete_reason":      nil,
+		"claim_count":            1,
+		"row_count":              0,
+		"material_summary":       []any{},
+		"claim_inventory":        []any{claimItem},
+		"claim_evidence":         []any{},
+	}
+
+	rawBundle, err := CanonicalC3(bundleObj)
+	if err != nil {
+		t.Fatalf("CanonicalC3(bundle): %v", err)
+	}
+	bundle, err := DecodeEvidenceBundle(rawBundle)
+	if err != nil {
+		t.Fatalf("DecodeEvidenceBundle rejected multi-sentence occurrence: %v", err)
+	}
+	if err := ValidateEvidenceBundleAnswer(bundle, fullAnswer); err != nil {
+		t.Fatalf("ValidateEvidenceBundleAnswer failed on matching full answer: %v", err)
+	}
+	if err := ValidateEvidenceBundleAnswer(bundle, strings.Replace(fullAnswer, "25%", "99%", 1)); err == nil {
+		t.Fatal("ValidateEvidenceBundleAnswer accepted mismatched answer")
+	}
+
+	pageItems := []any{claimItem}
+	pageWithoutSHA := map[string]any{
+		"schema_version":  2,
+		"view":            "inventory",
+		"claim_id":        nil,
+		"answer_identity": bundleObj["answer_identity"],
+		"verification_id": "ver-multi-1",
+		"content_sha256":  sha256HexBytes(rawBundle),
+		"view_id":         "view-multi-1",
+		"offset":          0,
+		"limit":           50,
+		"total":           1,
+		"items":           pageItems,
+		"next_cursor":     nil,
+	}
+	pageCanonNoSHA, err := CanonicalC3(pageWithoutSHA)
+	if err != nil {
+		t.Fatalf("CanonicalC3(pageWithoutSHA): %v", err)
+	}
+	pageObj := cloneMapForTest(pageWithoutSHA)
+	pageObj["page_sha256"] = sha256HexBytes(pageCanonNoSHA)
+	rawPage, err := CanonicalC3(pageObj)
+	if err != nil {
+		t.Fatalf("CanonicalC3(page): %v", err)
+	}
+	if _, err := DecodeEvidencePage(rawPage); err != nil {
+		t.Fatalf("DecodeEvidencePage rejected multi-sentence occurrence: %v", err)
+	}
+
+	badOcc := cloneMapForTest(occ)
+	badOcc["end"] = end + 1
+	badClaim := cloneMapForTest(claimItem)
+	badClaim["occurrences"] = []any{badOcc}
+	badBundle := cloneMapForTest(bundleObj)
+	badBundle["claim_inventory"] = []any{badClaim}
+	rawBad, err := CanonicalC3(badBundle)
+	if err != nil {
+		t.Fatalf("CanonicalC3(badBundle): %v", err)
+	}
+	_, err = DecodeEvidenceBundle(rawBad)
+	assertC3Error(t, err, C3ReasonInvalidFormat, "claim_inventory[0].occurrences[0].quote")
+}

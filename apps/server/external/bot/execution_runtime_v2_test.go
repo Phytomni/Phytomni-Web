@@ -662,3 +662,109 @@ func TestExecutionRuntimeV2SnapshotSupportsClaimEvidenceFields(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutionRuntimeV2AllowsDerivedCitationExpansionPastWireLimit(t *testing.T) {
+	// A wire message.completed event <= 16 KiB carrying 15 raw references plus
+	// claim_evidence_ref expands beyond 16 KiB once Web derives citation presentation
+	// runs and resolver links; the 16 KiB wire bound must govern raw incoming bytes,
+	// not Web's own post-normalization citation expansion (independently bounded at 64 KiB).
+	text := strings.Repeat("a", 5000)
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+	refs := make([]any, 0, 15)
+	for i := 0; i < 15; i++ {
+		refs = append(refs, map[string]any{
+			"title": fmt.Sprintf("doc-%02d", i+1),
+			"au":    "Liu, YT; Wang, J; Liu, B; Xu, ZY",
+			"ti":    fmt.Sprintf("Dynamic regulation of DNA methylation and histone modifications in drought stress %d", i+1),
+			"so":    "JOURNAL OF INTEGRATIVE PLANT BIOLOGY",
+			"vl":    "64",
+			"bp":    "2252",
+			"ep":    "2274",
+			"py":    "2022",
+			"di":    fmt.Sprintf("10.1111/jipb.%05d", 13368+i),
+			"pm":    fmt.Sprintf("%d", 36149776+i),
+		})
+	}
+	event := ExecutionEventV2{
+		SchemaVersion: 2,
+		EventID:       "event-c3-refs-expand",
+		ExecutionID:   "turn-c3-expand",
+		Seq:           46,
+		Type:          "message.completed",
+		Status:        "succeeded",
+		OccurredAt:    time.Now().UTC().Format(time.RFC3339Nano),
+		Source:        "message",
+		SpanID:        "root",
+		Attempt:       1,
+		Summary:       ExecutionSafeSummaryV2{Key: "message.completed", Text: "Answer completed"},
+		PublicPayload: map[string]any{
+			"output_revision":      float64(1),
+			"message_id":           "msg-assistant-1",
+			"source_message_id":    "msg-assistant-1",
+			"base_offset":          float64(0),
+			"offset":               float64(len(text)),
+			"total_length":         float64(len(text)),
+			"chunk_index":          float64(0),
+			"chunk_count":          float64(1),
+			"content_sha256":       digest,
+			"text":                 text,
+			"references":           refs,
+			"claim_evidence_state": "reference",
+			"claim_evidence_ref": map[string]any{
+				"kind":           "artifact",
+				"id":             "art-expand-1",
+				"artifact_type":  "claim_evidence",
+				"schema_version": float64(2),
+				"answer_identity": map[string]any{
+					"kind":            "v2",
+					"execution_id":    "turn-c3-expand",
+					"message_id":      "msg-assistant-1",
+					"output_revision": float64(1),
+					"answer_sha256":   digest,
+				},
+				"verification_id": "20261223T084445Z-ver-8885d2d9",
+				"view_id":         "view-expand-1",
+				"claim_count":     float64(76),
+				"row_count":       float64(1064),
+				"size_bytes":      float64(904095),
+				"content_sha256":  strings.Repeat("b", 64),
+			},
+		},
+	}
+	rawWire, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal raw event: %v", err)
+	}
+	if len(rawWire) > DefaultExecutionEventLimits.MaxEventBytes {
+		t.Fatalf("test fixture wire size %d exceeds %d", len(rawWire), DefaultExecutionEventLimits.MaxEventBytes)
+	}
+	if err := validateExecutionEventV2(event, event.ExecutionID); err != nil {
+		t.Fatalf("valid <=16KiB wire event with 15 references rejected: %v", err)
+	}
+	expanded, err := json.Marshal(event)
+	if err != nil {
+		t.Fatalf("marshal expanded event: %v", err)
+	}
+	if len(expanded) <= DefaultExecutionEventLimits.MaxEventBytes {
+		t.Fatalf("expected derived citation expansion > %d bytes, got %d", DefaultExecutionEventLimits.MaxEventBytes, len(expanded))
+	}
+
+	// Raw wire event exceeding 16 KiB must still be rejected.
+	oversized := event
+	oversized.PublicPayload = maps.Clone(event.PublicPayload)
+	oversized.PublicPayload["references"] = refs
+	oversizedText := strings.Repeat("z", 8192)
+	oversizedDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(oversizedText)))
+	oversized.PublicPayload["text"] = oversizedText
+	oversized.PublicPayload["offset"] = float64(len(oversizedText))
+	oversized.PublicPayload["total_length"] = float64(len(oversizedText))
+	oversized.PublicPayload["content_sha256"] = oversizedDigest
+	oversizedRefs := make([]any, 0, 40)
+	for i := 0; i < 40; i++ {
+		oversizedRefs = append(oversizedRefs, refs[i%len(refs)])
+	}
+	oversized.PublicPayload["references"] = oversizedRefs
+	if err := validateExecutionEventV2(oversized, oversized.ExecutionID); err == nil {
+		t.Fatal("expected raw >16KiB wire event to be rejected")
+	}
+}

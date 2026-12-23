@@ -338,7 +338,8 @@ func (ps *Service) admitExecutionCommand(
 		admitted = &v1Submission{turn: turn, requestFingerprint: baseCommand.Fingerprint}
 		command := baseCommand
 		command.AuditUserID = executionAuditUserID(ctx, username)
-		if conversationV1 {
+		isRecheck := command.Verification != nil && command.Verification.RequestKind == "recheck"
+		if conversationV1 && !isRecheck {
 			envelope, err := buildExecutionConversationEnvelope(
 				ctx, tx, username, in, target, permissions, *turn,
 			)

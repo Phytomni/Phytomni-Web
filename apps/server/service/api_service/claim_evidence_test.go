@@ -793,6 +793,56 @@ func TestClaimEvidenceRevisionAndScope(t *testing.T) {
 		}
 	})
 
+	t.Run("admit_empty_query_recheck_skips_conversation_v1_envelope", func(t *testing.T) {
+		setupExecutionRuntimeV2DB(t)
+		ctx := context.Background()
+		recheckID := "ver-orig-recheck-v1"
+		verRecheck := &citation.VerificationRequest{RequestKind: "recheck", RecheckOf: &recheckID}
+		admitted, err := NewService().admitExecutionCommand(
+			ctx,
+			"alice",
+			QueryInput{
+				Query:        "",
+				Mode:         "expert",
+				Tool:         "KnowledgeAgent",
+				ClientTurnID: "turn-recheck-conv-v1",
+				Locale:       "en-US",
+				Verification: verRecheck,
+			},
+			v1SubmissionTarget{dialogueID: "dlg-recheck-conv-v1", mode: "expert", operation: "append"},
+			AgentPermissionResolution{AllowedTools: []string{"KnowledgeAgent"}},
+			true,
+			"knowledge",
+		)
+		if err != nil {
+			t.Fatalf("admitExecutionCommand empty-query recheck with conversationV1=true failed: %v", err)
+		}
+		if admitted.envelope != nil {
+			t.Fatalf("recheck admission unexpectedly attached conversation envelope: %#v", admitted.envelope)
+		}
+		var outboxRow model.QuestionAgentExecutionOutbox
+		if err := model.DB(ctx).Where("user_name = ? AND execution_id = ?", "alice", "turn-recheck-conv-v1").Take(&outboxRow).Error; err != nil {
+			t.Fatalf("load outbox row: %v", err)
+		}
+		var persistedCmd canonicalMessageExecutionCommand
+		if err := json.Unmarshal([]byte(outboxRow.CommandJSON), &persistedCmd); err != nil {
+			t.Fatalf("unmarshal CommandJSON: %v", err)
+		}
+		if persistedCmd.Conversation != nil {
+			t.Fatalf("persisted recheck command attached conversation envelope: %#v", persistedCmd.Conversation)
+		}
+		args, err := botArgumentsForCommand(persistedCmd)
+		if err != nil {
+			t.Fatalf("botArgumentsForCommand failed: %v", err)
+		}
+		if _, hasQuery := args["user_query"]; hasQuery {
+			t.Fatalf("recheck leaked user_query: %#v", args)
+		}
+		if _, hasConv := args["conversation"]; hasConv {
+			t.Fatalf("recheck leaked conversation: %#v", args)
+		}
+	})
+
 	t.Run("v2_message_frame_accepts_c3_reference_and_rejects_inline_legacy_mix", func(t *testing.T) {
 		rawRef := readVendoredC3Fixture(t, "evidence_ref_v2.json")
 		var refMap map[string]any

@@ -451,6 +451,12 @@ func validateExecutionEventV2(event ExecutionEventV2, executionID string) error 
 	if event.Summary.Key == "" || event.Summary.Text == "" || len([]rune(event.Summary.Text)) > DefaultExecutionEventLimits.MaxSummaryChars {
 		return errors.New("invalid execution event v2 summary")
 	}
+	// Enforce the 16 KiB wire bound on the incoming Bot event before in-place
+	// citation normalization derives Web presentation runs and resolver links.
+	rawEncoded, err := json.Marshal(event)
+	if err != nil || len(rawEncoded) > DefaultExecutionEventLimits.MaxEventBytes {
+		return errors.New("event_payload_too_large")
+	}
 	publicPayload := event.PublicPayload
 	if event.Type == "message.snapshot" || event.Type == "message.completed" {
 		if err := validateExecutionMessagePayloadV2(publicPayload); err != nil {
@@ -480,7 +486,15 @@ func validateExecutionEventV2(event ExecutionEventV2, executionID string) error 
 		return errors.New("unknown execution target v2 kind")
 	}
 	encoded, err := json.Marshal(event)
-	if err != nil || len(encoded) > DefaultExecutionEventLimits.MaxEventBytes {
+	maxPostBytes := DefaultExecutionEventLimits.MaxEventBytes
+	if event.Type == "message.snapshot" || event.Type == "message.completed" {
+		if _, hasRefs := event.PublicPayload["references"]; hasRefs {
+			// Derived citation presentation rows are independently bounded to
+			// maxExecutionCitationBytesV2 inside normalizeExecutionCitationReferencesV2.
+			maxPostBytes += maxExecutionCitationBytesV2
+		}
+	}
+	if err != nil || len(encoded) > maxPostBytes {
 		return errors.New("event_payload_too_large")
 	}
 	return nil

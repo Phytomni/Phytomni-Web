@@ -1111,18 +1111,30 @@ describe("C3 v2 closed contract decoding and S21 canonicalization", () => {
         ],
       }).ok
     ).toBe(false);
-    // quote/context slice mismatch
+    // quote length vs span mismatch (start/end are full-answer offsets, not local context indices)
     expect(
       decodeEvidenceBundle({
         ...baseBundle,
         claim_inventory: [
           {
             ...validClaim,
-            occurrences: [{ ...validOcc, start: 0, end: 20 }],
+            occurrences: [{ ...validOcc, start: 0, end: 21 }],
           },
         ],
       }).ok
     ).toBe(false);
+    // full-answer offsets beyond local context length remain valid when quote length matches end - start
+    expect(
+      decodeEvidenceBundle({
+        ...baseBundle,
+        claim_inventory: [
+          {
+            ...validClaim,
+            occurrences: [{ ...validOcc, start: 100, end: 120 }],
+          },
+        ],
+      }).ok
+    ).toBe(true);
     // duplicate selected_occurrence_ids
     expect(
       decodeEvidenceBundle({
