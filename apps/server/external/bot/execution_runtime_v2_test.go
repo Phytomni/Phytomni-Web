@@ -542,3 +542,123 @@ func TestExecutionRuntimeV2ClaimEvidenceFixturesMatchSharedContract(t *testing.T
 		t.Fatalf("unexpected unavailable C3 state: state=%#v err=%v", unavailableState, err)
 	}
 }
+
+func TestExecutionRuntimeV2SnapshotSupportsClaimEvidenceFields(t *testing.T) {
+	t.Setenv("PHYTOMNI_BOT_SERVICE_TOKEN", "test-service-token")
+	validRefJSON := `{"kind":"artifact","id":"art-c3-snap-1","artifact_type":"claim_evidence","schema_version":2,"answer_identity":{"kind":"v2","execution_id":"turn-c3-snap","message_id":"msg-snap-1","output_revision":1,"answer_sha256":"` + strings.Repeat("a", 64) + `"},"verification_id":"20261223T060819Z-ver-cb406515","view_id":"view-912f8d935e840f9b","claim_count":3,"row_count":4,"size_bytes":512,"content_sha256":"` + strings.Repeat("b", 64) + `"}`
+	basePrefix := `{"schema_version":2,"execution_id":"turn-c3-snap","agent_slug":"knowledge","status":"succeeded","latest_seq":10,"output_revision":1,"output_offset":42,"operation_revision":0,"operations":[],"tracking_health":"healthy","active_span_ids":[],"todo_declared":false,"todos":[],"results":[],"targets":[],"failed_work_unit_ids":[],"warnings":[],"input_required":null,"context_stage":null,"terminal":{"status":"succeeded","event_id":"evt-10","result_revision":1},`
+
+	t.Run("accepts null C3 fields emitted by Bot", func(t *testing.T) {
+		body := basePrefix + `"claim_evidence_ref":null,"claim_evidence_state":null,"claim_evidence_unavailable_reason":null}`
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		client := &Client{http: server.Client(), baseURL: server.URL}
+		proj, _, err := client.GetExecutionSnapshotV2(context.Background(), "alice", "turn-c3-snap")
+		if err != nil {
+			t.Fatalf("null C3 snapshot rejected: %v", err)
+		}
+		if proj.ClaimEvidenceState != nil || proj.ClaimEvidenceRef != nil || proj.ClaimEvidenceUnavailableReason != nil {
+			t.Fatalf("expected nil C3 fields, got %#v", proj)
+		}
+	})
+
+	t.Run("accepts reference state with matching v2 EvidenceRef", func(t *testing.T) {
+		body := basePrefix + `"claim_evidence_ref":` + validRefJSON + `,"claim_evidence_state":"reference","claim_evidence_unavailable_reason":null}`
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		client := &Client{http: server.Client(), baseURL: server.URL}
+		proj, _, err := client.GetExecutionSnapshotV2(context.Background(), "alice", "turn-c3-snap")
+		if err != nil {
+			t.Fatalf("reference C3 snapshot rejected: %v", err)
+		}
+		if proj.ClaimEvidenceState == nil || *proj.ClaimEvidenceState != citation.C3DeliveryReference || proj.ClaimEvidenceRef == nil || proj.ClaimEvidenceRef.ID != "art-c3-snap-1" {
+			t.Fatalf("unexpected reference C3 projection: %#v", proj)
+		}
+	})
+
+	t.Run("accepts unavailable state with safe reason", func(t *testing.T) {
+		body := basePrefix + `"claim_evidence_ref":null,"claim_evidence_state":"unavailable","claim_evidence_unavailable_reason":"claim_evidence_store_unavailable"}`
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		}))
+		defer server.Close()
+		client := &Client{http: server.Client(), baseURL: server.URL}
+		proj, _, err := client.GetExecutionSnapshotV2(context.Background(), "alice", "turn-c3-snap")
+		if err != nil {
+			t.Fatalf("unavailable C3 snapshot rejected: %v", err)
+		}
+		if proj.ClaimEvidenceState == nil || *proj.ClaimEvidenceState != citation.C3DeliveryUnavailable || proj.ClaimEvidenceUnavailableReason == nil || *proj.ClaimEvidenceUnavailableReason != "claim_evidence_store_unavailable" {
+			t.Fatalf("unexpected unavailable C3 projection: %#v", proj)
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		tail string
+	}{
+		{
+			name: "ref without state",
+			tail: `"claim_evidence_ref":` + validRefJSON + `,"claim_evidence_state":null,"claim_evidence_unavailable_reason":null}`,
+		},
+		{
+			name: "reference missing ref",
+			tail: `"claim_evidence_ref":null,"claim_evidence_state":"reference","claim_evidence_unavailable_reason":null}`,
+		},
+		{
+			name: "reference with unavailable reason",
+			tail: `"claim_evidence_ref":` + validRefJSON + `,"claim_evidence_state":"reference","claim_evidence_unavailable_reason":"stale"}`,
+		},
+		{
+			name: "reference execution mismatch",
+			tail: `"claim_evidence_ref":` + strings.Replace(validRefJSON, `"turn-c3-snap"`, `"turn-other"`, 1) + `,"claim_evidence_state":"reference","claim_evidence_unavailable_reason":null}`,
+		},
+		{
+			name: "reference non_v2 identity",
+			tail: `"claim_evidence_ref":{"kind":"artifact","id":"art-c3-snap-1","artifact_type":"claim_evidence","schema_version":2,"answer_identity":{"kind":"non_v2","answer_id":"ans-1","answer_sha256":"` + strings.Repeat("a", 64) + `"},"verification_id":"ver-1","view_id":"view-1","claim_count":1,"row_count":1,"size_bytes":64,"content_sha256":"` + strings.Repeat("b", 64) + `"},"claim_evidence_state":"reference","claim_evidence_unavailable_reason":null}`,
+		},
+		{
+			name: "reference future output revision",
+			tail: `"claim_evidence_ref":` + strings.Replace(validRefJSON, `"output_revision":1`, `"output_revision":2`, 1) + `,"claim_evidence_state":"reference","claim_evidence_unavailable_reason":null}`,
+		},
+		{
+			name: "unavailable with ref",
+			tail: `"claim_evidence_ref":` + validRefJSON + `,"claim_evidence_state":"unavailable","claim_evidence_unavailable_reason":"expired"}`,
+		},
+		{
+			name: "unavailable blank reason",
+			tail: `"claim_evidence_ref":null,"claim_evidence_state":"unavailable","claim_evidence_unavailable_reason":"   "}`,
+		},
+		{
+			name: "unavailable unsafe url reason",
+			tail: `"claim_evidence_ref":null,"claim_evidence_state":"unavailable","claim_evidence_unavailable_reason":"https://evil.example/leak"}`,
+		},
+		{
+			name: "unknown state value",
+			tail: `"claim_evidence_ref":null,"claim_evidence_state":"inline","claim_evidence_unavailable_reason":null}`,
+		},
+		{
+			name: "unknown nested field in ref",
+			tail: `"claim_evidence_ref":` + strings.Replace(validRefJSON, `"artifact_type":"claim_evidence"`, `"artifact_type":"claim_evidence","extra":"x"`, 1) + `,"claim_evidence_state":"reference","claim_evidence_unavailable_reason":null}`,
+		},
+	}
+	for _, tc := range invalidCases {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(basePrefix + tc.tail))
+			}))
+			defer server.Close()
+			client := &Client{http: server.Client(), baseURL: server.URL}
+			if _, _, err := client.GetExecutionSnapshotV2(context.Background(), "alice", "turn-c3-snap"); err == nil {
+				t.Fatalf("expected error for %s", tc.name)
+			}
+		})
+	}
+}

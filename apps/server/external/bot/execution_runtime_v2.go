@@ -244,28 +244,31 @@ type ExecutionStageStateV2 struct {
 }
 
 type ExecutionProjectionV2 struct {
-	SchemaVersion     int                          `json:"schema_version"`
-	ExecutionID       string                       `json:"execution_id"`
-	RunID             string                       `json:"run_id,omitempty"`
-	AgentSlug         string                       `json:"agent_slug"`
-	Status            string                       `json:"status"`
-	LatestSeq         int64                        `json:"latest_seq"`
-	OutputRevision    int64                        `json:"output_revision"`
-	OutputOffset      int64                        `json:"output_offset"`
-	OperationRevision int64                        `json:"operation_revision"`
-	Operations        []ExecutionOperationRecordV2 `json:"operations"`
-	ExecutionStage    *ExecutionStageStateV2       `json:"execution_stage"`
-	TrackingHealth    string                       `json:"tracking_health"`
-	ActiveSpanIDs     []string                     `json:"active_span_ids"`
-	TodoDeclared      bool                         `json:"todo_declared"`
-	Todos             []ExecutionTodoItemV2        `json:"todos"`
-	Results           []ExecutionResultItemV2      `json:"results"`
-	Targets           []ExecutionTargetV2          `json:"targets"`
-	FailedWorkUnitIDs []string                     `json:"failed_work_unit_ids"`
-	Warnings          []ExecutionWarningV2         `json:"warnings"`
-	InputRequired     *ExecutionInputRequiredV2    `json:"input_required"`
-	ContextStage      *ExecutionContextStageV2     `json:"context_stage"`
-	Terminal          *ExecutionTerminalV2         `json:"terminal"`
+	SchemaVersion                  int                          `json:"schema_version"`
+	ExecutionID                    string                       `json:"execution_id"`
+	RunID                          string                       `json:"run_id,omitempty"`
+	AgentSlug                      string                       `json:"agent_slug"`
+	Status                         string                       `json:"status"`
+	LatestSeq                      int64                        `json:"latest_seq"`
+	OutputRevision                 int64                        `json:"output_revision"`
+	OutputOffset                   int64                        `json:"output_offset"`
+	OperationRevision              int64                        `json:"operation_revision"`
+	Operations                     []ExecutionOperationRecordV2 `json:"operations"`
+	ExecutionStage                 *ExecutionStageStateV2       `json:"execution_stage"`
+	TrackingHealth                 string                       `json:"tracking_health"`
+	ActiveSpanIDs                  []string                     `json:"active_span_ids"`
+	TodoDeclared                   bool                         `json:"todo_declared"`
+	Todos                          []ExecutionTodoItemV2        `json:"todos"`
+	Results                        []ExecutionResultItemV2      `json:"results"`
+	Targets                        []ExecutionTargetV2          `json:"targets"`
+	FailedWorkUnitIDs              []string                     `json:"failed_work_unit_ids"`
+	Warnings                       []ExecutionWarningV2         `json:"warnings"`
+	InputRequired                  *ExecutionInputRequiredV2    `json:"input_required"`
+	ContextStage                   *ExecutionContextStageV2     `json:"context_stage"`
+	Terminal                       *ExecutionTerminalV2         `json:"terminal"`
+	ClaimEvidenceRef               *citation.EvidenceRef        `json:"claim_evidence_ref,omitempty"`
+	ClaimEvidenceState             *string                      `json:"claim_evidence_state,omitempty"`
+	ClaimEvidenceUnavailableReason *string                      `json:"claim_evidence_unavailable_reason,omitempty"`
 }
 
 type ExecutionSafeSummaryV2 struct {
@@ -589,6 +592,27 @@ func validateStrictEventObjectC3(eventObj map[string]any) error {
 		return nil
 	}
 	rawRef, hasRef := payloadObj["claim_evidence_ref"]
+	if !hasRef || rawRef == nil {
+		return nil
+	}
+	canon, err := citation.CanonicalC3(rawRef)
+	if err != nil {
+		return err
+	}
+	_, err = citation.DecodeEvidenceRef(canon)
+	return err
+}
+
+func validateRawExecutionProjectionClaimEvidenceRefV2(projectionJSON []byte) error {
+	parsed, err := citation.DecodeStrictC3JSON(projectionJSON, "projection")
+	if err != nil {
+		return err
+	}
+	obj, ok := parsed.(map[string]any)
+	if !ok {
+		return errors.New("invalid execution projection v2")
+	}
+	rawRef, hasRef := obj["claim_evidence_ref"]
 	if !hasRef || rawRef == nil {
 		return nil
 	}
@@ -975,7 +999,47 @@ func validateExecutionProjectionV2(value ExecutionProjectionV2, executionID stri
 			return errors.New("invalid execution projection v2 terminal status")
 		}
 	}
-	return nil
+	return validateExecutionProjectionClaimEvidenceV2(value, executionID)
+}
+
+func validateExecutionProjectionClaimEvidenceV2(value ExecutionProjectionV2, executionID string) error {
+	if value.ClaimEvidenceState == nil && value.ClaimEvidenceRef == nil && value.ClaimEvidenceUnavailableReason == nil {
+		return nil
+	}
+	if value.ClaimEvidenceState == nil {
+		return errors.New("claim_evidence_state_required")
+	}
+	switch *value.ClaimEvidenceState {
+	case citation.C3DeliveryReference:
+		if value.ClaimEvidenceRef == nil || value.ClaimEvidenceUnavailableReason != nil {
+			return errors.New("claim_evidence_reference_invalid")
+		}
+		if err := citation.ValidateEvidenceRef(*value.ClaimEvidenceRef); err != nil {
+			return err
+		}
+		id := value.ClaimEvidenceRef.AnswerIdentity
+		if id.Kind != "v2" {
+			return errors.New("claim_evidence_requires_v2_identity")
+		}
+		if id.ExecutionID != executionID {
+			return errors.New("claim_evidence_execution_mismatch")
+		}
+		if id.OutputRevision == nil || *id.OutputRevision < 0 || *id.OutputRevision > value.OutputRevision {
+			return errors.New("claim_evidence_identity_mismatch")
+		}
+		return nil
+	case citation.C3DeliveryUnavailable:
+		if value.ClaimEvidenceRef != nil || value.ClaimEvidenceUnavailableReason == nil {
+			return errors.New("claim_evidence_unavailable_invalid")
+		}
+		reason := *value.ClaimEvidenceUnavailableReason
+		if strings.TrimSpace(reason) == "" || len([]rune(reason)) > 256 || validateClaimEvidencePublicString(reason) != nil {
+			return errors.New("claim_evidence_unavailable_invalid")
+		}
+		return nil
+	default:
+		return errors.New("invalid claim_evidence_state")
+	}
 }
 
 func validateExecutionOperationV2(value ExecutionOperationRecordV2) error {
@@ -1152,7 +1216,10 @@ func (c *Client) AdmitExecutionV2(ctx context.Context, request ExecutionAdmissio
 func (c *Client) GetExecutionSnapshotV2(ctx context.Context, owner, executionID string) (*ExecutionProjectionV2, ResponseMeta, error) {
 	path := "/v2/executions/" + url.PathEscape(executionID)
 	var response ExecutionProjectionV2
-	meta, err := c.doExecutionV2JSON(ctx, http.MethodGet, path, owner, nil, &response)
+	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodGet, path, owner, nil, &response)
+	if err == nil {
+		err = validateRawExecutionProjectionClaimEvidenceRefV2(raw)
+	}
 	if err == nil {
 		supported := response.Operations[:0]
 		for _, operation := range response.Operations {

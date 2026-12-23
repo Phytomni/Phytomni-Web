@@ -171,6 +171,16 @@ type EvidenceRef struct {
 	ContentSHA256  string           `json:"content_sha256"`
 }
 
+// UnmarshalJSON strictly decodes and validates EvidenceRef via DecodeEvidenceRef.
+func (r *EvidenceRef) UnmarshalJSON(raw []byte) error {
+	decoded, err := DecodeEvidenceRef(raw)
+	if err != nil {
+		return err
+	}
+	*r = decoded
+	return nil
+}
+
 // InlineTransportMetadata describes an inline non-V2 bundle payload.
 type InlineTransportMetadata struct {
 	SizeBytes     int64  `json:"size_bytes"`
