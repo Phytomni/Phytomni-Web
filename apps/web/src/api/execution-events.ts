@@ -4,6 +4,10 @@ import { requestApi, type ApiEnvelope } from "@/api/types";
 import { getToken } from "@/utils/auth";
 import request from "@/utils/request";
 import {
+  decodeGenomeDeliveryView,
+  type GenomeDeliveryView,
+} from "@/utils/genome-delivery";
+import {
   decodeExecutionEvent,
   decodeExecutionEventPage,
   decodeExecutionProjection,
@@ -253,4 +257,104 @@ export function cancelExecution(data: {
     expected_revision: data.expectedRevision,
     reason: data.reason ?? "user_requested",
   });
+}
+
+export interface DeliveryControlsPayload {
+  recompute?: boolean;
+  reference_ids?: string[];
+  confirmation_id?: string;
+}
+
+export function normalizeDeliveryControlsPayload(
+  controls: DeliveryControlsPayload | null | undefined
+): DeliveryControlsPayload | undefined {
+  if (!controls) return undefined;
+  const normalized: DeliveryControlsPayload = {};
+  if (controls.recompute === true) {
+    normalized.recompute = true;
+  }
+  if (Array.isArray(controls.reference_ids)) {
+    const refs = Array.from(
+      new Set(
+        controls.reference_ids
+          .map((item) => item.trim())
+          .filter((item) => item.length > 0)
+      )
+    );
+    if (refs.length > 0) {
+      normalized.reference_ids = refs;
+    }
+  }
+  if (typeof controls.confirmation_id === "string") {
+    const confirmationId = controls.confirmation_id.trim();
+    if (confirmationId.length > 0) {
+      normalized.confirmation_id = confirmationId;
+    }
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+export interface StopPendingLateDeliveryResult {
+  schema_version: 2;
+  execution_id: string;
+  run_id: string;
+  pending_late_delivery_stopped: boolean;
+  stop_pending_late_delivery_at: string;
+  idempotent_replay: boolean;
+  delivery_view?: GenomeDeliveryView;
+}
+
+function decodeStopPendingLateDeliveryResult(
+  value: unknown,
+  expectedExecutionId: string
+): StopPendingLateDeliveryResult {
+  if (
+    !isRecord(value) ||
+    value.schema_version !== 2 ||
+    value.execution_id !== expectedExecutionId ||
+    typeof value.run_id !== "string" ||
+    value.run_id.trim() === "" ||
+    value.pending_late_delivery_stopped !== true ||
+    typeof value.stop_pending_late_delivery_at !== "string" ||
+    value.stop_pending_late_delivery_at.trim() === "" ||
+    typeof value.idempotent_replay !== "boolean"
+  ) {
+    throw new TypeError("Invalid stop-late-delivery response");
+  }
+  let deliveryView: GenomeDeliveryView | undefined;
+  if (value.delivery_view !== undefined && value.delivery_view !== null) {
+    const decoded = decodeGenomeDeliveryView(value.delivery_view);
+    if (!decoded.ok) {
+      throw new TypeError(decoded.reason);
+    }
+    deliveryView = decoded.value;
+  }
+  return {
+    schema_version: 2,
+    execution_id: expectedExecutionId,
+    run_id: value.run_id,
+    pending_late_delivery_stopped: true,
+    stop_pending_late_delivery_at: value.stop_pending_late_delivery_at,
+    idempotent_replay: value.idempotent_replay,
+    ...(deliveryView === undefined ? {} : { delivery_view: deliveryView }),
+  };
+}
+
+export function stopPendingLateDelivery(data: {
+  executionId: string;
+  reason?: string;
+}): Promise<ApiEnvelope<StopPendingLateDeliveryResult>> {
+  const trimmedReason = data.reason?.trim();
+  return requestApi(
+    {
+      url: publicExecutionURL(data.executionId, "delivery/stop-late-delivery"),
+      method: "post",
+      data: {
+        stop_pending_late_delivery: true,
+        ...(trimmedReason ? { reason: trimmedReason } : {}),
+      },
+      suppressErrorToast: true,
+    },
+    (value) => decodeStopPendingLateDeliveryResult(value, data.executionId)
+  );
 }

@@ -2,7 +2,12 @@ import { ref, watch, type Ref } from "vue";
 import { ElMessage } from "element-plus";
 import { runAgentProductAbortable } from "@/api/chat";
 import { isSuccessfulDataEnvelope } from "@/api/contracts";
-import { cancelExecution } from "@/api/execution-events";
+import {
+  cancelExecution,
+  normalizeDeliveryControlsPayload,
+  type DeliveryControlsPayload,
+} from "@/api/execution-events";
+import type { GenomeDeliveryView } from "@/utils/genome-delivery";
 import i18n from "@/locales";
 import { abortRequest } from "@/utils/request";
 import {
@@ -62,6 +67,7 @@ export type RemoteAgentSubmitInput = {
   resolver?: RemoteAgentResolver;
   interopMode?: "off" | "auto" | "required";
   interopTargets?: string[];
+  deliveryControls?: DeliveryControlsPayload;
 };
 
 export interface RemoteAgentChatState {
@@ -407,6 +413,12 @@ function buildFormData(
   if (input.interopTargets && input.interopTargets.length > 0) {
     formData.append("interop_targets", JSON.stringify(input.interopTargets));
   }
+  const deliveryControls = normalizeDeliveryControlsPayload(
+    input.deliveryControls
+  );
+  if (deliveryControls) {
+    formData.append("delivery_controls", JSON.stringify(deliveryControls));
+  }
   return formData;
 }
 
@@ -564,6 +576,7 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     projection: BotRunProjection,
     identity?: Partial<RemoteAgentRunIdentity>
   ) => void;
+  setDeliveryView: (deliveryView: GenomeDeliveryView) => void;
   cancel: () => boolean;
   abortTransport: () => boolean;
   reset: () => void;
@@ -788,6 +801,9 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
       );
     }
 
+    const normalizedDeliveryControls = normalizeDeliveryControlsPayload(
+      input.deliveryControls
+    );
     const turnFingerprint = `${clientTurnDraftFingerprint({
       parentRowId: 0,
       operation: "append",
@@ -799,7 +815,11 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
       interopTargets: input.interopTargets,
     })}|${resolver?.geneId ?? resolver?.gene_id ?? ""}|${
       resolver?.toId ?? resolver?.to_id ?? ""
-    }|${resolver?.speciesCode ?? resolver?.species_code ?? ""}`;
+    }|${resolver?.speciesCode ?? resolver?.species_code ?? ""}${
+      normalizedDeliveryControls
+        ? `|${JSON.stringify(normalizedDeliveryControls)}`
+        : ""
+    }`;
     const clientTurnId =
       pendingTurn?.fingerprint === turnFingerprint
         ? pendingTurn.id
@@ -966,6 +986,24 @@ export function useBotRemoteAgentRun(options: UseBotRemoteAgentRunOptions): {
     };
   };
 
-  const run = { state, submit, hydrate, cancel, abortTransport, reset };
+  const setDeliveryView = (deliveryView: GenomeDeliveryView): void => {
+    if (owned.botLifecycle) {
+      owned.botLifecycle = { ...owned.botLifecycle, deliveryView };
+    }
+    state.value = {
+      ...state.value,
+      deliveryView,
+    };
+  };
+
+  const run = {
+    state,
+    submit,
+    hydrate,
+    setDeliveryView,
+    cancel,
+    abortTransport,
+    reset,
+  };
   return run;
 }

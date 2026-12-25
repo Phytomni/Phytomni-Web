@@ -109,6 +109,7 @@ func Api(r *gin.RouterGroup) {
 		apiV1Router.GET("/executions/:execution_id/claim-evidence/export", apiHandler.ExecutionClaimEvidenceExport)
 		apiV1Router.POST("/executions/:execution_id/actions", apiHandler.ExecutionAction)
 		apiV1Router.POST("/executions/:execution_id/cancel", apiHandler.ExecutionCancel)
+		apiV1Router.POST("/executions/:execution_id/delivery/stop-late-delivery", apiHandler.ExecutionStopLateDelivery)
 		apiV1Router.GET("/conversations/:id/messages/:message_id/artifacts/:artifact_id/download-url", apiHandler.ConversationArtifactDownloadURL) // click-time artifact signer
 		apiV1Router.POST("/conversations/:id/messages/:message_id/artifacts/archive/retry", apiHandler.ConversationArtifactRetry)                  // owner-authorized archive retry
 		apiV1Router.POST("/conversations/:id/messages", queryRateLimitLedgerMiddleware(), middleware.PerUserRateLimit("query"), apiHandler.Query)  // send message (id=0 for new conversation, relayed to Bot, per-user rate limited)

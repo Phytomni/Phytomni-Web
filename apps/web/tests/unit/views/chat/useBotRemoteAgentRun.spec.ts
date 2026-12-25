@@ -1114,6 +1114,62 @@ describe("useBotRemoteAgentRun", () => {
 
     const formData = mockQuery.mock.calls[0][1] as FormData;
     expect(formData.get("attachments")).toBe("[]");
+    expect(formData.get("delivery_controls")).toBeNull();
+  });
+
+  it("attaches explicit delivery_controls JSON on submit and updates reactive deliveryView", async () => {
+    mockQuery.mockResolvedValueOnce({
+      data: {
+        bot_run_id: "run-controls-1",
+        tool_name: "AnalystAgent",
+        status: "RUNNING",
+      },
+    });
+    const state = makeState();
+    const run = useBotRemoteAgentRun({
+      tool: "AnalystAgent",
+      dialogueId: "dlg-controls-1",
+      getChatState: () => state,
+      capabilities: makeCapabilities("AnalystAgent"),
+    });
+
+    await run.submit({
+      query: "Recompute table",
+      deliveryControls: {
+        recompute: true,
+        reference_ids: ["f-1"],
+        confirmation_id: "conf-1",
+      },
+    });
+
+    const formData = mockQuery.mock.calls[0][1] as FormData;
+    expect(JSON.parse(String(formData.get("delivery_controls")))).toEqual({
+      recompute: true,
+      reference_ids: ["f-1"],
+      confirmation_id: "conf-1",
+    });
+
+    run.setDeliveryView({
+      contract_mode: "legacy_readonly",
+      contract_name: "genome-delivery",
+      contract_version: "1.0.0",
+      contract_generation: 1,
+      authorized: true,
+      access_scope: "legacy_readonly",
+      surface: "polling",
+      run_id: "run-controls-1",
+      complete: false,
+      reusable: false,
+      reusable_reason: "unconfirmed_consumer",
+      downgrade_reason: "unconfirmed_consumer",
+      files: [],
+      formal_files: [],
+      formal_groups: [],
+      supplements: [],
+      formal_missing: [],
+      optional_missing: [],
+    });
+    expect(run.state.value.deliveryView?.run_id).toBe("run-controls-1");
   });
 
   it("aborts the active request without relaying file bytes", async () => {

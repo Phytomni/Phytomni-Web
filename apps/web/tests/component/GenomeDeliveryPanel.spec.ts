@@ -427,4 +427,115 @@ describe("GenomeDeliveryPanel", () => {
 
     expect(source).not.toContain(".theme-dark");
   });
+
+  it("renders owner-only delivery controls and emits explicit independent actions only when can_control=true", async () => {
+    const view = makeV2({
+      can_control: true,
+      late_delivery_eligible: true,
+      pending_late_delivery_stopped: false,
+    });
+    const wrapper = mountPanel(view, "en-US");
+
+    expect(
+      wrapper.find('[data-test="genome-delivery-controls"]').exists()
+    ).toBe(true);
+    await wrapper
+      .get('[data-test="genome-delivery-control-recompute"]')
+      .trigger("click");
+    expect(wrapper.emitted("recompute")).toHaveLength(1);
+
+    await wrapper
+      .get('[data-test="genome-delivery-control-stop-late"]')
+      .trigger("click");
+    expect(wrapper.emitted("stop-late-delivery")).toHaveLength(1);
+
+    await wrapper
+      .get('[data-test="genome-delivery-control-reference"]')
+      .trigger("click");
+    expect(wrapper.emitted("reference")).toEqual([[["file-formal-table"]]]);
+
+    const confirmBtn = wrapper.get(
+      '[data-test="genome-delivery-control-confirm"]'
+    );
+    expect(confirmBtn.attributes("disabled")).toBeDefined();
+    await wrapper
+      .get('[data-test="genome-delivery-control-confirm-input"]')
+      .setValue("  conf-42  ");
+    await confirmBtn.trigger("click");
+    expect(wrapper.emitted("confirm")).toEqual([["conf-42"]]);
+  });
+
+  it("hides stop-late button and shows stopped badge once pending_late_delivery_stopped is true", () => {
+    const view = makeV2({
+      can_control: true,
+      late_delivery_eligible: false,
+      pending_late_delivery_stopped: true,
+    });
+    const wrapper = mountPanel(view, "zh-CN");
+    expect(
+      wrapper.find('[data-test="genome-delivery-control-stop-late"]').exists()
+    ).toBe(false);
+    expect(
+      wrapper.get('[data-test="genome-delivery-late-stopped"]').text()
+    ).toContain("已停止待补交迟交产物");
+  });
+
+  it.each([
+    [
+      "delegated_file",
+      makeV2({
+        access_scope: "delegated_file",
+        can_control: false,
+        candidates: [],
+      }),
+    ],
+    [
+      "outsider_denied",
+      makeV2({
+        authorized: false,
+        access_scope: "denied",
+        can_control: false,
+        can_download: false,
+        files: [],
+        formal_files: [],
+        formal_groups: [],
+        supplements: [],
+        candidates: [],
+      }),
+    ],
+    [
+      "can_control=false",
+      makeV2({
+        can_control: false,
+        late_delivery_eligible: true,
+      }),
+    ],
+    [
+      "retracted",
+      makeV2({
+        retracted: true,
+        can_control: true,
+      }),
+    ],
+    [
+      "legacy_readonly",
+      {
+        contract_version: "0",
+        contract_mode: "legacy_readonly",
+        authorized: true,
+        run_id: "run-legacy-ctrl",
+        status: "failed",
+        service: "failed",
+        complete: false,
+        formal_missing: [],
+        reusable: false,
+        rejection_reasons: [],
+      } satisfies GenomeDeliveryViewLegacyReadonly,
+    ],
+  ])("never renders owner delivery controls for %s", (_label, view) => {
+    const wrapper = mountPanel(view);
+    expect(
+      wrapper.find('[data-test="genome-delivery-controls"]').exists()
+    ).toBe(false);
+  });
 });

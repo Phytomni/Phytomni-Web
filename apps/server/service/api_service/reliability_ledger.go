@@ -1021,10 +1021,17 @@ func genomeDeliveryOutcomeV2(
 		return ReliabilityDeliveryFailed, "delivery_retracted"
 	}
 	axisService := ""
+	axisDelivery := ""
 	if dv.Axes != nil {
 		axisService = dv.Axes.Service
+		axisDelivery = dv.Axes.Delivery
 	}
 	serviceFailed := dv.Service == "failed" || axisService == "failed"
+	nonCompletableDeliveryAxis := axisDelivery == "late_supplemented" ||
+		axisDelivery == "stopped" ||
+		axisDelivery == "missing" ||
+		axisDelivery == "none" ||
+		axisDelivery == "delegated_partial"
 	runStatus := dv.OriginalRunStatus
 	if runStatus == "" {
 		runStatus = dv.Status
@@ -1069,7 +1076,7 @@ func genomeDeliveryOutcomeV2(
 		return ReliabilityDeliveryDegraded, "formal_deliverables_missing"
 	}
 
-	if dv.WebOwnerReadable && dv.Complete && len(dv.FormalMissing) == 0 {
+	if dv.WebOwnerReadable && dv.Complete && len(dv.FormalMissing) == 0 && !nonCompletableDeliveryAxis {
 		if serviceFailed {
 			return ReliabilityDeliveryFailed, "delivery_service_failed"
 		}

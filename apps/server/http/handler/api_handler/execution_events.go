@@ -699,3 +699,45 @@ func (ph *Handler) ExecutionCancel(ctx *gin.Context) {
 	}
 	ctx.JSON(http.StatusAccepted, response)
 }
+
+// ExecutionStopLateDelivery lets the authenticated owner stop pending late
+// delivery for one V2 execution without mutating historical service verdicts
+// or terminal formal outputs. Owner identity comes strictly from server auth.
+func (ph *Handler) ExecutionStopLateDelivery(ctx *gin.Context) {
+	username, executionID, ok := publicExecutionIdentity(ctx)
+	if !ok {
+		ctx.JSON(http.StatusUnauthorized, gin.H{"code": http.StatusUnauthorized, "message": i18n.T(ctx, "execution.unauthorized")})
+		return
+	}
+	var rawBody []byte
+	if ctx.Request != nil && ctx.Request.Body != nil {
+		var readErr error
+		rawBody, readErr = io.ReadAll(io.LimitReader(ctx.Request.Body, 16*1024+1))
+		if readErr != nil || len(rawBody) > 16*1024 {
+			writeQueryError(ctx, http.StatusUnprocessableEntity, "invalid delivery controls")
+			return
+		}
+	}
+	request, err := rxBot.DecodeStopLateDeliveryRequestJSON(rawBody)
+	if err != nil {
+		status, msg := queryErrorStatus(err)
+		writeQueryError(ctx, status, msg, queryGovernanceErrorCode(status, err))
+		return
+	}
+	response, err := ph.service.StopExecutionPendingLateDeliveryV2(ctx, username, executionID, request)
+	if err != nil {
+		if errors.Is(err, api_service.ErrExecutionRunOwnership) {
+			ctx.JSON(http.StatusNotFound, gin.H{"code": http.StatusNotFound, "message": i18n.T(ctx, "execution.resource_not_found")})
+			return
+		}
+		var apiErr *rxBot.APIError
+		if errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotAcceptable || apiErr.Status == http.StatusUnprocessableEntity) {
+			status, msg := queryErrorStatus(err)
+			writeQueryError(ctx, status, msg, queryGovernanceErrorCode(status, err))
+			return
+		}
+		executionControlError(ctx, err)
+		return
+	}
+	ctx.JSON(errs.SucResp(response))
+}

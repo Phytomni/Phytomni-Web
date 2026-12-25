@@ -113,14 +113,15 @@ type ExecutionAdmissionRequestV2 struct {
 }
 
 type ExecutionAdmissionResponseV2 struct {
-	SchemaVersion      int    `json:"schema_version"`
-	ExecutionID        string `json:"execution_id"`
-	RunID              string `json:"run_id"`
-	AgentSlug          string `json:"agent_slug"`
-	Status             string `json:"status"`
-	EventCursor        int64  `json:"event_cursor"`
-	SupervisorRevision int64  `json:"supervisor_revision"`
-	IdempotentReplay   bool   `json:"idempotent_replay"`
+	SchemaVersion      int                      `json:"schema_version"`
+	ExecutionID        string                   `json:"execution_id"`
+	RunID              string                   `json:"run_id"`
+	AgentSlug          string                   `json:"agent_slug"`
+	Status             string                   `json:"status"`
+	EventCursor        int64                    `json:"event_cursor"`
+	SupervisorRevision int64                    `json:"supervisor_revision"`
+	IdempotentReplay   bool                     `json:"idempotent_replay"`
+	DeliveryControls   *DeliveryControlsRequest `json:"delivery_controls,omitempty"`
 }
 
 type ExecutionTargetV2 struct {
@@ -1230,9 +1231,103 @@ func (c *Client) doExecutionV2JSONRaw(ctx context.Context, method, path, owner s
 
 func (c *Client) AdmitExecutionV2(ctx context.Context, request ExecutionAdmissionRequestV2) (*ExecutionAdmissionResponseV2, ResponseMeta, error) {
 	var response ExecutionAdmissionResponseV2
-	meta, err := c.doExecutionV2JSON(ctx, http.MethodPost, "/v2/executions", request.OwnerRef, request, &response)
+	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodPost, "/v2/executions", request.OwnerRef, request, &response)
+	if err == nil {
+		err = ValidateNoForbiddenDeliveryJSONKeys(raw)
+	}
 	if err == nil && (response.SchemaVersion != 2 || response.ExecutionID != request.ExecutionID) {
 		err = errors.New("invalid execution admission identity")
+	}
+	if err == nil && response.DeliveryControls != nil {
+		var validated *DeliveryControlsRequest
+		validated, err = ValidateDeliveryControls(response.DeliveryControls)
+		if err == nil {
+			response.DeliveryControls = validated
+		}
+	}
+	return &response, meta, err
+}
+
+func (c *Client) ConfirmExecutionDeliveryReadbackV2(
+	ctx context.Context,
+	owner, executionID string,
+	request ExecutionDeliveryReadbackRequestV2,
+) (*ExecutionDeliveryReadbackResponseV2, ResponseMeta, error) {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(executionID) == "" {
+		return nil, ResponseMeta{}, errors.New("delivery_readback: owner and execution_id are required")
+	}
+	if !request.WebOwnerReadable {
+		return nil, ResponseMeta{}, errors.New("delivery_readback: web_owner_readable must be true")
+	}
+	normalizedTS, err := ValidateReadbackTimestampUTC(request.WebEffectiveAt)
+	if err != nil {
+		return nil, ResponseMeta{}, err
+	}
+	payload := ExecutionDeliveryReadbackRequestV2{
+		WebOwnerReadable: true,
+		WebEffectiveAt:   normalizedTS,
+	}
+	path := "/v2/executions/" + url.PathEscape(executionID) + "/delivery/readback"
+	var response ExecutionDeliveryReadbackResponseV2
+	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodPost, path, owner, payload, &response)
+	if err == nil {
+		err = ValidateNoForbiddenDeliveryJSONKeys(raw)
+	}
+	if err == nil {
+		err = validateRawExecutionProjectionDeliveryViewV2(raw)
+	}
+	if err == nil && response.DeliveryView != nil {
+		err = ValidateGenomeDeliveryView(response.DeliveryView)
+	}
+	if err == nil && (response.SchemaVersion != ExecutionRuntimeSchemaV2 ||
+		response.ExecutionID != executionID ||
+		strings.TrimSpace(response.RunID) == "" ||
+		!response.WebOwnerReadable ||
+		strings.TrimSpace(response.WebEffectiveAt) == "") {
+		err = errors.New("invalid execution delivery readback response")
+	}
+	return &response, meta, err
+}
+
+func (c *Client) StopPendingLateDeliveryV2(
+	ctx context.Context,
+	owner, executionID string,
+	request ExecutionStopLateDeliveryRequestV2,
+) (*ExecutionStopLateDeliveryResponseV2, ResponseMeta, error) {
+	if strings.TrimSpace(owner) == "" || strings.TrimSpace(executionID) == "" {
+		return nil, ResponseMeta{}, errors.New("stop_late_delivery: owner and execution_id are required")
+	}
+	if !request.StopPendingLateDelivery {
+		return nil, ResponseMeta{}, ErrInvalidDeliveryControls
+	}
+	reason := strings.TrimSpace(request.Reason)
+	if reason != "" && (len([]rune(reason)) > maxDeliveryStopReasonLen ||
+		strings.ContainsAny(reason, "\x00\r\n\t") ||
+		MentionsForbiddenGenomeDeliveryKey(reason)) {
+		return nil, ResponseMeta{}, ErrInvalidDeliveryControls
+	}
+	payload := ExecutionStopLateDeliveryRequestV2{
+		StopPendingLateDelivery: true,
+		Reason:                  reason,
+	}
+	path := "/v2/executions/" + url.PathEscape(executionID) + "/delivery/stop-late-delivery"
+	var response ExecutionStopLateDeliveryResponseV2
+	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodPost, path, owner, payload, &response)
+	if err == nil {
+		err = ValidateNoForbiddenDeliveryJSONKeys(raw)
+	}
+	if err == nil {
+		err = validateRawExecutionProjectionDeliveryViewV2(raw)
+	}
+	if err == nil && response.DeliveryView != nil {
+		err = ValidateGenomeDeliveryView(response.DeliveryView)
+	}
+	if err == nil && (response.SchemaVersion != ExecutionRuntimeSchemaV2 ||
+		response.ExecutionID != executionID ||
+		strings.TrimSpace(response.RunID) == "" ||
+		!response.PendingLateDeliveryStopped ||
+		strings.TrimSpace(response.StopPendingLateDeliveryAt) == "") {
+		err = errors.New("invalid execution stop-late-delivery response")
 	}
 	return &response, meta, err
 }

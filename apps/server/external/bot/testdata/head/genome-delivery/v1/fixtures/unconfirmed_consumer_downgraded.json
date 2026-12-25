@@ -1,0 +1,20 @@
+{
+  "authorized": true,
+  "complete": false,
+  "contract_mode": "legacy_readonly",
+  "contract_version": "1.0.0",
+  "formal_missing": [
+    "report"
+  ],
+  "rejection_reasons": [
+    "consumer_unconfirmed",
+    "missing_correction_invalidation_support",
+    "missing_independent_axes_support",
+    "missing_late_delivery_link_support",
+    "missing_separated_groups_support"
+  ],
+  "reusable": false,
+  "run_id": "run-case-unconfirmed",
+  "service": "failed",
+  "status": "failed"
+}

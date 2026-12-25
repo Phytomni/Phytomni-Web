@@ -95,23 +95,24 @@ const (
 
 // QueryInput is the parsed /query multipart form.
 type QueryInput struct {
-	Query          string
-	Id             int64 // the Web app's threading id: 0 = new conversation, else parent row id
-	Tool           string
-	RefreshId      int64 // !=0 = re-answer an existing turn (UPDATE that row)
-	History        string
-	Mode           string // "instant" (default) | "expert"
-	Attachments    []rxBot.AssetAttachmentRef
-	InteropMode    string
-	InteropTargets []string
-	ClientTurnID   string
-	ArtifactIDs    []string
-	GeneID         string
-	ToID           string
-	SpeciesCode    string
-	Locale         string
-	Verification   *citation.VerificationRequest
-	Surface        QuerySurface
+	Query            string
+	Id               int64 // the Web app's threading id: 0 = new conversation, else parent row id
+	Tool             string
+	RefreshId        int64 // !=0 = re-answer an existing turn (UPDATE that row)
+	History          string
+	Mode             string // "instant" (default) | "expert"
+	Attachments      []rxBot.AssetAttachmentRef
+	InteropMode      string
+	InteropTargets   []string
+	ClientTurnID     string
+	ArtifactIDs      []string
+	GeneID           string
+	ToID             string
+	SpeciesCode      string
+	Locale           string
+	Verification     *citation.VerificationRequest
+	DeliveryControls *rxBot.DeliveryControlsRequest
+	Surface          QuerySurface
 }
 
 type v1SubmissionTarget struct {
@@ -1846,11 +1847,18 @@ func (ps *Service) Query(ctx context.Context, username string, in QueryInput) (*
 		return nil, fmt.Errorf("%w: %v", ErrInvalidChatRouting, err)
 	}
 	in.Verification = normalizedVerification
+	normalizedDeliveryControls, err := rxBot.ValidateDeliveryControls(in.DeliveryControls)
+	if err != nil {
+		recordQueryRejection(err, in.ClientTurnID)
+		return nil, err
+	}
+	in.DeliveryControls = normalizedDeliveryControls
 	isRecheck := in.Verification != nil && in.Verification.RequestKind == "recheck"
 	if isRecheck && (strings.TrimSpace(in.Query) != "" || len(in.Attachments) > 0 ||
 		in.GeneID != "" || in.ToID != "" || in.SpeciesCode != "" ||
 		(in.InteropMode != "" && in.InteropMode != "off") ||
-		len(in.InteropTargets) > 0) {
+		len(in.InteropTargets) > 0 ||
+		in.DeliveryControls != nil) {
 		recheckErr := fmt.Errorf("%w: recheck verification forbids mixing business inputs", ErrInvalidChatRouting)
 		recordQueryRejection(recheckErr, in.ClientTurnID)
 		return nil, recheckErr

@@ -12,14 +12,15 @@ import (
 // one Bot native-run argument object. Opaque asset references travel through
 // the dedicated attachments field, never through native argument paths.
 type AgentArgumentInput struct {
-	UserQuery      string
-	HasAttachments bool
-	GeneID         string
-	ToID           string
-	SpeciesCode    string
-	InteropMode    string
-	InteropTargets []string
-	Verification   *citation.VerificationRequest
+	UserQuery        string
+	HasAttachments   bool
+	GeneID           string
+	ToID             string
+	SpeciesCode      string
+	InteropMode      string
+	InteropTargets   []string
+	Verification     *citation.VerificationRequest
+	DeliveryControls *DeliveryControlsRequest
 }
 
 // IsCoveredClaimVerificationAgent reports whether slug supports C3 claim verification.
@@ -101,6 +102,10 @@ func BuildAgentArguments(slug string, input AgentArgumentInput) (map[string]inte
 	if err != nil {
 		return nil, fmt.Errorf("invalid verification request: %w", err)
 	}
+	deliveryControls, err := ValidateDeliveryControls(input.DeliveryControls)
+	if err != nil {
+		return nil, err
+	}
 	if verification != nil && !IsCoveredClaimVerificationAgent(slug) {
 		return nil, fmt.Errorf("verification controls are not supported for %s", slug)
 	}
@@ -108,7 +113,8 @@ func BuildAgentArguments(slug string, input AgentArgumentInput) (map[string]inte
 		if strings.TrimSpace(input.UserQuery) != "" || input.HasAttachments ||
 			input.GeneID != "" || input.ToID != "" || input.SpeciesCode != "" ||
 			(input.InteropMode != "" && input.InteropMode != "off") ||
-			len(input.InteropTargets) > 0 {
+			len(input.InteropTargets) > 0 ||
+			deliveryControls != nil {
 			return nil, fmt.Errorf("recheck verification forbids mixing business inputs")
 		}
 		return map[string]interface{}{"verification": verification}, nil
@@ -180,6 +186,9 @@ func BuildAgentArguments(slug string, input AgentArgumentInput) (map[string]inte
 	}
 	if verification != nil {
 		args["verification"] = verification
+	}
+	if deliveryControls != nil {
+		args["delivery_controls"] = deliveryControls
 	}
 	return args, nil
 }

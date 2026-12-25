@@ -45,6 +45,10 @@ func botArgumentsForCommand(command canonicalMessageExecutionCommand) (map[strin
 	if err != nil {
 		return nil, err
 	}
+	deliveryControls, err := rxBot.ValidateDeliveryControls(command.DeliveryControls)
+	if err != nil {
+		return nil, err
+	}
 	if verification != nil && verification.RequestKind == "recheck" {
 		if command.AgentSlug != expertRouterAgentSlug && !rxBot.IsCoveredClaimVerificationAgent(command.AgentSlug) {
 			return nil, fmt.Errorf("verification controls are not supported for %s", command.AgentSlug)
@@ -52,7 +56,8 @@ func botArgumentsForCommand(command canonicalMessageExecutionCommand) (map[strin
 		if strings.TrimSpace(command.Query) != "" || len(command.Attachments) > 0 ||
 			command.GeneID != "" || command.ToID != "" || command.SpeciesCode != "" ||
 			(command.InteropMode != "" && command.InteropMode != "off") ||
-			len(command.InteropTargets) > 0 {
+			len(command.InteropTargets) > 0 ||
+			deliveryControls != nil {
 			return nil, errors.New("recheck verification forbids mixing business inputs")
 		}
 		args := map[string]any{"verification": verification}
@@ -80,13 +85,16 @@ func botArgumentsForCommand(command canonicalMessageExecutionCommand) (map[strin
 		if verification != nil {
 			args["verification"] = verification
 		}
+		if deliveryControls != nil {
+			args["delivery_controls"] = deliveryControls
+		}
 		return args, nil
 	}
 	args, err := rxBot.BuildAgentArguments(command.AgentSlug, rxBot.AgentArgumentInput{
 		UserQuery: command.Query, HasAttachments: len(command.Attachments) > 0,
 		GeneID: command.GeneID, ToID: command.ToID, SpeciesCode: command.SpeciesCode,
 		InteropMode: command.InteropMode, InteropTargets: command.InteropTargets,
-		Verification: verification,
+		Verification: verification, DeliveryControls: deliveryControls,
 	})
 	if err != nil {
 		return nil, err
@@ -1118,7 +1126,9 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 		(snapshot.Terminal.Status == "succeeded" || snapshot.Terminal.Status == "partial")
 	settleContext := finalResponse && snapshot.ContextStage != nil &&
 		snapshot.ContextStage.ProposedBusinessContextVersion > admission.ContextRevision
+	needsReadbackAck := caughtUp && shouldConfirmDeliveryReadbackV2(snapshot)
 	ctx := command.auditContext(worker)
+	var persistedMessageContent *projectedMessageContent
 	err = model.DB(ctx).Transaction(func(tx *gorm.DB) error {
 		for index := range page.Items {
 			if err := normalizeProjectedEventCitationReferencesWithPolicy(&page.Items[index], ps.sourceExcerptPolicy(worker, admission.UserName)); err != nil {
@@ -1163,6 +1173,7 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 		if err != nil {
 			return err
 		}
+		persistedMessageContent = messageContent
 		var messageRevision, messageOffset int64
 		if messageContent != nil {
 			messageRevision, messageOffset = messageContent.Revision, messageContent.Offset
@@ -1202,7 +1213,7 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 			nextProjectionAt = now
 		}
 		updates["next_projection_at"] = nextProjectionAt
-		if snapshot.Terminal != nil && caughtUp && !settleContext {
+		if snapshot.Terminal != nil && caughtUp && !settleContext && !needsReadbackAck {
 			updates["terminal_status"] = snapshot.Terminal.Status
 			updates["terminal_at"] = now
 		}
@@ -1368,10 +1379,112 @@ func (ps *Service) projectAdmission(worker context.Context, admission model.Ques
 			OccurredAt:        now,
 		})
 	})
-	if err != nil || !settleContext {
+	if err != nil {
 		return err
 	}
+	if needsReadbackAck {
+		if err := ps.acknowledgeProjectedDeliveryReadback(
+			worker, admission, snapshot, command, persistedMessageContent, caughtUp, settleContext, now,
+		); err != nil {
+			return err
+		}
+	}
+	if !settleContext {
+		return nil
+	}
 	return ps.acknowledgeProjectedContext(worker, admission, snapshot, command)
+}
+
+func shouldConfirmDeliveryReadbackV2(snapshot *rxBot.ExecutionProjectionV2) bool {
+	if snapshot == nil || snapshot.DeliveryView == nil {
+		return false
+	}
+	dv := snapshot.DeliveryView
+	return dv.ContractMode == rxBot.GenomeDeliveryModeV2 &&
+		dv.Authorized &&
+		dv.AccessScope == "owner" &&
+		dv.BotReady &&
+		!dv.WebOwnerReadable &&
+		!dv.Retracted &&
+		!dv.LegacyRecord
+}
+
+func (ps *Service) acknowledgeProjectedDeliveryReadback(
+	worker context.Context,
+	admission model.QuestionAgentExecutionAdmission,
+	snapshot *rxBot.ExecutionProjectionV2,
+	command *canonicalMessageExecutionCommand,
+	messageContent *projectedMessageContent,
+	caughtUp bool,
+	settleContext bool,
+	persistedAt time.Time,
+) error {
+	ctx := command.auditContext(worker)
+	verified, err := authorizeExecution(ctx, admission.UserName, admission.ExecutionID)
+	if err != nil || strings.TrimSpace(verified.ProjectionJSON) == "" {
+		return errors.New("delivery readback owner verification failed")
+	}
+	client, ok := ps.executionRuntimeClient().(executionDeliveryClient)
+	if !ok {
+		return errors.New("delivery readback client unavailable")
+	}
+	response, meta, err := client.ConfirmExecutionDeliveryReadbackV2(
+		worker,
+		admission.UserName,
+		admission.ExecutionID,
+		rxBot.ExecutionDeliveryReadbackRequestV2{
+			WebOwnerReadable: true,
+			WebEffectiveAt:   persistedAt.UTC().Format(time.RFC3339),
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if response == nil || !response.WebOwnerReadable {
+		return errors.New("bot did not confirm web_owner_readable")
+	}
+	updatedSnapshot := *snapshot
+	// Never fabricate web_owner_readable=true locally: only persist Bot's
+	// authoritative validated delivery_view returned by the readback ack.
+	if response.DeliveryView == nil || !response.DeliveryView.WebOwnerReadable {
+		return errors.New("bot readback response missing confirmed delivery_view")
+	}
+	updatedSnapshot.DeliveryView = response.DeliveryView
+	encoded, err := json.Marshal(&updatedSnapshot)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	updates := map[string]any{
+		"projection_json": string(encoded),
+		"updated_at":      now,
+	}
+	if snapshot.Terminal != nil && caughtUp && !settleContext {
+		updates["terminal_status"] = snapshot.Terminal.Status
+		updates["terminal_at"] = now
+	}
+	return model.DB(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.WithContext(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
+			Where("user_name = ? AND execution_id = ?", admission.UserName, admission.ExecutionID).
+			Updates(updates).Error; err != nil {
+			return err
+		}
+		computeOutcome := normalizeComputeOutcome(updatedSnapshot.Status)
+		if updatedSnapshot.Terminal != nil && caughtUp && !settleContext {
+			computeOutcome = normalizeComputeOutcome(updatedSnapshot.Terminal.Status)
+		}
+		deliveryOutcome, deliveryErrCode := projectionDeliveryOutcomeV2(&updatedSnapshot, messageContent, caughtUp)
+		return updateReliabilityLedgerTx(worker, tx, ReliabilityLedgerUpdate{
+			Username:        admission.UserName,
+			ExecutionID:     admission.ExecutionID,
+			BotRequestID:    meta.BotRequestID,
+			ComputeOutcome:  computeOutcome,
+			DeliveryOutcome: deliveryOutcome,
+			ErrorCode:       deliveryErrCode,
+			ClearErrorCode:  deliveryErrCode == "" && computeOutcome == ReliabilityComputeSucceeded && deliveryOutcome == ReliabilityDeliveryReady,
+			OccurredAt:      now,
+		})
+	})
 }
 
 func (ps *Service) acknowledgeProjectedContext(

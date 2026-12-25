@@ -276,6 +276,13 @@
             <GenomeDeliveryPanel
               v-if="activeDeliveryView"
               :delivery-view="activeDeliveryView"
+              :busy-control="deliveryControlBusy"
+              :control-error="deliveryControlError"
+              :control-notice="deliveryControlNotice"
+              @recompute="handleDeliveryRecompute"
+              @reference="handleDeliveryReference"
+              @confirm="handleDeliveryConfirm"
+              @stop-late-delivery="handleStopPendingLateDelivery"
             />
             <template v-if="showReportArtifacts">
               <ResultArchiveDelivery
@@ -316,10 +323,16 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { getChatdownloadURL } from "@/api/chat";
+import {
+  stopPendingLateDelivery,
+  type DeliveryControlsPayload,
+} from "@/api/execution-events";
 import AgentDisplayName from "@/components/AgentDisplayName.vue";
 import BotArtifactList from "@/components/research/BotArtifactList.vue";
 import BotReportState from "@/components/research/BotReportState.vue";
-import GenomeDeliveryPanel from "@/components/research/GenomeDeliveryPanel.vue";
+import GenomeDeliveryPanel, {
+  type GenomeDeliveryControlAction,
+} from "@/components/research/GenomeDeliveryPanel.vue";
 import ResearchArtifactShell from "@/components/research/ResearchArtifactShell.vue";
 import { resetArtifactMenuItems } from "@/components/research/artifact-overflow";
 import {
@@ -352,6 +365,7 @@ import { isSafeBotObsPath, type BotProgress } from "@/views/chat/botProjection";
 import type { BotLifecycleState } from "@/views/chat/streaming/botLifecycleReducer";
 import { reportPresentationFor } from "@/views/chat/utils/report-presentation";
 import { queryWithinLimit } from "@/views/chat/utils/research-input-policy";
+import { classifyDeliveryGovernanceError } from "@/views/chat/utils/client-turn-id";
 import type {
   AgentRunPhase,
   AgentResultDelivery,
@@ -426,6 +440,11 @@ const workspaceRoot = ref<HTMLElement | null>(null);
 const formError = ref("");
 const downloadError = ref("");
 const isSubmitting = ref(false);
+const lastSubmittedQuery = ref("");
+const localDeliveryView = ref<GenomeDeliveryView | null>(null);
+const deliveryControlBusy = ref<GenomeDeliveryControlAction | null>(null);
+const deliveryControlError = ref("");
+const deliveryControlNotice = ref("");
 
 const capabilityLoaded = computed(() => capabilities.loaded.value === true);
 const product = computed(() => REMOTE_AGENT_PRODUCT_REGISTRY[props.tool]);
@@ -549,6 +568,7 @@ const displayedState = computed(
   () => (props.state ?? run.state.value) as BotRemoteAgentRunState
 );
 const activeDeliveryView = computed<GenomeDeliveryView | null>(() => {
+  if (localDeliveryView.value) return localDeliveryView.value;
   if (props.deliveryView) return props.deliveryView;
   if (displayedState.value.deliveryView) {
     return displayedState.value.deliveryView;
@@ -843,21 +863,116 @@ async function submit(): Promise<void> {
   }
 
   formError.value = "";
+  deliveryControlError.value = "";
+  deliveryControlNotice.value = "";
   isSubmitting.value = true;
+  lastSubmittedQuery.value = query;
   try {
     await run.submit({
       query,
       attachments: [...uploadQueue.completedAssetIds.value],
     });
+    localDeliveryView.value = null;
     await clearUploads().catch(() => {
       const cleanupMessage = t("chat.upload.status.failed");
       fileError.value = cleanupMessage;
       announceAttachment(cleanupMessage);
     });
-  } catch {
-    formError.value = t(`${props.localePrefix}.submitFailed`);
+  } catch (error: unknown) {
+    const governanceError = classifyDeliveryGovernanceError(error);
+    formError.value = governanceError
+      ? t(governanceError.i18nKey)
+      : t(`${props.localePrefix}.submitFailed`);
   } finally {
     isSubmitting.value = false;
+  }
+}
+
+async function submitWithDeliveryControls(
+  action: Exclude<GenomeDeliveryControlAction, "stop_pending_late_delivery">,
+  deliveryControls: DeliveryControlsPayload
+): Promise<void> {
+  if (
+    deliveryControlBusy.value !== null ||
+    isSubmitting.value ||
+    isRunActive.value
+  ) {
+    return;
+  }
+  const effectiveQuery = (question.value || lastSubmittedQuery.value).trim();
+  if (!effectiveQuery) {
+    deliveryControlError.value = t(
+      "chat.genomeDelivery.controls.queryRequired"
+    );
+    return;
+  }
+  deliveryControlError.value = "";
+  deliveryControlNotice.value = "";
+  deliveryControlBusy.value = action;
+  isSubmitting.value = true;
+  try {
+    await run.submit({
+      query: effectiveQuery,
+      attachments: [...uploadQueue.completedAssetIds.value],
+      deliveryControls,
+    });
+    localDeliveryView.value = null;
+    deliveryControlNotice.value = t("chat.genomeDelivery.controls.submitted");
+  } catch (error: unknown) {
+    const governanceError = classifyDeliveryGovernanceError(error);
+    deliveryControlError.value = governanceError
+      ? t(governanceError.i18nKey)
+      : t("chat.genomeDelivery.controls.actionFailed");
+  } finally {
+    deliveryControlBusy.value = null;
+    isSubmitting.value = false;
+  }
+}
+
+function handleDeliveryRecompute(): void {
+  void submitWithDeliveryControls("recompute", { recompute: true });
+}
+
+function handleDeliveryReference(referenceIds: string[]): void {
+  if (referenceIds.length === 0) return;
+  void submitWithDeliveryControls("reference", { reference_ids: referenceIds });
+}
+
+function handleDeliveryConfirm(confirmationId: string): void {
+  const trimmed = confirmationId.trim();
+  if (!trimmed) return;
+  void submitWithDeliveryControls("confirm", { confirmation_id: trimmed });
+}
+
+async function handleStopPendingLateDelivery(): Promise<void> {
+  if (deliveryControlBusy.value !== null) return;
+  const executionId =
+    displayedState.value.executionId ?? activeDeliveryView.value?.run_id ?? "";
+  if (!executionId) {
+    deliveryControlError.value = t("chat.genomeDelivery.controls.actionFailed");
+    return;
+  }
+  deliveryControlError.value = "";
+  deliveryControlNotice.value = "";
+  deliveryControlBusy.value = "stop_pending_late_delivery";
+  try {
+    const response = await stopPendingLateDelivery({ executionId });
+    if (response.data?.delivery_view) {
+      localDeliveryView.value = response.data.delivery_view;
+      if (props.state === undefined) {
+        run.setDeliveryView(response.data.delivery_view);
+      }
+    }
+    deliveryControlNotice.value = t(
+      "chat.genomeDelivery.controls.stopLateSuccess"
+    );
+  } catch (error: unknown) {
+    const governanceError = classifyDeliveryGovernanceError(error);
+    deliveryControlError.value = governanceError
+      ? t(governanceError.i18nKey)
+      : t("chat.genomeDelivery.controls.actionFailed");
+  } finally {
+    deliveryControlBusy.value = null;
   }
 }
 
@@ -873,6 +988,10 @@ function resetRun(): void {
   fileError.value = "";
   formError.value = "";
   downloadError.value = "";
+  lastSubmittedQuery.value = "";
+  localDeliveryView.value = null;
+  deliveryControlError.value = "";
+  deliveryControlNotice.value = "";
 }
 
 function onArtifactMenu(command: string): void {

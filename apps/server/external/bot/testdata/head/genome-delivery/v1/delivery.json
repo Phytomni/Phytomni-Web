@@ -1,0 +1,188 @@
+{
+  "contract_name": "genome-delivery",
+  "contract_generation": 1,
+  "contract_version": "1.0.0",
+  "legacy_contract_version": "0",
+  "evidence_scope": "synthetic_bot_local_shape",
+  "sign_off_status": {
+    "web_consumer": "pending_signoff",
+    "manuscript_consumer": "pending_signoff",
+    "platform_enforcement": "unverified",
+    "release_owner": "pending_signoff"
+  },
+  "negotiation_headers": {
+    "contract_version_header": "X-Phyto-Delivery-Contract",
+    "confirmed_compatible_header": "X-Phyto-Delivery-Confirmed",
+    "capabilities_header": "X-Phyto-Delivery-Capabilities",
+    "required_capabilities": [
+      "supports_separated_groups",
+      "supports_independent_axes",
+      "supports_late_delivery_link",
+      "supports_correction_invalidation"
+    ],
+    "default_for_unconfirmed_consumer": "legacy_readonly"
+  },
+  "authorization_surfaces": [
+    "download",
+    "polling",
+    "reconnect",
+    "stream"
+  ],
+  "control_actions": [
+    "confirm",
+    "recompute",
+    "reference",
+    "stop_pending_late_delivery"
+  ],
+  "control_semantics": {
+    "recompute": {
+      "parameters": [
+        "recompute",
+        "force_recompute"
+      ],
+      "implies_other_actions": false,
+      "description": "Skip calculation reuse while keeping replay dedup and explicit authorized inputs."
+    },
+    "reference": {
+      "parameters": [
+        "reference_ids",
+        "references"
+      ],
+      "implies_other_actions": false,
+      "description": "Bind exact authorized delivered artifact versions as read-only or copied inputs."
+    },
+    "confirm": {
+      "parameters": [
+        "confirmation_id",
+        "confirm"
+      ],
+      "implies_other_actions": false,
+      "description": "Confirm a pending continuation option without running remote wait loops."
+    },
+    "stop_pending_late_delivery": {
+      "parameters": [
+        "stop_pending_late_delivery"
+      ],
+      "implies_other_actions": false,
+      "description": "Stop remaining pending late-delivery grants without rewriting prior run status or deleting delivered items."
+    }
+  },
+  "verdict_axes": [
+    "execution",
+    "delivery",
+    "service",
+    "goal",
+    "reproduction",
+    "reuse"
+  ],
+  "forbidden_public_schema_fields": [
+    "__parent_id",
+    "agent_thread_id",
+    "attempts_claimed",
+    "auth_generation",
+    "capability_token",
+    "claim_generation",
+    "claim_worker_id",
+    "conversation_messages",
+    "delivery_internal",
+    "internal_db_key",
+    "inventory_ref",
+    "last_error_code",
+    "lease_token",
+    "maintenance_generation",
+    "owner_secret",
+    "owner_subject",
+    "prebind_proof",
+    "prebind_token",
+    "private_agent_state",
+    "raw_dispatch_key",
+    "service_token",
+    "staging_path",
+    "storage_credential",
+    "workspace_path",
+    "x_phyto_owner"
+  ],
+  "cases": [
+    {
+      "id": "outsider_denied",
+      "description": "Foreign caller sees zero files and zero unpublished candidates across surfaces.",
+      "actor_role": "outsider",
+      "expected": {
+        "authorized": false,
+        "access_scope": "denied",
+        "files_empty": true,
+        "candidates_empty": true,
+        "can_control": false,
+        "can_download": false
+      }
+    },
+    {
+      "id": "partial_formal_with_late_supplement",
+      "description": "Formal table and figure stay separate from late supplemental report; run stays incomplete.",
+      "actor_role": "owner",
+      "expected": {
+        "authorized": true,
+        "formal_missing": [
+          "report"
+        ],
+        "has_supplements": true,
+        "late": true,
+        "complete": false,
+        "original_run_status": "failed",
+        "axes_delivery": "late_supplemented",
+        "axes_service": "failed"
+      }
+    },
+    {
+      "id": "post_delivery_key_evidence_correction",
+      "description": "Historical service remains success while current goal and reuse flip false.",
+      "actor_role": "owner",
+      "expected": {
+        "historical_service": "success",
+        "current_goal_met": false,
+        "reusable": false,
+        "axes_service": "success",
+        "axes_goal": "unmet",
+        "axes_reuse": "invalidated"
+      }
+    },
+    {
+      "id": "delegated_file_only",
+      "description": "Delegated access exposes only named artifacts without run ownership or candidates.",
+      "actor_role": "delegated",
+      "expected": {
+        "authorized": true,
+        "access_scope": "delegated_file",
+        "candidates_empty": true,
+        "can_control": false
+      }
+    },
+    {
+      "id": "bot_ready_not_web_success",
+      "description": "Bot-side readiness without Web owner readback never maps to Web success.",
+      "actor_role": "owner",
+      "expected": {
+        "complete": false,
+        "service_not_success": true
+      }
+    },
+    {
+      "id": "unconfirmed_consumer_downgraded",
+      "description": "Unconfirmed consumer receives legacy read-only envelope without v2 fields.",
+      "actor_role": "owner",
+      "expected": {
+        "allowed_v2": false,
+        "contract_mode": "legacy_readonly"
+      }
+    },
+    {
+      "id": "legacy_pre_isolation_readonly",
+      "description": "Historical pre-isolation record remains readable but never auto-reusable.",
+      "actor_role": "owner",
+      "expected": {
+        "reusable": false,
+        "axes_reuse": "historical_only"
+      }
+    }
+  ]
+}

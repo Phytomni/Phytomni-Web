@@ -87,6 +87,14 @@ func queryErrorStatus(err error) (int, string) {
 		return http.StatusBadRequest, "interop target is not allowlisted"
 	case errors.Is(err, api_service.ErrInvalidA2uiSurface):
 		return http.StatusBadRequest, "invalid input-required surface"
+	case errors.Is(err, rxBot.ErrDeliveryForbiddenPrivateField):
+		return http.StatusUnprocessableEntity, "invalid delivery controls"
+	case errors.Is(err, rxBot.ErrUnsupportedDeliveryControl):
+		return http.StatusUnprocessableEntity, "unsupported delivery control"
+	case errors.Is(err, rxBot.ErrDeliveryControlConflict):
+		return http.StatusUnprocessableEntity, "conflicting delivery controls"
+	case errors.Is(err, rxBot.ErrInvalidDeliveryControls):
+		return http.StatusUnprocessableEntity, "invalid delivery controls"
 	case errors.Is(err, rxBot.ErrBotTimeout):
 		return http.StatusGatewayTimeout, "request timed out, please narrow your query or try again later"
 	case errors.Is(err, api_service.ErrStreamUnsupported):
@@ -139,6 +147,14 @@ func safeDeliveryGovernanceErrorCode(status int, rawCode string) string {
 func queryGovernanceErrorCode(status int, err error) string {
 	if status != http.StatusNotAcceptable && status != http.StatusUnprocessableEntity {
 		return ""
+	}
+	switch {
+	case status == http.StatusUnprocessableEntity && errors.Is(err, rxBot.ErrDeliveryForbiddenPrivateField):
+		return "forbidden_private_field"
+	case status == http.StatusUnprocessableEntity && errors.Is(err, rxBot.ErrUnsupportedDeliveryControl):
+		return "unsupported_delivery_control"
+	case status == http.StatusUnprocessableEntity && errors.Is(err, rxBot.ErrDeliveryControlConflict):
+		return "delivery_control_conflict"
 	}
 	var botAPIError *rxBot.APIError
 	if !errors.As(err, &botAPIError) || botAPIError == nil || botAPIError.Status != status {
@@ -311,6 +327,14 @@ func parseVerificationRequest(raw string) (*citation.VerificationRequest, bool) 
 		return nil, false
 	}
 	return &decoded, true
+}
+
+func parseDeliveryControls(raw string) (*rxBot.DeliveryControlsRequest, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	return rxBot.DecodeDeliveryControlsJSON([]byte(trimmed))
 }
 
 // parseAssetAttachments accepts exactly one bounded JSON array of opaque asset
@@ -715,6 +739,19 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 		return
 	}
 	in.Verification = verification
+	deliveryControls, dcErr := parseDeliveryControls(ctx.PostForm("delivery_controls"))
+	if dcErr != nil {
+		status, message := queryErrorStatus(dcErr)
+		govCode := queryGovernanceErrorCode(status, dcErr)
+		reason := "invalid_delivery_controls"
+		if govCode != "" {
+			reason = govCode
+		}
+		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, in.ClientTurnID, reason)
+		writeQueryError(ctx, status, message, govCode)
+		return
+	}
+	in.DeliveryControls = deliveryControls
 	if hasClientTurnID && in.ClientTurnID != clientTurnID {
 		recordHandlerEntryRejection(ctx, webReqID, surface, in.Tool, in.Mode, clientTurnID, "invalid_client_turn_id")
 		status, message := queryErrorStatus(api_service.ErrInvalidClientTurnID)

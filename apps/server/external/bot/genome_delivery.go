@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -24,7 +26,72 @@ const (
 	GenomeDeliveryCapabilitiesHeader = "X-Phyto-Delivery-Capabilities"
 
 	GenomeDeliveryFullCapabilities = "supports_correction_invalidation,supports_independent_axes,supports_late_delivery_link,supports_separated_groups"
+
+	maxDeliveryReferenceIDs  = 64
+	maxDeliveryIdentifierLen = 128
+	maxDeliveryStopReasonLen = 512
+	maxDeliveryControlsBytes = 16 * 1024
 )
+
+var (
+	// ErrDeliveryForbiddenPrivateField signals that a delivery control or
+	// readback payload attempted to pass one of the 25 forbidden private keys.
+	ErrDeliveryForbiddenPrivateField = errors.New("delivery_controls: forbidden private field")
+	// ErrUnsupportedDeliveryControl signals an action disallowed on the path
+	// (such as stop_pending_late_delivery supplied on V2 admission).
+	ErrUnsupportedDeliveryControl = errors.New("delivery_controls: unsupported delivery control")
+	// ErrDeliveryControlConflict signals conflicting independent control intents.
+	ErrDeliveryControlConflict = errors.New("delivery_controls: conflicting delivery controls")
+	// ErrInvalidDeliveryControls signals malformed or unknown control fields.
+	ErrInvalidDeliveryControls = errors.New("delivery_controls: invalid delivery controls")
+)
+
+// DeliveryControlsRequest carries validated, independent V2 admission controls
+// (recompute, reference_ids, confirmation_id). Stop-pending-late-delivery uses
+// its own dedicated endpoint and is rejected here.
+type DeliveryControlsRequest struct {
+	Recompute      bool     `json:"recompute,omitempty"`
+	ReferenceIDs   []string `json:"reference_ids,omitempty"`
+	ConfirmationID string   `json:"confirmation_id,omitempty"`
+}
+
+// ExecutionDeliveryReadbackRequestV2 confirms that Web persisted the delivery
+// artifacts and verified owner readability.
+type ExecutionDeliveryReadbackRequestV2 struct {
+	WebOwnerReadable bool   `json:"web_owner_readable"`
+	WebEffectiveAt   string `json:"web_effective_at,omitempty"`
+}
+
+// ExecutionDeliveryReadbackResponseV2 is Bot's authoritative response to
+// POST /v2/executions/{execution_id}/delivery/readback.
+type ExecutionDeliveryReadbackResponseV2 struct {
+	SchemaVersion    int                 `json:"schema_version"`
+	ExecutionID      string              `json:"execution_id"`
+	RunID            string              `json:"run_id"`
+	WebOwnerReadable bool                `json:"web_owner_readable"`
+	WebEffectiveAt   string              `json:"web_effective_at"`
+	IdempotentReplay bool                `json:"idempotent_replay"`
+	DeliveryView     *GenomeDeliveryView `json:"delivery_view,omitempty"`
+}
+
+// ExecutionStopLateDeliveryRequestV2 requests stopping pending late delivery
+// without rewriting historical service verdicts or terminal formal outputs.
+type ExecutionStopLateDeliveryRequestV2 struct {
+	StopPendingLateDelivery bool   `json:"stop_pending_late_delivery"`
+	Reason                  string `json:"reason,omitempty"`
+}
+
+// ExecutionStopLateDeliveryResponseV2 is Bot's authoritative response to
+// POST /v2/executions/{execution_id}/delivery/stop-late-delivery.
+type ExecutionStopLateDeliveryResponseV2 struct {
+	SchemaVersion              int                 `json:"schema_version"`
+	ExecutionID                string              `json:"execution_id"`
+	RunID                      string              `json:"run_id"`
+	PendingLateDeliveryStopped bool                `json:"pending_late_delivery_stopped"`
+	StopPendingLateDeliveryAt  string              `json:"stop_pending_late_delivery_at"`
+	IdempotentReplay           bool                `json:"idempotent_replay"`
+	DeliveryView               *GenomeDeliveryView `json:"delivery_view,omitempty"`
+}
 
 // DeliveryContractNegotiation configures outbound genome-delivery negotiation
 // headers on /v2/executions/* Client requests. Nil on Client defaults to full
@@ -857,4 +924,183 @@ func validateRawExecutionProjectionDeliveryViewV2(projectionJSON []byte) error {
 		return nil
 	}
 	return ValidateRawGenomeDeliveryView(trimmed)
+}
+
+// ValidateNoForbiddenDeliveryJSONKeys scans a raw JSON payload recursively and
+// rejects duplicate object keys or any of the 25 forbidden private field names.
+func ValidateNoForbiddenDeliveryJSONKeys(raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return errors.New("delivery payload: empty json")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	if err := scanRawDeliveryJSONKeys(decoder, 0, nil); err != nil {
+		if strings.Contains(err.Error(), "forbidden private field") {
+			return fmt.Errorf("%w: %v", ErrDeliveryForbiddenPrivateField, err)
+		}
+		return err
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return errors.New("delivery payload: trailing json token")
+	}
+	return nil
+}
+
+func validateDeliveryIdentifier(value string) (string, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" ||
+		utf8.RuneCountInString(trimmed) > maxDeliveryIdentifierLen ||
+		strings.ContainsAny(trimmed, "\x00\r\n\t") ||
+		MentionsForbiddenGenomeDeliveryKey(trimmed) {
+		return "", ErrInvalidDeliveryControls
+	}
+	return trimmed, nil
+}
+
+// ValidateDeliveryControls deep-copies and strictly validates independent V2
+// admission delivery controls. Empty controls normalize to (nil, nil).
+func ValidateDeliveryControls(controls *DeliveryControlsRequest) (*DeliveryControlsRequest, error) {
+	if controls == nil {
+		return nil, nil
+	}
+	if len(controls.ReferenceIDs) > maxDeliveryReferenceIDs {
+		return nil, ErrInvalidDeliveryControls
+	}
+	var refs []string
+	if len(controls.ReferenceIDs) > 0 {
+		seen := make(map[string]struct{}, len(controls.ReferenceIDs))
+		refs = make([]string, 0, len(controls.ReferenceIDs))
+		for _, item := range controls.ReferenceIDs {
+			cleaned, err := validateDeliveryIdentifier(item)
+			if err != nil {
+				return nil, err
+			}
+			if _, dup := seen[cleaned]; dup {
+				continue
+			}
+			seen[cleaned] = struct{}{}
+			refs = append(refs, cleaned)
+		}
+	}
+	confirmationID := ""
+	if strings.TrimSpace(controls.ConfirmationID) != "" {
+		cleaned, err := validateDeliveryIdentifier(controls.ConfirmationID)
+		if err != nil {
+			return nil, err
+		}
+		confirmationID = cleaned
+	} else if controls.ConfirmationID != "" {
+		return nil, ErrInvalidDeliveryControls
+	}
+	if !controls.Recompute && len(refs) == 0 && confirmationID == "" {
+		return nil, nil
+	}
+	return &DeliveryControlsRequest{
+		Recompute:      controls.Recompute,
+		ReferenceIDs:   refs,
+		ConfirmationID: confirmationID,
+	}, nil
+}
+
+// DecodeDeliveryControlsJSON strictly decodes V2 admission delivery_controls,
+// rejecting forbidden private fields, stop_pending_late_delivery on admission,
+// unknown keys, duplicate keys, and invalid identifiers.
+func DecodeDeliveryControlsJSON(raw []byte) (*DeliveryControlsRequest, error) {
+	if len(raw) > maxDeliveryControlsBytes {
+		return nil, ErrInvalidDeliveryControls
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return nil, ErrInvalidDeliveryControls
+	}
+	topLevelKeys := make(map[string]struct{})
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.UseNumber()
+	if err := scanRawDeliveryJSONKeys(decoder, 0, topLevelKeys); err != nil {
+		if strings.Contains(err.Error(), "forbidden private field") {
+			return nil, ErrDeliveryForbiddenPrivateField
+		}
+		return nil, ErrInvalidDeliveryControls
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); err != io.EOF {
+		return nil, ErrInvalidDeliveryControls
+	}
+	if _, hasStop := topLevelKeys["stop_pending_late_delivery"]; hasStop {
+		return nil, ErrUnsupportedDeliveryControl
+	}
+	var decoded DeliveryControlsRequest
+	if err := decodeStrictResultJSON(trimmed, &decoded); err != nil {
+		return nil, ErrInvalidDeliveryControls
+	}
+	return ValidateDeliveryControls(&decoded)
+}
+
+// ValidateReadbackTimestampUTC parses an optional RFC3339 UTC timestamp and
+// returns its canonical "...Z" string representation.
+func ValidateReadbackTimestampUTC(raw string) (string, error) {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return "", nil
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, cleaned)
+	if err != nil {
+		return "", errors.New("delivery_readback: web_effective_at must be an ISO-8601 UTC timestamp")
+	}
+	_, offset := parsed.Zone()
+	if offset != 0 {
+		return "", errors.New("delivery_readback: web_effective_at must use UTC offset")
+	}
+	return parsed.UTC().Format(time.RFC3339Nano), nil
+}
+
+// DecodeStopLateDeliveryRequestJSON strictly decodes optional JSON for
+// POST /api/v1/executions/:execution_id/delivery/stop-late-delivery.
+func DecodeStopLateDeliveryRequestJSON(raw []byte) (ExecutionStopLateDeliveryRequestV2, error) {
+	if len(raw) > maxDeliveryControlsBytes {
+		return ExecutionStopLateDeliveryRequestV2{}, ErrInvalidDeliveryControls
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return ExecutionStopLateDeliveryRequestV2{StopPendingLateDelivery: true}, nil
+	}
+	if trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return ExecutionStopLateDeliveryRequestV2{}, ErrInvalidDeliveryControls
+	}
+	if err := ValidateNoForbiddenDeliveryJSONKeys(trimmed); err != nil {
+		if errors.Is(err, ErrDeliveryForbiddenPrivateField) {
+			return ExecutionStopLateDeliveryRequestV2{}, ErrDeliveryForbiddenPrivateField
+		}
+		return ExecutionStopLateDeliveryRequestV2{}, ErrInvalidDeliveryControls
+	}
+	var body struct {
+		StopPendingLateDelivery *bool   `json:"stop_pending_late_delivery"`
+		Reason                  *string `json:"reason"`
+	}
+	if err := decodeStrictResultJSON(trimmed, &body); err != nil {
+		return ExecutionStopLateDeliveryRequestV2{}, ErrInvalidDeliveryControls
+	}
+	if body.StopPendingLateDelivery != nil && !*body.StopPendingLateDelivery {
+		return ExecutionStopLateDeliveryRequestV2{}, ErrInvalidDeliveryControls
+	}
+	reason := ""
+	if body.Reason != nil {
+		cleaned := strings.TrimSpace(*body.Reason)
+		if cleaned == "" ||
+			utf8.RuneCountInString(cleaned) > maxDeliveryStopReasonLen ||
+			strings.ContainsAny(cleaned, "\x00\r\n\t") ||
+			MentionsForbiddenGenomeDeliveryKey(cleaned) {
+			return ExecutionStopLateDeliveryRequestV2{}, ErrInvalidDeliveryControls
+		}
+		reason = cleaned
+	}
+	return ExecutionStopLateDeliveryRequestV2{
+		StopPendingLateDelivery: true,
+		Reason:                  reason,
+	}, nil
 }

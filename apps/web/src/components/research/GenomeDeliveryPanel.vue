@@ -376,6 +376,147 @@
             </div>
           </dl>
         </section>
+
+        <section
+          v-if="canShowOwnerControls"
+          class="genome-delivery-panel__section genome-delivery-panel__controls"
+          data-test="genome-delivery-controls"
+        >
+          <header class="genome-delivery-panel__controls-header">
+            <h3 class="genome-delivery-panel__section-title">
+              {{ t("chat.genomeDelivery.controls.title") }}
+            </h3>
+            <span
+              v-if="deliveryView.pending_late_delivery_stopped"
+              class="genome-delivery-panel__badge genome-delivery-panel__badge--warning"
+              data-test="genome-delivery-late-stopped"
+            >
+              {{ t("chat.genomeDelivery.controls.lateStoppedBadge") }}
+            </span>
+          </header>
+
+          <div class="genome-delivery-panel__control-actions">
+            <button
+              type="button"
+              class="genome-delivery-panel__control-btn"
+              data-test="genome-delivery-control-recompute"
+              :disabled="busyControl !== null"
+              @click="emit('recompute')"
+            >
+              {{
+                busyControl === "recompute"
+                  ? t("chat.genomeDelivery.controls.submitting")
+                  : t("chat.genomeDelivery.controls.recompute")
+              }}
+            </button>
+
+            <button
+              v-if="
+                deliveryView.late_delivery_eligible &&
+                !deliveryView.pending_late_delivery_stopped
+              "
+              type="button"
+              class="genome-delivery-panel__control-btn genome-delivery-panel__control-btn--danger"
+              data-test="genome-delivery-control-stop-late"
+              :disabled="busyControl !== null"
+              @click="emit('stop-late-delivery')"
+            >
+              {{
+                busyControl === "stop_pending_late_delivery"
+                  ? t("chat.genomeDelivery.controls.submitting")
+                  : t("chat.genomeDelivery.controls.stopLateDelivery")
+              }}
+            </button>
+          </div>
+
+          <div
+            v-if="availableReferenceOptions.length > 0"
+            class="genome-delivery-panel__control-row"
+          >
+            <label
+              class="genome-delivery-panel__control-label"
+              :for="referenceSelectId"
+            >
+              {{ t("chat.genomeDelivery.controls.referenceLabel") }}
+            </label>
+            <div class="genome-delivery-panel__control-field">
+              <select
+                :id="referenceSelectId"
+                v-model="selectedReferenceId"
+                class="genome-delivery-panel__control-input"
+                data-test="genome-delivery-control-reference-select"
+                :disabled="busyControl !== null"
+              >
+                <option
+                  v-for="opt in availableReferenceOptions"
+                  :key="opt.id"
+                  :value="opt.id"
+                >
+                  {{ opt.label }}
+                </option>
+              </select>
+              <button
+                type="button"
+                class="genome-delivery-panel__control-btn"
+                data-test="genome-delivery-control-reference"
+                :disabled="busyControl !== null || !selectedReferenceId"
+                @click="triggerReference"
+              >
+                {{ t("chat.genomeDelivery.controls.referenceAction") }}
+              </button>
+            </div>
+          </div>
+
+          <div class="genome-delivery-panel__control-row">
+            <label
+              class="genome-delivery-panel__control-label"
+              :for="confirmInputId"
+            >
+              {{ t("chat.genomeDelivery.controls.confirmLabel") }}
+            </label>
+            <div class="genome-delivery-panel__control-field">
+              <input
+                :id="confirmInputId"
+                v-model="confirmationInput"
+                type="text"
+                class="genome-delivery-panel__control-input"
+                data-test="genome-delivery-control-confirm-input"
+                :placeholder="
+                  t('chat.genomeDelivery.controls.confirmPlaceholder')
+                "
+                :disabled="busyControl !== null"
+              />
+              <button
+                type="button"
+                class="genome-delivery-panel__control-btn"
+                data-test="genome-delivery-control-confirm"
+                :disabled="
+                  busyControl !== null || confirmationInput.trim().length === 0
+                "
+                @click="triggerConfirm"
+              >
+                {{ t("chat.genomeDelivery.controls.confirmAction") }}
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-if="controlNotice"
+            class="genome-delivery-panel__banner genome-delivery-panel__banner--info"
+            data-test="genome-delivery-control-notice"
+            role="status"
+          >
+            {{ controlNotice }}
+          </p>
+          <p
+            v-if="controlError"
+            class="genome-delivery-panel__banner genome-delivery-panel__banner--danger"
+            data-test="genome-delivery-control-error"
+            role="alert"
+          >
+            {{ controlError }}
+          </p>
+        </section>
       </template>
 
       <p
@@ -391,7 +532,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type {
   GenomeDeliveryFile,
@@ -399,11 +540,42 @@ import type {
   GenomeDeliveryView,
 } from "@/utils/genome-delivery";
 
-const props = defineProps<{
-  deliveryView: GenomeDeliveryView;
+export type GenomeDeliveryControlAction =
+  "recompute" | "reference" | "confirm" | "stop_pending_late_delivery";
+
+const props = withDefaults(
+  defineProps<{
+    deliveryView: GenomeDeliveryView;
+    busyControl?: GenomeDeliveryControlAction | null;
+    controlError?: string;
+    controlNotice?: string;
+  }>(),
+  {
+    busyControl: null,
+    controlError: "",
+    controlNotice: "",
+  }
+);
+
+const emit = defineEmits<{
+  recompute: [];
+  reference: [referenceIds: string[]];
+  confirm: [confirmationId: string];
+  "stop-late-delivery": [];
 }>();
 
 const { t } = useI18n();
+
+const canShowOwnerControls = computed(() => {
+  const view = props.deliveryView;
+  return (
+    view.contract_mode === "v2" &&
+    view.authorized === true &&
+    view.access_scope === "owner" &&
+    view.can_control === true &&
+    !view.retracted
+  );
+});
 
 const showCorrectionNotice = computed(() => {
   const view = props.deliveryView;
@@ -447,6 +619,70 @@ const supplementGroups = computed<GenomeDeliveryGroup[]>(() => {
       files: group.files.filter((file) => file.category === "supplemental"),
     }));
 });
+
+const referenceSelectId = computed(
+  () => `genome-delivery-ref-${props.deliveryView.run_id || "run"}`
+);
+const confirmInputId = computed(
+  () => `genome-delivery-confirm-${props.deliveryView.run_id || "run"}`
+);
+
+const availableReferenceOptions = computed(() => {
+  const view = props.deliveryView;
+  if (view.contract_mode !== "v2" || !view.authorized) return [];
+  const options: Array<{ id: string; label: string }> = [];
+  const seen = new Set<string>();
+  const addOption = (id: string, label: string) => {
+    const trimmed = id.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    options.push({ id: trimmed, label });
+  };
+  for (const group of formalGroupsWithFiles.value) {
+    for (const file of group.files) {
+      addOption(file.file_id, `${file.name} (${file.file_id})`);
+    }
+  }
+  for (const file of standaloneFormalFiles.value) {
+    addOption(file.file_id, `${file.name} (${file.file_id})`);
+  }
+  for (const group of supplementGroups.value) {
+    for (const file of group.files) {
+      addOption(file.file_id, `${file.name} (${file.file_id})`);
+    }
+  }
+  return options;
+});
+
+const selectedReferenceId = ref("");
+const confirmationInput = ref("");
+
+watch(
+  availableReferenceOptions,
+  (options) => {
+    if (
+      options.length > 0 &&
+      !options.some((opt) => opt.id === selectedReferenceId.value)
+    ) {
+      selectedReferenceId.value = options[0].id;
+    } else if (options.length === 0) {
+      selectedReferenceId.value = "";
+    }
+  },
+  { immediate: true }
+);
+
+function triggerReference(): void {
+  const trimmed = selectedReferenceId.value.trim();
+  if (!trimmed || props.busyControl !== null) return;
+  emit("reference", [trimmed]);
+}
+
+function triggerConfirm(): void {
+  const trimmed = confirmationInput.value.trim();
+  if (!trimmed || props.busyControl !== null) return;
+  emit("confirm", trimmed);
+}
 
 const verdictAxes = computed(() => {
   const view = props.deliveryView;
@@ -725,5 +961,96 @@ const verdictAxes = computed(() => {
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--phy-color-text);
+}
+
+.genome-delivery-panel__controls {
+  gap: var(--phy-space-12);
+}
+
+.genome-delivery-panel__controls-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--phy-space-8);
+}
+
+.genome-delivery-panel__control-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--phy-space-8);
+}
+
+.genome-delivery-panel__control-row {
+  display: grid;
+  gap: var(--phy-space-4);
+}
+
+.genome-delivery-panel__control-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--phy-color-text-secondary);
+}
+
+.genome-delivery-panel__control-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--phy-space-8);
+  align-items: center;
+}
+
+.genome-delivery-panel__control-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: var(--phy-control-height-compact);
+  padding: var(--phy-space-4) var(--phy-space-8);
+  border: 1px solid var(--phy-color-border-control);
+  border-radius: var(--phy-radius-sm);
+  background: var(--phy-color-bg-elevated);
+  color: var(--phy-color-text);
+  font-family: var(--phy-font-shell);
+  font-size: 0.8125rem;
+}
+
+.genome-delivery-panel__control-input:focus-visible,
+.genome-delivery-panel__control-btn:focus-visible {
+  outline: 2px solid var(--phy-color-focus);
+  outline-offset: 2px;
+}
+
+.genome-delivery-panel__control-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--phy-control-height-compact);
+  padding: var(--phy-space-4) var(--phy-space-12);
+  border: 1px solid var(--phy-color-border-control);
+  border-radius: var(--phy-radius-sm);
+  background: var(--phy-color-bg-elevated);
+  color: var(--phy-color-text);
+  font-family: var(--phy-font-shell);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.genome-delivery-panel__control-btn:hover:not(:disabled) {
+  background: var(--phy-color-fill-subtle);
+}
+
+.genome-delivery-panel__control-btn--danger {
+  border-color: var(--phy-color-danger-border);
+  background: var(--phy-color-danger-bg);
+  color: var(--phy-color-danger-text);
+}
+
+.genome-delivery-panel__control-btn--danger:hover:not(:disabled) {
+  border-color: var(--phy-color-danger-text);
+}
+
+.genome-delivery-panel__control-btn:disabled,
+.genome-delivery-panel__control-input:disabled {
+  color: var(--phy-color-text-disabled);
+  cursor: not-allowed;
 }
 </style>

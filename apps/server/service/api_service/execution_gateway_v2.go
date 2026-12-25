@@ -50,6 +50,15 @@ type nonV2ClaimEvidenceClient interface {
 	) (io.ReadCloser, rxBot.ExecutionTargetContentMetadataV2, rxBot.ResponseMeta, error)
 }
 
+type executionDeliveryClient interface {
+	ConfirmExecutionDeliveryReadbackV2(
+		context.Context, string, string, rxBot.ExecutionDeliveryReadbackRequestV2,
+	) (*rxBot.ExecutionDeliveryReadbackResponseV2, rxBot.ResponseMeta, error)
+	StopPendingLateDeliveryV2(
+		context.Context, string, string, rxBot.ExecutionStopLateDeliveryRequestV2,
+	) (*rxBot.ExecutionStopLateDeliveryResponseV2, rxBot.ResponseMeta, error)
+}
+
 type WebExecutionSnapshotV2 struct {
 	rxBot.ExecutionProjectionV2
 	Stale         bool       `json:"stale"`
@@ -827,4 +836,122 @@ func (ps *Service) OpenExecutionStreamV2(ctx context.Context, username, executio
 
 func (ps *Service) ExecutionAdmissionBinding(ctx context.Context, username, executionID string) (*executionAdmission, error) {
 	return authorizeExecution(ctx, username, executionID)
+}
+
+func updateCachedAdmissionDeliveryView(
+	ctx context.Context,
+	username, executionID string,
+	deliveryView *rxBot.GenomeDeliveryView,
+) (*rxBot.ExecutionProjectionV2, error) {
+	if deliveryView == nil {
+		return nil, nil
+	}
+	if err := rxBot.ValidateGenomeDeliveryView(deliveryView); err != nil {
+		return nil, err
+	}
+	admission, err := authorizeExecution(ctx, username, executionID)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := admissionSnapshot(admission).ExecutionProjectionV2
+	snapshot.DeliveryView = deliveryView
+	encoded, err := json.Marshal(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	if err := model.DB(ctx).Model(&model.QuestionAgentExecutionAdmission{}).
+		Where("user_name = ? AND execution_id = ?", username, executionID).
+		Updates(map[string]any{
+			"projection_json": string(encoded),
+			"updated_at":      now,
+		}).Error; err != nil {
+		return nil, err
+	}
+	return &snapshot, nil
+}
+
+// ConfirmExecutionDeliveryReadbackV2 verifies that the execution is persisted
+// and readable by its authenticated owner in Web, then idempotently confirms
+// web_owner_readable with Bot. If confirmation fails or Bot omits an updated
+// delivery_view, Web never marks web_owner_readable=true locally.
+func (ps *Service) ConfirmExecutionDeliveryReadbackV2(
+	ctx context.Context,
+	username, executionID, webEffectiveAt string,
+) (*rxBot.ExecutionDeliveryReadbackResponseV2, error) {
+	admission, err := authorizeExecution(ctx, username, executionID)
+	if err != nil || admission.RunID == nil {
+		return nil, ErrExecutionRunOwnership
+	}
+	if strings.TrimSpace(admission.ProjectionJSON) == "" {
+		return nil, errors.New("delivery readback requires persisted owner projection")
+	}
+	client, ok := ps.executionRuntimeClient().(executionDeliveryClient)
+	if !ok {
+		return nil, errors.New("delivery readback client unavailable")
+	}
+	if strings.TrimSpace(webEffectiveAt) == "" {
+		webEffectiveAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	response, meta, err := client.ConfirmExecutionDeliveryReadbackV2(
+		ctx,
+		username,
+		executionID,
+		rxBot.ExecutionDeliveryReadbackRequestV2{
+			WebOwnerReadable: true,
+			WebEffectiveAt:   webEffectiveAt,
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	if response == nil || !response.WebOwnerReadable {
+		return nil, errors.New("bot did not confirm web_owner_readable")
+	}
+	if response.DeliveryView != nil {
+		updatedProjection, updateErr := updateCachedAdmissionDeliveryView(ctx, username, executionID, response.DeliveryView)
+		if updateErr != nil {
+			return nil, updateErr
+		}
+		if updatedProjection != nil {
+			deliveryOutcome, deliveryErrCode := projectionDeliveryOutcomeV2(updatedProjection, nil, true)
+			_ = UpdateReliabilityLedger(ctx, ReliabilityLedgerUpdate{
+				Username:        username,
+				ExecutionID:     executionID,
+				BotRequestID:    meta.BotRequestID,
+				DeliveryOutcome: deliveryOutcome,
+				ErrorCode:       deliveryErrCode,
+				ClearErrorCode:  deliveryErrCode == "" && deliveryOutcome == ReliabilityDeliveryReady,
+			})
+		}
+	}
+	return response, nil
+}
+
+// StopExecutionPendingLateDeliveryV2 authorizes the authenticated owner and
+// relays stop_pending_late_delivery to Bot without altering historical service
+// verdicts, terminal execution status, or formal deliverables.
+func (ps *Service) StopExecutionPendingLateDeliveryV2(
+	ctx context.Context,
+	username, executionID string,
+	request rxBot.ExecutionStopLateDeliveryRequestV2,
+) (*rxBot.ExecutionStopLateDeliveryResponseV2, error) {
+	admission, err := authorizeExecution(ctx, username, executionID)
+	if err != nil || admission.RunID == nil {
+		return nil, ErrExecutionRunOwnership
+	}
+	client, ok := ps.executionRuntimeClient().(executionDeliveryClient)
+	if !ok {
+		return nil, errors.New("delivery control client unavailable")
+	}
+	response, _, err := client.StopPendingLateDeliveryV2(ctx, username, executionID, request)
+	if err != nil {
+		return nil, err
+	}
+	if response != nil && response.DeliveryView != nil {
+		if _, updateErr := updateCachedAdmissionDeliveryView(ctx, username, executionID, response.DeliveryView); updateErr != nil {
+			return nil, updateErr
+		}
+	}
+	return response, nil
 }

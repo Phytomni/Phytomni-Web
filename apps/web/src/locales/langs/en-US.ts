@@ -1114,6 +1114,24 @@ export default {
         governanceRejected:
           "This request was rejected by delivery governance rules. Check your request parameters and try again.",
       },
+      controls: {
+        title: "Owner delivery controls",
+        recompute: "Recompute deliverables",
+        stopLateDelivery: "Stop pending late delivery",
+        lateStoppedBadge: "Pending late delivery stopped",
+        referenceLabel: "Explicitly reference deliverable",
+        referenceAction: "Reference",
+        confirmLabel: "Explicit confirmation ID",
+        confirmPlaceholder: "Enter confirmation ID",
+        confirmAction: "Confirm",
+        submitting: "Submitting...",
+        submitted: "Delivery control request submitted.",
+        stopLateSuccess:
+          "Pending late delivery has been stopped. Existing formal deliverables and historical verdicts remain unchanged.",
+        queryRequired:
+          "Enter or retain a query before submitting a delivery control request.",
+        actionFailed: "Delivery control action could not be completed.",
+      },
     },
   },
 

@@ -1,0 +1,805 @@
+{
+  "contract_version": "1.0.0",
+  "cutoff_utc": 1766538000,
+  "expected_primary_metrics": {
+    "complete_runs": 1,
+    "goal_met_runs": 1,
+    "late_supplemented_runs_post_cutoff": 1,
+    "late_supplemented_runs_pre_cutoff": 0,
+    "reusable_runs": 1,
+    "service_success_runs": 1,
+    "total_runs": 2
+  },
+  "post_cutoff": [
+    {
+      "access_scope": "owner",
+      "actual_delivery_times": {
+        "g-f": 1766537985
+      },
+      "authorized": true,
+      "axes": {
+        "delivery": "complete",
+        "execution": "completed",
+        "goal": "met",
+        "reproduction": "complete",
+        "reuse": "eligible",
+        "service": "success"
+      },
+      "bot_ready": true,
+      "can_control": true,
+      "can_download": true,
+      "candidates": [
+        {
+          "candidate_id": "cand-hidden",
+          "item": "report",
+          "reason": "",
+          "source_execution_id": "exec-2",
+          "status": "staged"
+        }
+      ],
+      "complete": true,
+      "contract_generation": 1,
+      "contract_mode": "v2",
+      "contract_name": "genome-delivery",
+      "contract_version": "1.0.0",
+      "control_intents": [],
+      "current_goal_met": true,
+      "current_work_report_version": null,
+      "files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        },
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537985,
+          "file_id": "f-rep",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "report",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "report.md",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        },
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537985,
+          "file_id": "f-rep",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "report",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "report.md",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_groups": [
+        {
+          "category": "formal",
+          "compatibility_note": "unverified",
+          "delivered_late": false,
+          "effective_at": 1766537985,
+          "files": [
+            {
+              "category": "formal",
+              "compatibility_note": null,
+              "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "delivered_late": false,
+              "downloadable": true,
+              "effective_at": 1766537980,
+              "file_id": "f-tbl",
+              "file_version": 1,
+              "group_id": "g-f",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "table",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "table.tsv",
+              "owner_readable": true,
+              "source_attempt_seq": 1,
+              "source_execution_id": "exec-1",
+              "target": "web",
+              "visible": true
+            },
+            {
+              "category": "formal",
+              "compatibility_note": null,
+              "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "delivered_late": false,
+              "downloadable": true,
+              "effective_at": 1766537985,
+              "file_id": "f-rep",
+              "file_version": 1,
+              "group_id": "g-f",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "report",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "report.md",
+              "owner_readable": true,
+              "source_attempt_seq": 1,
+              "source_execution_id": "exec-1",
+              "target": "web",
+              "visible": true
+            }
+          ],
+          "group_id": "g-f",
+          "group_revision": 1,
+          "linked_late": false,
+          "scope_note": "",
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web"
+        }
+      ],
+      "formal_missing": [],
+      "historical_basis": [],
+      "historical_service": "success",
+      "late": false,
+      "late_delivery_eligible": false,
+      "legacy_record": false,
+      "optional_missing": [],
+      "original_run_status": "succeeded",
+      "parent_deadline_utc": 1766538000,
+      "pending_late_delivery_stopped": false,
+      "rejection_reasons": [],
+      "reproduction_diff": {
+        "incomplete": false,
+        "missing_items": [],
+        "promised_items": [
+          "code"
+        ],
+        "provided_items": [
+          "code"
+        ],
+        "substitutions": []
+      },
+      "retracted": false,
+      "reusable": true,
+      "reusable_reason": "eligible",
+      "run_id": "run-replay-ok",
+      "service": "success",
+      "single_run_report_revision": 0,
+      "supplements": [],
+      "surface": "polling",
+      "web_owner_readable": true
+    },
+    {
+      "access_scope": "owner",
+      "actual_delivery_times": {
+        "g-f": 1766537980,
+        "g-s": 1766538050
+      },
+      "authorized": true,
+      "axes": {
+        "delivery": "late_supplemented",
+        "execution": "failed",
+        "goal": "unmet",
+        "reproduction": "complete",
+        "reuse": "ineligible",
+        "service": "failed"
+      },
+      "bot_ready": true,
+      "can_control": true,
+      "can_download": true,
+      "candidates": [
+        {
+          "candidate_id": "cand-hidden",
+          "item": "report",
+          "reason": "",
+          "source_execution_id": "exec-2",
+          "status": "staged"
+        }
+      ],
+      "complete": false,
+      "contract_generation": 1,
+      "contract_mode": "v2",
+      "contract_name": "genome-delivery",
+      "contract_version": "1.0.0",
+      "control_intents": [],
+      "current_goal_met": false,
+      "current_work_report_version": null,
+      "files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_groups": [
+        {
+          "category": "formal",
+          "compatibility_note": "unverified",
+          "delivered_late": false,
+          "effective_at": 1766537980,
+          "files": [
+            {
+              "category": "formal",
+              "compatibility_note": null,
+              "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "delivered_late": false,
+              "downloadable": true,
+              "effective_at": 1766537980,
+              "file_id": "f-tbl",
+              "file_version": 1,
+              "group_id": "g-f",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "table",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "table.tsv",
+              "owner_readable": true,
+              "source_attempt_seq": 1,
+              "source_execution_id": "exec-1",
+              "target": "web",
+              "visible": true
+            }
+          ],
+          "group_id": "g-f",
+          "group_revision": 1,
+          "linked_late": false,
+          "scope_note": "",
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web"
+        }
+      ],
+      "formal_missing": [
+        "report"
+      ],
+      "historical_basis": [],
+      "historical_service": "failed",
+      "late": true,
+      "late_delivery_eligible": false,
+      "legacy_record": false,
+      "optional_missing": [],
+      "original_run_status": "failed",
+      "parent_deadline_utc": 1766538000,
+      "pending_late_delivery_stopped": false,
+      "rejection_reasons": [],
+      "reproduction_diff": {
+        "incomplete": false,
+        "missing_items": [],
+        "promised_items": [
+          "code"
+        ],
+        "provided_items": [
+          "code"
+        ],
+        "substitutions": []
+      },
+      "retracted": false,
+      "reusable": false,
+      "reusable_reason": "unverified",
+      "run_id": "run-replay-late",
+      "service": "failed",
+      "single_run_report_revision": 0,
+      "supplements": [
+        {
+          "category": "supplemental",
+          "compatibility_note": "unverified",
+          "delivered_late": true,
+          "effective_at": 1766538050,
+          "files": [
+            {
+              "category": "supplemental",
+              "compatibility_note": null,
+              "content_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "delivered_late": true,
+              "downloadable": true,
+              "effective_at": 1766538050,
+              "file_id": "f-sup",
+              "file_version": 1,
+              "group_id": "g-s",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "report",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "supp.md",
+              "owner_readable": true,
+              "source_attempt_seq": 2,
+              "source_execution_id": "exec-2",
+              "target": "web",
+              "visible": true
+            }
+          ],
+          "group_id": "g-s",
+          "group_revision": 1,
+          "linked_late": true,
+          "scope_note": "",
+          "source_attempt_seq": 2,
+          "source_execution_id": "exec-2",
+          "target": "web"
+        }
+      ],
+      "surface": "polling",
+      "web_owner_readable": true
+    }
+  ],
+  "pre_cutoff": [
+    {
+      "access_scope": "owner",
+      "actual_delivery_times": {
+        "g-f": 1766537985
+      },
+      "authorized": true,
+      "axes": {
+        "delivery": "complete",
+        "execution": "completed",
+        "goal": "met",
+        "reproduction": "complete",
+        "reuse": "eligible",
+        "service": "success"
+      },
+      "bot_ready": true,
+      "can_control": true,
+      "can_download": true,
+      "candidates": [
+        {
+          "candidate_id": "cand-hidden",
+          "item": "report",
+          "reason": "",
+          "source_execution_id": "exec-2",
+          "status": "staged"
+        }
+      ],
+      "complete": true,
+      "contract_generation": 1,
+      "contract_mode": "v2",
+      "contract_name": "genome-delivery",
+      "contract_version": "1.0.0",
+      "control_intents": [],
+      "current_goal_met": true,
+      "current_work_report_version": null,
+      "files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        },
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537985,
+          "file_id": "f-rep",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "report",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "report.md",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        },
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537985,
+          "file_id": "f-rep",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "report",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "report.md",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_groups": [
+        {
+          "category": "formal",
+          "compatibility_note": "unverified",
+          "delivered_late": false,
+          "effective_at": 1766537985,
+          "files": [
+            {
+              "category": "formal",
+              "compatibility_note": null,
+              "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "delivered_late": false,
+              "downloadable": true,
+              "effective_at": 1766537980,
+              "file_id": "f-tbl",
+              "file_version": 1,
+              "group_id": "g-f",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "table",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "table.tsv",
+              "owner_readable": true,
+              "source_attempt_seq": 1,
+              "source_execution_id": "exec-1",
+              "target": "web",
+              "visible": true
+            },
+            {
+              "category": "formal",
+              "compatibility_note": null,
+              "content_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "delivered_late": false,
+              "downloadable": true,
+              "effective_at": 1766537985,
+              "file_id": "f-rep",
+              "file_version": 1,
+              "group_id": "g-f",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "report",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "report.md",
+              "owner_readable": true,
+              "source_attempt_seq": 1,
+              "source_execution_id": "exec-1",
+              "target": "web",
+              "visible": true
+            }
+          ],
+          "group_id": "g-f",
+          "group_revision": 1,
+          "linked_late": false,
+          "scope_note": "",
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web"
+        }
+      ],
+      "formal_missing": [],
+      "historical_basis": [],
+      "historical_service": "success",
+      "late": false,
+      "late_delivery_eligible": false,
+      "legacy_record": false,
+      "optional_missing": [],
+      "original_run_status": "succeeded",
+      "parent_deadline_utc": 1766538000,
+      "pending_late_delivery_stopped": false,
+      "rejection_reasons": [],
+      "reproduction_diff": {
+        "incomplete": false,
+        "missing_items": [],
+        "promised_items": [
+          "code"
+        ],
+        "provided_items": [
+          "code"
+        ],
+        "substitutions": []
+      },
+      "retracted": false,
+      "reusable": true,
+      "reusable_reason": "eligible",
+      "run_id": "run-replay-ok",
+      "service": "success",
+      "single_run_report_revision": 0,
+      "supplements": [],
+      "surface": "polling",
+      "web_owner_readable": true
+    },
+    {
+      "access_scope": "owner",
+      "actual_delivery_times": {
+        "g-f": 1766537980
+      },
+      "authorized": true,
+      "axes": {
+        "delivery": "partial",
+        "execution": "failed",
+        "goal": "unmet",
+        "reproduction": "complete",
+        "reuse": "ineligible",
+        "service": "failed"
+      },
+      "bot_ready": true,
+      "can_control": true,
+      "can_download": true,
+      "candidates": [
+        {
+          "candidate_id": "cand-hidden",
+          "item": "report",
+          "reason": "",
+          "source_execution_id": "exec-2",
+          "status": "staged"
+        }
+      ],
+      "complete": false,
+      "contract_generation": 1,
+      "contract_mode": "v2",
+      "contract_name": "genome-delivery",
+      "contract_version": "1.0.0",
+      "control_intents": [],
+      "current_goal_met": false,
+      "current_work_report_version": null,
+      "files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_files": [
+        {
+          "category": "formal",
+          "compatibility_note": null,
+          "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "delivered_late": false,
+          "downloadable": true,
+          "effective_at": 1766537980,
+          "file_id": "f-tbl",
+          "file_version": 1,
+          "group_id": "g-f",
+          "historical_basis": false,
+          "invalidated": false,
+          "item": "table",
+          "legacy_record": false,
+          "logical_version": 1,
+          "name": "table.tsv",
+          "owner_readable": true,
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web",
+          "visible": true
+        }
+      ],
+      "formal_groups": [
+        {
+          "category": "formal",
+          "compatibility_note": "unverified",
+          "delivered_late": false,
+          "effective_at": 1766537980,
+          "files": [
+            {
+              "category": "formal",
+              "compatibility_note": null,
+              "content_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "delivered_late": false,
+              "downloadable": true,
+              "effective_at": 1766537980,
+              "file_id": "f-tbl",
+              "file_version": 1,
+              "group_id": "g-f",
+              "historical_basis": false,
+              "invalidated": false,
+              "item": "table",
+              "legacy_record": false,
+              "logical_version": 1,
+              "name": "table.tsv",
+              "owner_readable": true,
+              "source_attempt_seq": 1,
+              "source_execution_id": "exec-1",
+              "target": "web",
+              "visible": true
+            }
+          ],
+          "group_id": "g-f",
+          "group_revision": 1,
+          "linked_late": false,
+          "scope_note": "",
+          "source_attempt_seq": 1,
+          "source_execution_id": "exec-1",
+          "target": "web"
+        }
+      ],
+      "formal_missing": [
+        "report"
+      ],
+      "historical_basis": [],
+      "historical_service": "failed",
+      "late": false,
+      "late_delivery_eligible": false,
+      "legacy_record": false,
+      "optional_missing": [],
+      "original_run_status": "failed",
+      "parent_deadline_utc": 1766538000,
+      "pending_late_delivery_stopped": false,
+      "rejection_reasons": [],
+      "reproduction_diff": {
+        "incomplete": false,
+        "missing_items": [],
+        "promised_items": [
+          "code"
+        ],
+        "provided_items": [
+          "code"
+        ],
+        "substitutions": []
+      },
+      "retracted": false,
+      "reusable": false,
+      "reusable_reason": "unverified",
+      "run_id": "run-replay-late",
+      "service": "failed",
+      "single_run_report_revision": 0,
+      "supplements": [],
+      "surface": "polling",
+      "web_owner_readable": true
+    }
+  ],
+  "schema_version": 1
+}

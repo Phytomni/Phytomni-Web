@@ -1076,6 +1076,23 @@ export default {
         governanceRejected:
           "该请求已被交付治理规则拒绝，请检查请求参数后重试。",
       },
+      controls: {
+        title: "所有者交付控制",
+        recompute: "重新计算交付产物",
+        stopLateDelivery: "停止待补交迟交产物",
+        lateStoppedBadge: "已停止待补交迟交产物",
+        referenceLabel: "显式引用产物",
+        referenceAction: "引用",
+        confirmLabel: "显式确认编号",
+        confirmPlaceholder: "输入确认编号",
+        confirmAction: "确认",
+        submitting: "正在提交...",
+        submitted: "交付控制请求已提交。",
+        stopLateSuccess:
+          "已停止待补交迟交产物。既有正式交付产物与历史判定保持不变。",
+        queryRequired: "提交交付控制请求前，请先输入或保留查询内容。",
+        actionFailed: "无法完成该交付控制操作。",
+      },
     },
   },
 

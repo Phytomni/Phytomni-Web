@@ -30,56 +30,58 @@ const (
 // returned to a browser and contains only validated references, not file paths
 // or credentials.
 type canonicalMessageExecutionCommand struct {
-	SchemaVersion      int                           `json:"schema_version"`
-	ExecutionID        string                        `json:"execution_id"`
-	SubmissionID       string                        `json:"submission_id,omitempty"`
-	WebRequestID       string                        `json:"web_request_id,omitempty"`
-	Pipeline           string                        `json:"pipeline,omitempty"`
-	OwnerRef           string                        `json:"owner_ref"`
-	AuditUserID        int64                         `json:"audit_user_id,omitempty"`
-	FingerprintVersion int                           `json:"fingerprint_version"`
-	Fingerprint        string                        `json:"fingerprint"`
-	AgentSlug          string                        `json:"agent_slug"`
-	DialogueID         string                        `json:"dialogue_id"`
-	MessageID          int64                         `json:"message_id"`
-	UserMessageID      string                        `json:"user_message_id"`
-	AssistantMessageID string                        `json:"assistant_message_id"`
-	Operation          string                        `json:"operation"`
-	ParentID           int64                         `json:"parent_id"`
-	Mode               string                        `json:"mode"`
-	RequestedTool      string                        `json:"requested_tool,omitempty"`
-	Query              string                        `json:"query"`
-	Locale             string                        `json:"locale"`
-	Attachments        []rxBot.AssetAttachmentRef    `json:"attachments"`
-	ArtifactRefs       []rxBot.ArtifactRefV1         `json:"artifact_refs"`
-	AllowedTools       []string                      `json:"allowed_tools"`
-	InteropMode        string                        `json:"interop_mode"`
-	InteropTargets     []string                      `json:"interop_targets"`
-	GeneID             string                        `json:"gene_id,omitempty"`
-	ToID               string                        `json:"to_id,omitempty"`
-	SpeciesCode        string                        `json:"species_code,omitempty"`
-	Verification       *citation.VerificationRequest `json:"verification,omitempty"`
-	Conversation       *rxBot.ConversationEnvelopeV1 `json:"conversation,omitempty"`
+	SchemaVersion      int                            `json:"schema_version"`
+	ExecutionID        string                         `json:"execution_id"`
+	SubmissionID       string                         `json:"submission_id,omitempty"`
+	WebRequestID       string                         `json:"web_request_id,omitempty"`
+	Pipeline           string                         `json:"pipeline,omitempty"`
+	OwnerRef           string                         `json:"owner_ref"`
+	AuditUserID        int64                          `json:"audit_user_id,omitempty"`
+	FingerprintVersion int                            `json:"fingerprint_version"`
+	Fingerprint        string                         `json:"fingerprint"`
+	AgentSlug          string                         `json:"agent_slug"`
+	DialogueID         string                         `json:"dialogue_id"`
+	MessageID          int64                          `json:"message_id"`
+	UserMessageID      string                         `json:"user_message_id"`
+	AssistantMessageID string                         `json:"assistant_message_id"`
+	Operation          string                         `json:"operation"`
+	ParentID           int64                          `json:"parent_id"`
+	Mode               string                         `json:"mode"`
+	RequestedTool      string                         `json:"requested_tool,omitempty"`
+	Query              string                         `json:"query"`
+	Locale             string                         `json:"locale"`
+	Attachments        []rxBot.AssetAttachmentRef     `json:"attachments"`
+	ArtifactRefs       []rxBot.ArtifactRefV1          `json:"artifact_refs"`
+	AllowedTools       []string                       `json:"allowed_tools"`
+	InteropMode        string                         `json:"interop_mode"`
+	InteropTargets     []string                       `json:"interop_targets"`
+	GeneID             string                         `json:"gene_id,omitempty"`
+	ToID               string                         `json:"to_id,omitempty"`
+	SpeciesCode        string                         `json:"species_code,omitempty"`
+	Verification       *citation.VerificationRequest  `json:"verification,omitempty"`
+	DeliveryControls   *rxBot.DeliveryControlsRequest `json:"delivery_controls,omitempty"`
+	Conversation       *rxBot.ConversationEnvelopeV1  `json:"conversation,omitempty"`
 }
 
 type executionFingerprintPayload struct {
-	Version        int                           `json:"version"`
-	Operation      string                        `json:"operation"`
-	ParentID       int64                         `json:"parent_id"`
-	Mode           string                        `json:"mode"`
-	RequestedTool  string                        `json:"requested_tool"`
-	AgentSlug      string                        `json:"agent_slug"`
-	Query          string                        `json:"query"`
-	Locale         string                        `json:"locale"`
-	Attachments    []rxBot.AssetAttachmentRef    `json:"attachments"`
-	ArtifactRefs   []rxBot.ArtifactRefV1         `json:"artifact_refs"`
-	AllowedTools   []string                      `json:"allowed_tools"`
-	InteropMode    string                        `json:"interop_mode"`
-	InteropTargets []string                      `json:"interop_targets"`
-	GeneID         string                        `json:"gene_id,omitempty"`
-	ToID           string                        `json:"to_id,omitempty"`
-	SpeciesCode    string                        `json:"species_code,omitempty"`
-	Verification   *citation.VerificationRequest `json:"verification,omitempty"`
+	Version          int                            `json:"version"`
+	Operation        string                         `json:"operation"`
+	ParentID         int64                          `json:"parent_id"`
+	Mode             string                         `json:"mode"`
+	RequestedTool    string                         `json:"requested_tool"`
+	AgentSlug        string                         `json:"agent_slug"`
+	Query            string                         `json:"query"`
+	Locale           string                         `json:"locale"`
+	Attachments      []rxBot.AssetAttachmentRef     `json:"attachments"`
+	ArtifactRefs     []rxBot.ArtifactRefV1          `json:"artifact_refs"`
+	AllowedTools     []string                       `json:"allowed_tools"`
+	InteropMode      string                         `json:"interop_mode"`
+	InteropTargets   []string                       `json:"interop_targets"`
+	GeneID           string                         `json:"gene_id,omitempty"`
+	ToID             string                         `json:"to_id,omitempty"`
+	SpeciesCode      string                         `json:"species_code,omitempty"`
+	Verification     *citation.VerificationRequest  `json:"verification,omitempty"`
+	DeliveryControls *rxBot.DeliveryControlsRequest `json:"delivery_controls,omitempty"`
 }
 
 func normalizedLocale(value string) string {
@@ -115,6 +117,10 @@ func canonicalExecutionCommand(
 	if err != nil {
 		return canonicalMessageExecutionCommand{}, err
 	}
+	deliveryControls, err := rxBot.ValidateDeliveryControls(in.DeliveryControls)
+	if err != nil {
+		return canonicalMessageExecutionCommand{}, err
+	}
 	requestedTool := strings.TrimSpace(in.Tool)
 	if in.Surface == QuerySurfaceChat && strings.EqualFold(in.Mode, "instant") {
 		requestedTool = "ChatAgent"
@@ -128,7 +134,7 @@ func canonicalExecutionCommand(
 		AllowedTools: allowed, InteropMode: interopMode,
 		InteropTargets: append([]string(nil), interopTargets...),
 		GeneID:         in.GeneID, ToID: in.ToID, SpeciesCode: in.SpeciesCode,
-		Verification: verification,
+		Verification: verification, DeliveryControls: deliveryControls,
 	}
 	encoded, err := json.Marshal(payload)
 	if err != nil {
@@ -146,7 +152,8 @@ func canonicalExecutionCommand(
 		AllowedTools: allowed, InteropMode: interopMode,
 		InteropTargets: payload.InteropTargets, GeneID: in.GeneID, ToID: in.ToID,
 		SpeciesCode: in.SpeciesCode, Verification: verification,
-		Conversation: conversation,
+		DeliveryControls: deliveryControls,
+		Conversation:     conversation,
 	}, nil
 }
 
