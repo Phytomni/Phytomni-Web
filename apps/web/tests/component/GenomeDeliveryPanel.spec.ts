@@ -538,4 +538,39 @@ describe("GenomeDeliveryPanel", () => {
       wrapper.find('[data-test="genome-delivery-controls"]').exists()
     ).toBe(false);
   });
+
+  it("constrains narrow-viewport grid tracks and owner control inputs against horizontal overflow", () => {
+    const source = readFileSync(
+      resolve(
+        __dirname,
+        "../../src/components/research/GenomeDeliveryPanel.vue"
+      ),
+      "utf8"
+    );
+    const panelRule = source.match(
+      /\.genome-delivery-panel\s*\{[\s\S]*?\}/
+    )?.[0];
+    const sectionRule = source.match(
+      /\.genome-delivery-panel__section\s*\{[\s\S]*?\}/
+    )?.[0];
+    const controlRowRule = source.match(
+      /\.genome-delivery-panel__control-row\s*\{[\s\S]*?\}/
+    )?.[0];
+    const controlFieldRule = source.match(
+      /\.genome-delivery-panel__control-field\s*\{[\s\S]*?\}/
+    )?.[0];
+    const controlInputRule = source.match(
+      /\.genome-delivery-panel__control-input\s*\{[\s\S]*?\}/
+    )?.[0];
+
+    expect(panelRule).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(panelRule).toContain("min-width: 0");
+    expect(sectionRule).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(sectionRule).toContain("min-width: 0");
+    expect(controlRowRule).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(controlRowRule).toContain("min-width: 0");
+    expect(controlFieldRule).toContain("min-width: 0");
+    expect(controlInputRule).toContain("min-width: 0");
+    expect(controlInputRule).toContain("max-width: 100%");
+  });
 });

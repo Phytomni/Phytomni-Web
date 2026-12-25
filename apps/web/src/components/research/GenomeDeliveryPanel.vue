@@ -725,6 +725,7 @@ const verdictAxes = computed(() => {
 <style scoped>
 .genome-delivery-panel {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--phy-space-12);
   min-width: 0;
   padding: var(--phy-space-16);
@@ -828,7 +829,9 @@ const verdictAxes = computed(() => {
 
 .genome-delivery-panel__section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--phy-space-8);
+  min-width: 0;
   padding-top: var(--phy-space-12);
   border-top: 1px solid var(--phy-color-border-subtle);
 }
@@ -983,7 +986,9 @@ const verdictAxes = computed(() => {
 
 .genome-delivery-panel__control-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--phy-space-4);
+  min-width: 0;
 }
 
 .genome-delivery-panel__control-label {
@@ -997,11 +1002,13 @@ const verdictAxes = computed(() => {
   flex-wrap: wrap;
   gap: var(--phy-space-8);
   align-items: center;
+  min-width: 0;
 }
 
 .genome-delivery-panel__control-input {
   flex: 1 1 180px;
   min-width: 0;
+  max-width: 100%;
   min-height: var(--phy-control-height-compact);
   padding: var(--phy-space-4) var(--phy-space-8);
   border: 1px solid var(--phy-color-border-control);
