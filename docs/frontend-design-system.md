@@ -50,8 +50,15 @@ including compatibility aliases and Element Plus bridges, is in
 | Action fill hover | `#255eb8` | `#255eb8` |
 | Action text/focus | `#2f6fd4` | `#8cb8ff` |
 | Brand blue        | `#3a83f7` | `#3a83f7` |
+| Brand blue text   | `#1d4fa3` | `#a8caff` |
 | Accent green      | `#14644a` | `#2b7a59` |
 | Accent text       | `#14644a` | `#7fd0ae` |
+| Warning surface   | `#fef6e7` | `#2e2414` |
+| Warning border    | `#e3bd72` | `#6e5523` |
+| Warning text      | `#7a4d08` | `#f4ca76` |
+| Danger surface    | `#fdf0ef` | `#311a1b` |
+| Danger border     | `#e4a19b` | `#7a3b3f` |
+| Danger text       | `#a12622` | `#f7a6a2` |
 | User bubble       | `#eaf6f1` | `#17352a` |
 | Assistant bubble  | `#eaf2fe` | `#182d49` |
 

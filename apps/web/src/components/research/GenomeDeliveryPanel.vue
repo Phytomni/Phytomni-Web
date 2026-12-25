@@ -535,15 +535,16 @@ const verdictAxes = computed(() => {
 }
 
 .genome-delivery-panel__banner--warning {
-  border-color: var(--phy-color-border-control);
-  background: var(--phy-color-fill-subtle);
+  border-color: var(--phy-color-warning-border);
+  background: var(--phy-color-warning-bg);
+  color: var(--phy-color-warning-text);
 }
 
 .genome-delivery-panel__banner--danger,
 .genome-delivery-panel__alert {
-  border-color: var(--phy-color-border-control);
-  background: var(--phy-color-bg-page);
-  color: var(--phy-color-text);
+  border-color: var(--phy-color-danger-border);
+  background: var(--phy-color-danger-bg);
+  color: var(--phy-color-danger-text);
 }
 
 .genome-delivery-panel__alert-title {
@@ -562,6 +563,10 @@ const verdictAxes = computed(() => {
   line-height: 1.45;
 }
 
+.genome-delivery-panel__alert-hint {
+  color: var(--phy-color-text);
+}
+
 .genome-delivery-panel__chips {
   display: flex;
   flex-wrap: wrap;
@@ -578,6 +583,11 @@ const verdictAxes = computed(() => {
   background: var(--phy-color-bg-elevated);
   font-family: var(--phy-font-mono);
   font-size: 0.75rem;
+}
+
+.genome-delivery-panel__chip--missing {
+  border-color: var(--phy-color-danger-border);
+  color: var(--phy-color-danger-text);
 }
 
 .genome-delivery-panel__section {
@@ -674,14 +684,14 @@ const verdictAxes = computed(() => {
 
 .genome-delivery-panel__badge--supplemental {
   background: var(--phy-color-brand-blue-soft);
-  color: var(--phy-color-action-text);
+  color: var(--phy-color-brand-blue-text);
 }
 
 .genome-delivery-panel__badge--late,
 .genome-delivery-panel__badge--warning {
-  border: 1px solid var(--phy-color-border-control);
-  background: var(--phy-color-fill-subtle);
-  color: var(--phy-color-text);
+  border: 1px solid var(--phy-color-warning-border);
+  background: var(--phy-color-warning-bg);
+  color: var(--phy-color-warning-text);
 }
 
 .genome-delivery-panel__meta,

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import GenomeDeliveryPanel from "@/components/research/GenomeDeliveryPanel.vue";
 import { createTestAppContext } from "../helpers/test-app-context";
@@ -374,5 +376,55 @@ describe("GenomeDeliveryPanel", () => {
     expect(
       zhWrapper.get('[data-test="genome-delivery-legacy-meta"]').text()
     ).toContain("否");
+  });
+
+  it("uses accessible semantic blue, amber warning, and red danger tokens without page-local dark overrides", () => {
+    const retractedView = makeV2({
+      retracted: true,
+      reusable: false,
+      rejection_reasons: ["retracted"],
+    });
+    const wrapper = mountPanel(retractedView);
+    expect(
+      wrapper.get('[data-test="genome-delivery-retracted"]').classes()
+    ).toContain("genome-delivery-panel__banner--danger");
+
+    const source = readFileSync(
+      resolve(
+        __dirname,
+        "../../src/components/research/GenomeDeliveryPanel.vue"
+      ),
+      "utf8"
+    );
+    const supplementalRule = source.match(
+      /\.genome-delivery-panel__badge--supplemental\s*\{[\s\S]*?\}/
+    )?.[0];
+    const warningBannerRule = source.match(
+      /\.genome-delivery-panel__banner--warning\s*\{[\s\S]*?\}/
+    )?.[0];
+    const dangerBannerRule = source.match(
+      /\.genome-delivery-panel__banner--danger,\s*\.genome-delivery-panel__alert\s*\{[\s\S]*?\}/
+    )?.[0];
+    const warningBadgeRule = source.match(
+      /\.genome-delivery-panel__badge--late,\s*\.genome-delivery-panel__badge--warning\s*\{[\s\S]*?\}/
+    )?.[0];
+
+    expect(supplementalRule).toContain("var(--phy-color-brand-blue-soft)");
+    expect(supplementalRule).toContain("var(--phy-color-brand-blue-text)");
+    expect(supplementalRule).not.toContain("var(--phy-color-action-text)");
+
+    expect(warningBannerRule).toContain("var(--phy-color-warning-bg)");
+    expect(warningBannerRule).toContain("var(--phy-color-warning-border)");
+    expect(warningBannerRule).toContain("var(--phy-color-warning-text)");
+
+    expect(dangerBannerRule).toContain("var(--phy-color-danger-bg)");
+    expect(dangerBannerRule).toContain("var(--phy-color-danger-border)");
+    expect(dangerBannerRule).toContain("var(--phy-color-danger-text)");
+
+    expect(warningBadgeRule).toContain("var(--phy-color-warning-bg)");
+    expect(warningBadgeRule).toContain("var(--phy-color-warning-border)");
+    expect(warningBadgeRule).toContain("var(--phy-color-warning-text)");
+
+    expect(source).not.toContain(".theme-dark");
   });
 });
