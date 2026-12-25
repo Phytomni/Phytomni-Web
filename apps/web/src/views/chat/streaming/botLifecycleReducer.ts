@@ -20,6 +20,7 @@ import type {
   AgentResultDelivery,
   ConversationContextNotice,
 } from "@/api/types";
+import type { GenomeDeliveryView } from "@/utils/genome-delivery";
 import type { AguiEvent } from "./aguiEvents";
 
 export type BotLifecycleStatus =
@@ -50,6 +51,7 @@ export interface BotLifecycleState {
   failures: string[];
   artifacts: BotArtifact[];
   delivery?: AgentResultDelivery;
+  deliveryView?: GenomeDeliveryView;
 }
 
 const TERMINAL_STATUSES = new Set<BotLifecycleStatus>([
@@ -474,6 +476,7 @@ export function reduceBotProjection(
       ? []
       : mergeArtifacts(state.artifacts, incoming.artifacts),
     delivery: mergeDelivery(state.delivery, incoming.delivery),
+    ...(state.deliveryView ? { deliveryView: state.deliveryView } : {}),
   };
 }
 
@@ -509,5 +512,6 @@ export function reduceBotFailure(
     failures: mergeFailures(state.failures, [safeMessage]),
     artifacts: cloneArtifacts(state.artifacts),
     delivery: cloneDelivery(state.delivery),
+    ...(state.deliveryView ? { deliveryView: state.deliveryView } : {}),
   };
 }

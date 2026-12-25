@@ -73,6 +73,7 @@ type RunDelivery struct {
 	Archive         *RunArchiveDescriptor `json:"archive"`
 	ErrorCode       string                `json:"error_code"`
 	Retryable       bool                  `json:"retryable"`
+	DeliveryView    *GenomeDeliveryView   `json:"delivery_view,omitempty"`
 }
 
 // RunExecutionDelivery is the public subset retained from result.execution.
@@ -96,6 +97,7 @@ type runDeliveryWire struct {
 	Archive         json.RawMessage `json:"archive"`
 	ErrorCode       json.RawMessage `json:"error_code"`
 	Retryable       *bool           `json:"retryable"`
+	DeliveryView    json.RawMessage `json:"delivery_view"`
 }
 
 type runArchiveWire struct {
@@ -216,6 +218,13 @@ func DecodeRunDelivery(raw json.RawMessage, agent string, outputDirs []string) (
 	if err != nil {
 		return RunDelivery{}, err
 	}
+	var deliveryView *GenomeDeliveryView
+	if dvRaw := bytes.TrimSpace(wire.DeliveryView); len(dvRaw) > 0 && !bytes.Equal(dvRaw, []byte("null")) {
+		deliveryView, err = DecodeGenomeDeliveryView(dvRaw)
+		if err != nil {
+			return RunDelivery{}, fmt.Errorf("delivery: %w", err)
+		}
+	}
 	delivery := RunDelivery{
 		SchemaVersion:   *wire.SchemaVersion,
 		Required:        *wire.Required,
@@ -225,6 +234,7 @@ func DecodeRunDelivery(raw json.RawMessage, agent string, outputDirs []string) (
 		Archive:         archive,
 		ErrorCode:       errorCode,
 		Retryable:       *wire.Retryable,
+		DeliveryView:    deliveryView,
 	}
 	if err := validateRunDeliveryState(delivery, agent); err != nil {
 		return RunDelivery{}, err

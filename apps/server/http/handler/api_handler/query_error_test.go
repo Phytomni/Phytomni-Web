@@ -135,6 +135,42 @@ func TestQueryErrorStatus(t *testing.T) {
 			wantMsg:    "cannot parse gene",
 		},
 		{
+			name:       "bot 406 unsupported_delivery_contract -> preserved 406",
+			err:        &rxBot.APIError{Status: http.StatusNotAcceptable, Code: "unsupported_delivery_contract", Message: "Unsupported delivery contract version."},
+			wantStatus: http.StatusNotAcceptable,
+			wantMsg:    "Unsupported delivery contract version.",
+		},
+		{
+			name:       "bot 406 with unsafe detail -> sanitized 406 fallback",
+			err:        &rxBot.APIError{Status: http.StatusNotAcceptable, Code: "unsupported_delivery_contract", Message: "failed at /private/staging_path/file"},
+			wantStatus: http.StatusNotAcceptable,
+			wantMsg:    "unsupported delivery contract",
+		},
+		{
+			name:       "bot 422 delivery_control_conflict -> preserved 422",
+			err:        &rxBot.APIError{Status: http.StatusUnprocessableEntity, Code: "delivery_control_conflict", Message: "Conflicting delivery control for recompute."},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantMsg:    "Conflicting delivery control for recompute.",
+		},
+		{
+			name:       "bot 422 delivery_control_clarification_required -> preserved 422",
+			err:        &rxBot.APIError{Status: http.StatusUnprocessableEntity, Code: "delivery_control_clarification_required", Message: "Delivery control reference requires clarification."},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantMsg:    "Delivery control reference requires clarification.",
+		},
+		{
+			name:       "bot 422 unsupported_delivery_control -> preserved 422",
+			err:        &rxBot.APIError{Status: http.StatusUnprocessableEntity, Code: "unsupported_delivery_control", Message: "Delivery control recompute is not supported on this submission path."},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantMsg:    "Delivery control recompute is not supported on this submission path.",
+		},
+		{
+			name:       "bot 422 forbidden_private_field -> preserved 422 with redacted message",
+			err:        &rxBot.APIError{Status: http.StatusUnprocessableEntity, Code: "forbidden_private_field", Message: "forbidden_private_field at owner_secret"},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantMsg:    "invalid delivery controls",
+		},
+		{
 			name:       "auth misconfig 401 is NOT surfaced -> 500",
 			err:        &rxBot.APIError{Status: 401, Message: "unauthorized"},
 			wantStatus: http.StatusInternalServerError,

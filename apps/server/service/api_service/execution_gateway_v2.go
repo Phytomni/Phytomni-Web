@@ -91,8 +91,25 @@ func admissionSnapshot(admission *executionAdmission) WebExecutionSnapshotV2 {
 		Results: []rxBot.ExecutionResultItemV2{}, Targets: []rxBot.ExecutionTargetV2{},
 		FailedWorkUnitIDs: []string{}, Warnings: []rxBot.ExecutionWarningV2{},
 	}
+	deliveryContractDegraded := false
 	if admission.ProjectionJSON != "" {
-		_ = json.Unmarshal([]byte(admission.ProjectionJSON), &projection)
+		rawProjection := []byte(admission.ProjectionJSON)
+		_ = json.Unmarshal(rawProjection, &projection)
+		var envelope struct {
+			DeliveryView json.RawMessage `json:"delivery_view"`
+		}
+		if json.Unmarshal(rawProjection, &envelope) == nil {
+			trimmed := bytes.TrimSpace(envelope.DeliveryView)
+			if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+				validated, err := rxBot.DecodeGenomeDeliveryView(trimmed)
+				if err != nil {
+					projection.DeliveryView = nil
+					deliveryContractDegraded = true
+				} else {
+					projection.DeliveryView = validated
+				}
+			}
+		}
 	}
 	if projection.SchemaVersion == 0 {
 		projection.SchemaVersion = 2
@@ -110,6 +127,9 @@ func admissionSnapshot(admission *executionAdmission) WebExecutionSnapshotV2 {
 	projection.OperationRevision = max(projection.OperationRevision, admission.DispatchRevision)
 	if admission.TrackingHealth != "" {
 		projection.TrackingHealth = admission.TrackingHealth
+	}
+	if deliveryContractDegraded {
+		projection.TrackingHealth = "contract_degraded"
 	}
 	if admission.TerminalStatus != nil {
 		projection.Status = *admission.TerminalStatus

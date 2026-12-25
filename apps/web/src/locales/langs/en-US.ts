@@ -1055,6 +1055,54 @@ export default {
       retryFailed: "The archive retry could not be started.",
       downloadFailed: "The result archive could not be downloaded.",
     },
+    genomeDelivery: {
+      title: "Delivery status",
+      legacyReadonlyBanner:
+        "Read-only downgraded delivery view ({version}). Confirm genome-delivery 1.0.0 compatibility to inspect separated outputs and verdict axes.",
+      unauthorizedBanner:
+        "Access denied. No files, candidates, or delivery controls are available on this surface.",
+      retractedBanner:
+        "This delivery record has been retracted and cannot be downloaded or reused.",
+      botReadyPendingBanner:
+        "Bot-side outputs are prepared, but Web owner readback is not confirmed yet. Delivery is not complete.",
+      correctionBanner:
+        "Key evidence was corrected after delivery. Historical service status ({historicalService}) is preserved, while current goal satisfaction and reuse are disabled.",
+      legacyRecordBanner:
+        "Historical pre-isolation record: readable for reference only and ineligible for automatic reuse.",
+      delegatedScopeNotice:
+        "Delegated file-only access: only explicitly shared files are shown without run ownership or controls.",
+      formalSectionTitle: "Formal deliverables",
+      formalEmpty: "No formal deliverables available.",
+      formalMissingTitle: "Missing formal deliverables",
+      formalMissingHint:
+        "The run remains incomplete until required formal items are delivered.",
+      supplementsSectionTitle: "Late and supplemental deliverables",
+      supplementsHint:
+        "Kept separate from formal deliverables; supplements do not fill missing formal requirements.",
+      lateBadge: "Late",
+      supplementalBadge: "Supplemental",
+      formalBadge: "Formal",
+      invalidatedBadge: "Invalidated",
+      axesSectionTitle: "Independent verdict axes",
+      axis: {
+        execution: "Execution",
+        delivery: "Delivery",
+        service: "Service",
+        goal: "Goal",
+        reproduction: "Reproduction",
+        reuse: "Reuse",
+      },
+      meta: {
+        status: "Run status",
+        service: "Service verdict",
+        complete: "Formal complete",
+        reusable: "Reusable",
+        yes: "Yes",
+        no: "No",
+        reasons: "Reasons",
+        groupMeta: "Group {groupId} · rev {revision}",
+      },
+    },
   },
 
   // History module

@@ -99,12 +99,50 @@ func queryErrorStatus(err error) (int, string) {
 			return http.StatusGatewayTimeout, "request timed out, please narrow your query or try again later"
 		case botAPIError.Status >= http.StatusInternalServerError && botAPIError.Status <= 599:
 			return http.StatusBadGateway, "upstream service failed"
+		case botAPIError.Status == http.StatusNotAcceptable:
+			return http.StatusNotAcceptable, safeDeliveryBotErrorMessage(botAPIError, "unsupported delivery contract")
+		case botAPIError.Status == http.StatusUnprocessableEntity:
+			return http.StatusUnprocessableEntity, safeDeliveryBotErrorMessage(botAPIError, "request cannot be processed")
 		}
 	}
 	if msg, ok := rxBot.SurfaceableMessage(err); ok {
 		return http.StatusBadRequest, msg
 	}
 	return http.StatusInternalServerError, "request failed"
+}
+
+var unsafeBotErrorTextPattern = regexp.MustCompile(`(?i)(?:https?://|obs://|/obs/|\bbearer\s+\S+|\b(?:password|passwd|api[_-]?key|secret|token)\s*[:=]|(?:^|[\s(=])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)`)
+
+func safeDeliveryBotErrorMessage(apiErr *rxBot.APIError, fallback string) string {
+	if apiErr == nil {
+		return fallback
+	}
+	code := strings.ToLower(strings.TrimSpace(apiErr.Code))
+	if code == "forbidden_private_field" {
+		return "invalid delivery controls"
+	}
+	msg := strings.TrimSpace(apiErr.Message)
+	if msg != "" &&
+		len([]rune(msg)) <= 256 &&
+		!strings.ContainsAny(msg, "\x00\r\n\t") &&
+		!unsafeBotErrorTextPattern.MatchString(msg) &&
+		!rxBot.MentionsForbiddenGenomeDeliveryKey(msg) {
+		return msg
+	}
+	switch code {
+	case "unsupported_delivery_contract":
+		return "unsupported delivery contract"
+	case "delivery_control_conflict":
+		return "conflicting delivery controls"
+	case "delivery_control_clarification_required":
+		return "delivery control requires clarification"
+	case "unsupported_delivery_control":
+		return "unsupported delivery control"
+	case "invalid_delivery_controls":
+		return "invalid delivery controls"
+	default:
+		return fallback
+	}
 }
 
 func localizedQueryErrorStatus(ctx *gin.Context, err error) (int, string) {

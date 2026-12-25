@@ -19,9 +19,10 @@ import (
 // user-principal calls present the ptm_<web> key; canonical V2 execution calls
 // present the environment-only Web service identity and explicit owner.
 type Client struct {
-	http    *http.Client
-	baseURL string
-	userKey string
+	http                *http.Client
+	baseURL             string
+	userKey             string
+	deliveryNegotiation *DeliveryContractNegotiation
 }
 
 // NewClient builds a Client using the global fallback timeout.
@@ -204,6 +205,7 @@ func (c *Client) doJSONWithMetaOptionsAndTransport(ctx context.Context, method, 
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.userKey)
+	c.applyDeliveryHeaders(req)
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
 	}
@@ -359,6 +361,7 @@ func (c *Client) ChatCompletionStreamWithMeta(ctx context.Context, req ChatCompl
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.userKey)
+	c.applyDeliveryHeaders(httpReq)
 	if req.ExecutionID != "" {
 		httpReq.Header.Set("X-Phyto-Execution-Id", req.ExecutionID)
 	}
@@ -389,6 +392,7 @@ func (c *Client) RunStreamWithMeta(ctx context.Context, runID string, after int6
 		return nil, ResponseMeta{}, err
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.userKey)
+	c.applyDeliveryHeaders(httpReq)
 	resp, err := c.http.Do(httpReq)
 	if err != nil {
 		return nil, ResponseMeta{}, wrapTransportError(err)

@@ -17,6 +17,10 @@ import {
   type C3MessageClaimEvidenceRecord,
   type ClaimEvidenceDeliveryEnvelope,
 } from "@/utils/claim-evidence-v2";
+import {
+  decodeGenomeDeliveryView,
+  type GenomeDeliveryView,
+} from "@/utils/genome-delivery";
 
 export const EXECUTION_EVENT_KINDS = [
   "execution.admitted",
@@ -406,6 +410,7 @@ export interface ExecutionProjection {
   claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope;
   claimEvidenceVerifying?: boolean;
   claimEvidenceRevision?: number;
+  deliveryView?: GenomeDeliveryView;
 }
 
 export interface ExecutionEventPage {
@@ -529,6 +534,7 @@ export interface ExecutionRunState {
   claimEvidenceEnvelope?: ClaimEvidenceDeliveryEnvelope;
   claimEvidenceVerifying?: boolean;
   claimEvidenceRevision?: number;
+  deliveryView?: GenomeDeliveryView;
 }
 
 export interface ExecutionWorkspaceTab {
@@ -1547,6 +1553,14 @@ export function decodeExecutionProjection(
         return { ok: false, reason: "invalid_projection" };
       }
     }
+    let deliveryView: GenomeDeliveryView | undefined;
+    if (value.delivery_view !== null && value.delivery_view !== undefined) {
+      const decodedDeliveryView = decodeGenomeDeliveryView(value.delivery_view);
+      if (!decodedDeliveryView.ok) {
+        return { ok: false, reason: "invalid_projection" };
+      }
+      deliveryView = decodedDeliveryView.value;
+    }
     return {
       ok: true,
       value: {
@@ -1577,6 +1591,7 @@ export function decodeExecutionProjection(
         ...(reportWarningCodes.value === undefined
           ? {}
           : { reportWarningCodes: reportWarningCodes.value }),
+        ...(deliveryView === undefined ? {} : { deliveryView }),
       },
     };
   }
@@ -3327,6 +3342,9 @@ export function hydrateExecutionProjection(
     ...(projection.reportWarningCodes === undefined
       ? {}
       : { reportWarningCodes: [...projection.reportWarningCodes] }),
+    ...(projection.deliveryView === undefined
+      ? {}
+      : { deliveryView: projection.deliveryView }),
     todoDeclared:
       projection.todoDeclared ??
       (projection.todos.length > 0 || state.todoDeclared),

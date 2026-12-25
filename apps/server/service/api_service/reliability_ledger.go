@@ -974,6 +974,9 @@ func projectionDeliveryOutcomeV2(snapshot *rxBot.ExecutionProjectionV2, message 
 			warningCode = code
 		}
 	}
+	if dv := snapshot.DeliveryView; dv != nil {
+		return genomeDeliveryOutcomeV2(snapshot, dv, caughtUp, warningCode)
+	}
 	if snapshot.Terminal != nil && caughtUp {
 		switch snapshot.Terminal.Status {
 		case ReliabilityComputeSucceeded, ReliabilityComputePartial:
@@ -994,6 +997,102 @@ func projectionDeliveryOutcomeV2(snapshot *rxBot.ExecutionProjectionV2, message 
 		}
 	}
 	if snapshot.TrackingHealth == "degraded" || snapshot.TrackingHealth == "stale" || snapshot.TrackingHealth == "contract_degraded" {
+		return ReliabilityDeliveryDegraded, warningCode
+	}
+	return ReliabilityDeliveryPending, ""
+}
+
+func genomeDeliveryOutcomeV2(
+	snapshot *rxBot.ExecutionProjectionV2,
+	dv *rxBot.GenomeDeliveryView,
+	caughtUp bool,
+	warningCode string,
+) (string, string) {
+	if !dv.Authorized {
+		code := "delivery_unauthorized"
+		if len(dv.RejectionReasons) > 0 {
+			if sanitized := sanitizeLedgerCode(dv.RejectionReasons[0]); sanitized != "" {
+				code = sanitized
+			}
+		}
+		return ReliabilityDeliveryFailed, code
+	}
+	if dv.Retracted {
+		return ReliabilityDeliveryFailed, "delivery_retracted"
+	}
+	axisService := ""
+	if dv.Axes != nil {
+		axisService = dv.Axes.Service
+	}
+	serviceFailed := dv.Service == "failed" || axisService == "failed"
+	runStatus := dv.OriginalRunStatus
+	if runStatus == "" {
+		runStatus = dv.Status
+	}
+	trackingDegraded := snapshot.TrackingHealth == "degraded" ||
+		snapshot.TrackingHealth == "stale" ||
+		snapshot.TrackingHealth == "contract_degraded"
+
+	if dv.ContractMode == rxBot.GenomeDeliveryModeLegacyReadonly {
+		if len(dv.FormalMissing) > 0 {
+			if runStatus == "failed" || serviceFailed {
+				return ReliabilityDeliveryFailed, "formal_deliverables_missing"
+			}
+			return ReliabilityDeliveryDegraded, "formal_deliverables_missing"
+		}
+		if serviceFailed || runStatus == "failed" {
+			return ReliabilityDeliveryFailed, "delivery_failed"
+		}
+		if dv.Complete || trackingDegraded {
+			return ReliabilityDeliveryDegraded, "legacy_readonly_delivery"
+		}
+		return ReliabilityDeliveryPending, "legacy_readonly_delivery"
+	}
+
+	// Bot-side readiness without Web owner readback never maps to Ready.
+	if dv.BotReady && !dv.WebOwnerReadable {
+		if serviceFailed {
+			return ReliabilityDeliveryFailed, "web_owner_readback_failed"
+		}
+		if trackingDegraded {
+			return ReliabilityDeliveryDegraded, "web_owner_readback_pending"
+		}
+		return ReliabilityDeliveryPending, "web_owner_readback_pending"
+	}
+
+	// Missing formal deliverables can never become Ready even with late
+	// supplements or a succeeded terminal status on the execution envelope.
+	if len(dv.FormalMissing) > 0 {
+		if runStatus == "failed" || serviceFailed {
+			return ReliabilityDeliveryFailed, "formal_deliverables_missing"
+		}
+		return ReliabilityDeliveryDegraded, "formal_deliverables_missing"
+	}
+
+	if dv.WebOwnerReadable && dv.Complete && len(dv.FormalMissing) == 0 {
+		if serviceFailed {
+			return ReliabilityDeliveryFailed, "delivery_service_failed"
+		}
+		if trackingDegraded {
+			code := warningCode
+			if code == "" {
+				code = "tracking_degraded"
+			}
+			return ReliabilityDeliveryDegraded, code
+		}
+		return ReliabilityDeliveryReady, ""
+	}
+
+	if serviceFailed || runStatus == "failed" {
+		return ReliabilityDeliveryFailed, "delivery_failed"
+	}
+	if snapshot.Terminal != nil && caughtUp &&
+		(snapshot.Terminal.Status == ReliabilityComputeFailed ||
+			snapshot.Terminal.Status == ReliabilityComputeCancelled ||
+			snapshot.Terminal.Status == ReliabilityComputeTimedOut) {
+		return ReliabilityDeliveryFailed, warningCode
+	}
+	if trackingDegraded {
 		return ReliabilityDeliveryDegraded, warningCode
 	}
 	return ReliabilityDeliveryPending, ""

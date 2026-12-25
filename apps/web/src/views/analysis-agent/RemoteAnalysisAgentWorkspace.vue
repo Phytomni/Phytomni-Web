@@ -273,6 +273,10 @@
           </template>
 
           <template #downloads>
+            <GenomeDeliveryPanel
+              v-if="activeDeliveryView"
+              :delivery-view="activeDeliveryView"
+            />
             <template v-if="showReportArtifacts">
               <ResultArchiveDelivery
                 v-if="isResultArchiveV1"
@@ -315,6 +319,7 @@ import { getChatdownloadURL } from "@/api/chat";
 import AgentDisplayName from "@/components/AgentDisplayName.vue";
 import BotArtifactList from "@/components/research/BotArtifactList.vue";
 import BotReportState from "@/components/research/BotReportState.vue";
+import GenomeDeliveryPanel from "@/components/research/GenomeDeliveryPanel.vue";
 import ResearchArtifactShell from "@/components/research/ResearchArtifactShell.vue";
 import { resetArtifactMenuItems } from "@/components/research/artifact-overflow";
 import {
@@ -334,6 +339,7 @@ import {
 } from "@/views/chat/composables/useBotCapabilities";
 import type { ChatAttachmentValidationError } from "@/views/chat/composables/useFileUpload";
 import { formatBytes } from "@/utils/transfer-progress";
+import type { GenomeDeliveryView } from "@/utils/genome-delivery";
 import {
   useBotRemoteAgentRun,
   type BotRemoteAgentRunState,
@@ -368,6 +374,7 @@ type Props = {
   tool: AnalysisRemoteAgentTool;
   localePrefix: LocalePrefix;
   state?: BotLifecycleState;
+  deliveryView?: GenomeDeliveryView | null;
 };
 
 const LEGACY_MAX_QUERY_LENGTH = 4000;
@@ -541,6 +548,26 @@ async function focusAttachmentChip(localId: string): Promise<void> {
 const displayedState = computed(
   () => (props.state ?? run.state.value) as BotRemoteAgentRunState
 );
+const activeDeliveryView = computed<GenomeDeliveryView | null>(() => {
+  if (props.deliveryView) return props.deliveryView;
+  if (displayedState.value.deliveryView) {
+    return displayedState.value.deliveryView;
+  }
+  const ownerDialogueId = displayedState.value.dialogueId ?? dialogueId;
+  const chatState = getChatState(ownerDialogueId);
+  const runs = chatState?.executionRuns;
+  const runId = displayedState.value.runId;
+  if (runs && runId) {
+    const direct = runs[runId]?.deliveryView;
+    if (direct) return direct;
+    for (const runState of Object.values(runs)) {
+      if (runState.runId === runId && runState.deliveryView) {
+        return runState.deliveryView;
+      }
+    }
+  }
+  return null;
+});
 const archiveDelivery = useResultArchiveDelivery({ getChatState });
 const isResultArchiveV1 = computed(
   () => displayedState.value.projection?.resultArchiveV1 === true
@@ -569,6 +596,7 @@ const canCancelRun = computed(() => isSubmitting.value || isRunActive.value);
 const hasRun = computed(
   () =>
     props.state !== undefined ||
+    activeDeliveryView.value !== null ||
     displayedState.value.phase !== "idle" ||
     displayedState.value.projection !== null ||
     displayedState.value.degraded
@@ -631,12 +659,14 @@ const artifactTabs = computed(
     artifactChrome({
       tool: props.tool,
       referenceCount: 0,
-      hasAttachments: artifactHasDownloadableFiles({
-        conversationArtifacts: displayedState.value.artifactLinks,
-        botArtifacts: reportArtifacts.value,
-        resultArchiveV1: isResultArchiveV1.value,
-        delivery: displayedState.value.delivery ?? null,
-      }),
+      hasAttachments:
+        activeDeliveryView.value !== null ||
+        artifactHasDownloadableFiles({
+          conversationArtifacts: displayedState.value.artifactLinks,
+          botArtifacts: reportArtifacts.value,
+          resultArchiveV1: isResultArchiveV1.value,
+          delivery: displayedState.value.delivery ?? null,
+        }),
       runComplete: researchTerminalPhase.value != null,
       activityOnly: isActiveResearch.value,
       surface: "standalone",

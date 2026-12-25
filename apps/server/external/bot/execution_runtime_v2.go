@@ -269,6 +269,7 @@ type ExecutionProjectionV2 struct {
 	ClaimEvidenceRef               *citation.EvidenceRef        `json:"claim_evidence_ref,omitempty"`
 	ClaimEvidenceState             *string                      `json:"claim_evidence_state,omitempty"`
 	ClaimEvidenceUnavailableReason *string                      `json:"claim_evidence_unavailable_reason,omitempty"`
+	DeliveryView                   *GenomeDeliveryView          `json:"delivery_view,omitempty"`
 }
 
 type ExecutionSafeSummaryV2 struct {
@@ -1013,7 +1014,15 @@ func validateExecutionProjectionV2(value ExecutionProjectionV2, executionID stri
 			return errors.New("invalid execution projection v2 terminal status")
 		}
 	}
-	return validateExecutionProjectionClaimEvidenceV2(value, executionID)
+	if err := validateExecutionProjectionClaimEvidenceV2(value, executionID); err != nil {
+		return err
+	}
+	if value.DeliveryView != nil {
+		if err := ValidateGenomeDeliveryView(value.DeliveryView); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateExecutionProjectionClaimEvidenceV2(value ExecutionProjectionV2, executionID string) error {
@@ -1194,6 +1203,7 @@ func (c *Client) doExecutionV2JSONRaw(ctx context.Context, method, path, owner s
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Service-Token", token)
 	req.Header.Set("X-Phyto-Execution-Schema", "2")
+	c.applyDeliveryHeaders(req)
 	if owner != "" {
 		req.Header.Set("X-Phyto-Owner", owner)
 	}
@@ -1233,6 +1243,9 @@ func (c *Client) GetExecutionSnapshotV2(ctx context.Context, owner, executionID 
 	raw, meta, err := c.doExecutionV2JSONRaw(ctx, http.MethodGet, path, owner, nil, &response)
 	if err == nil {
 		err = validateRawExecutionProjectionClaimEvidenceRefV2(raw)
+	}
+	if err == nil {
+		err = validateRawExecutionProjectionDeliveryViewV2(raw)
 	}
 	if err == nil {
 		supported := response.Operations[:0]
@@ -1391,6 +1404,7 @@ func (c *Client) OpenExecutionTargetContentWithQueryV2(
 	req.Header.Set("X-Service-Token", token)
 	req.Header.Set("X-Phyto-Owner", owner)
 	req.Header.Set("X-Phyto-Execution-Schema", "2")
+	c.applyDeliveryHeaders(req)
 	downloadHTTP := *c.http
 	downloadHTTP.Timeout = 0
 	resp, err := downloadHTTP.Do(req)
@@ -1501,6 +1515,7 @@ func (c *Client) OpenExecutionStreamV2(ctx context.Context, owner, executionID s
 	req.Header.Set("X-Service-Token", token)
 	req.Header.Set("X-Phyto-Owner", owner)
 	req.Header.Set("X-Phyto-Execution-Schema", "2")
+	c.applyDeliveryHeaders(req)
 	streamHTTP := *c.http
 	streamHTTP.Timeout = 0
 	resp, err := streamHTTP.Do(req)

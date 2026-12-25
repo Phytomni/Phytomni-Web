@@ -29,6 +29,10 @@
       @open-target="(target, title) => emit('open-target', target, title)"
       @open-diagnostics="emit('open-diagnostics')"
     />
+    <GenomeDeliveryPanel
+      v-if="run.deliveryView"
+      :delivery-view="run.deliveryView"
+    />
   </ChatActivity>
 </template>
 
@@ -38,6 +42,7 @@ import { useI18n } from "vue-i18n";
 import type { AgentTaskLifecycle } from "@/api/types";
 import ChatActivity from "./ChatActivity.vue";
 import ExecutionTimeline from "./ExecutionTimeline.vue";
+import GenomeDeliveryPanel from "@/components/research/GenomeDeliveryPanel.vue";
 import {
   executionActivityIsStreaming,
   resolveExecutionActivityStatus,

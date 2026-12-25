@@ -1020,6 +1020,51 @@ export default {
       retryFailed: "无法开始归档重试。",
       downloadFailed: "无法下载结果归档。",
     },
+    genomeDelivery: {
+      title: "交付状态",
+      legacyReadonlyBanner:
+        "当前为只读降级交付视图（{version}）。确认兼容 genome-delivery 1.0.0 后可查看分组产物与独立判定轴。",
+      unauthorizedBanner:
+        "无权访问。当前视图不暴露任何文件、候选产物或交付控制操作。",
+      retractedBanner: "该交付记录已撤回，不可下载或复用。",
+      botReadyPendingBanner:
+        "Bot 侧产物已就绪，但 Web 端所有者回读尚未确认，当前不计为交付完成。",
+      correctionBanner:
+        "交付后关键证据已更正。历史服务状态（{historicalService}）保持不变，但当前目标达成与复用已失效。",
+      legacyRecordBanner: "隔离前历史记录：仅支持只读查看，不可自动复用。",
+      delegatedScopeNotice:
+        "委派文件访问：仅展示明确授权的文件，不包含运行所有权或控制权限。",
+      formalSectionTitle: "正式交付产物",
+      formalEmpty: "暂无正式交付产物。",
+      formalMissingTitle: "缺失的正式交付项",
+      formalMissingHint: "必需正式交付项补齐前，该运行保持未完成状态。",
+      supplementsSectionTitle: "迟交与补充产物",
+      supplementsHint:
+        "与正式交付产物独立展示；补充产物不替代缺失的正式交付项。",
+      lateBadge: "迟交",
+      supplementalBadge: "补充",
+      formalBadge: "正式",
+      invalidatedBadge: "已失效",
+      axesSectionTitle: "独立判定轴",
+      axis: {
+        execution: "执行",
+        delivery: "交付",
+        service: "服务",
+        goal: "目标",
+        reproduction: "复现",
+        reuse: "复用",
+      },
+      meta: {
+        status: "运行状态",
+        service: "服务判定",
+        complete: "正式完整",
+        reusable: "可复用",
+        yes: "是",
+        no: "否",
+        reasons: "原因",
+        groupMeta: "分组 {groupId} · 版本 {revision}",
+      },
+    },
   },
 
   // 历史记录模块
