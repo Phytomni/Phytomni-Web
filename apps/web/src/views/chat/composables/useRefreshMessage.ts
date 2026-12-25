@@ -25,6 +25,7 @@ import {
   decodeFollowUpQuestions,
 } from "../messageTypes";
 import {
+  classifyDeliveryGovernanceError,
   createClientTurnId,
   isDefinitePreDispatch4xx,
 } from "../utils/client-turn-id";
@@ -473,13 +474,11 @@ export function useRefreshMessage(opts: {
         delete chatState.refreshTurnIds[messageId];
       }
       if (isStillActive()) {
-        ElMessage.error(
-          i18n.global.t(
-            isConversationGoneRefreshError(error)
-              ? "chat.refreshConversationGone"
-              : "common.refreshFailedRetry"
-          )
-        );
+        const governanceError = classifyDeliveryGovernanceError(error);
+        const messageKey = isConversationGoneRefreshError(error)
+          ? "chat.refreshConversationGone"
+          : (governanceError?.i18nKey ?? "common.refreshFailedRetry");
+        ElMessage.error(i18n.global.t(messageKey));
       }
     } finally {
       if (isStillActive()) {

@@ -3801,4 +3801,168 @@ describe("useSendMessage", () => {
       "missing RGAP",
     ]);
   });
+
+  describe("406/422 delivery governance pre-dispatch UX", () => {
+    it.each([
+      {
+        name: "406 unsupported_delivery_contract",
+        status: 406,
+        errorCode: "unsupported_delivery_contract",
+        rawMessage: "raw upstream contract mismatch",
+        expectedKey: "chat.genomeDelivery.errors.unsupportedContract",
+      },
+      {
+        name: "406 bare contract mismatch",
+        status: 406,
+        errorCode: undefined,
+        rawMessage: "raw upstream 406",
+        expectedKey: "chat.genomeDelivery.errors.unsupportedContract",
+      },
+      {
+        name: "422 delivery_control_conflict",
+        status: 422,
+        errorCode: "delivery_control_conflict",
+        rawMessage: "Conflicting delivery control.",
+        expectedKey: "chat.genomeDelivery.errors.controlConflict",
+      },
+      {
+        name: "422 delivery_control_clarification_required",
+        status: 422,
+        errorCode: "delivery_control_clarification_required",
+        rawMessage: "Clarification required.",
+        expectedKey: "chat.genomeDelivery.errors.controlClarificationRequired",
+      },
+      {
+        name: "422 unsupported_delivery_control",
+        status: 422,
+        errorCode: "unsupported_delivery_control",
+        rawMessage: "Unsupported control.",
+        expectedKey: "chat.genomeDelivery.errors.unsupportedControl",
+      },
+      {
+        name: "422 forbidden_private_field",
+        status: 422,
+        errorCode: "forbidden_private_field",
+        rawMessage: "owner_secret=leaked-value",
+        expectedKey: "chat.genomeDelivery.errors.governanceRejected",
+      },
+    ])(
+      "renders differentiated localized copy and clears pre-dispatch draft for $name",
+      async ({ status, errorCode, rawMessage, expectedKey }) => {
+        const tempId = "new_gov_reject";
+        currentChatId.value = tempId;
+        const state = makeState({
+          mode: "expert",
+          selectedAgent: "DataAgent",
+          fileList: [completedUpload()],
+          executionRuns: {},
+          selectedExecutionRunId: null,
+        });
+        states.set(tempId, state);
+
+        const attachExecution = vi.fn(
+          async (dialogueId: string, id: string) => {
+            const target = getChatState(dialogueId);
+            target.executionRuns[id] ??= createExecutionRunState(id, 2);
+            target.selectedExecutionRunId = id;
+          }
+        );
+        mockGetQueryAbortable.mockRejectedValueOnce({
+          response: {
+            status,
+            data: {
+              code: status,
+              ...(errorCode ? { error_code: errorCode } : {}),
+              message: rawMessage,
+              pre_dispatch: true,
+              request_id: "web-gov-101",
+            },
+          },
+        });
+        const consoleError = vi
+          .spyOn(console, "error")
+          .mockImplementation(vi.fn());
+
+        try {
+          await makeComposable({ attachExecution }).sendMessage();
+        } finally {
+          consoleError.mockRestore();
+        }
+
+        const assistant = lastMessageFor(state, expectedKey);
+        expect(assistant.content).toBe(
+          `${expectedKey}\n\nchat.requestId: web-gov-101`
+        );
+        expect(assistant.content).not.toContain("owner_secret");
+        expect(assistant.content).not.toContain(rawMessage);
+        expect(state.pendingTurnId).toBeNull();
+        expect(state.pendingTurnFingerprint).toBeNull();
+        expect(state.selectedExecutionRunId).toBeNull();
+        expect(Object.keys(state.executionRuns)).toEqual([]);
+        expect(mockClearPendingChat).toHaveBeenCalledExactlyOnceWith(tempId);
+        expect(state.fileList).toHaveLength(1);
+        expect(state.selectedAgent).toBe("DataAgent");
+      }
+    );
+
+    it("keeps pending turn identity when a 406/422 governance error lacks pre-dispatch provenance", async () => {
+      const state = stateFor("A");
+      state.messageInput = "Unmarked governance rejection";
+      mockGetQueryAbortable.mockRejectedValueOnce({
+        response: {
+          status: 406,
+          data: {
+            code: 406,
+            error_code: "unsupported_delivery_contract",
+            message: "Unsupported contract.",
+          },
+        },
+      });
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(vi.fn());
+
+      try {
+        await makeComposable().sendMessage();
+      } finally {
+        consoleError.mockRestore();
+      }
+
+      expect(lastMessageFor(state, "unmarked 406").content).toBe(
+        "chat.genomeDelivery.errors.unsupportedContract"
+      );
+      expect(state.pendingTurnId).toMatch(/^turn-/);
+      expect(state.pendingTurnFingerprint).not.toBeNull();
+    });
+
+    it("still surfaces non-governance 422 gateway messages unchanged", async () => {
+      const state = stateFor("A");
+      state.messageInput = "Dataset validation failure";
+      mockGetQueryAbortable.mockRejectedValueOnce({
+        response: {
+          status: 422,
+          data: {
+            code: 422,
+            error_code: "research_dataset_not_found",
+            message: "Research dataset metadata could not be verified.",
+            pre_dispatch: true,
+          },
+        },
+      });
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(vi.fn());
+
+      try {
+        await makeComposable().sendMessage();
+      } finally {
+        consoleError.mockRestore();
+      }
+
+      expect(lastMessageFor(state, "non-governance 422").content).toBe(
+        "Research dataset metadata could not be verified."
+      );
+      expect(state.pendingTurnId).toBeNull();
+    });
+  });
 });

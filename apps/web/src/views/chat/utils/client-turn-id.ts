@@ -14,6 +14,145 @@ const PRE_DISPATCH_4XX = new Set([
   400, 401, 403, 404, 405, 406, 411, 413, 415, 422,
 ]);
 
+export type DeliveryGovernanceErrorCode =
+  | "unsupported_delivery_contract"
+  | "forbidden_private_field"
+  | "delivery_control_conflict"
+  | "delivery_control_clarification_required"
+  | "unsupported_delivery_control";
+
+export type DeliveryGovernanceErrorKind =
+  | "contract_mismatch"
+  | "control_conflict"
+  | "control_clarification_required"
+  | "governance_rejected";
+
+export type DeliveryGovernanceErrorI18nKey =
+  | "chat.genomeDelivery.errors.unsupportedContract"
+  | "chat.genomeDelivery.errors.controlConflict"
+  | "chat.genomeDelivery.errors.controlClarificationRequired"
+  | "chat.genomeDelivery.errors.unsupportedControl"
+  | "chat.genomeDelivery.errors.governanceRejected";
+
+export interface DeliveryGovernanceErrorClassification {
+  status: 406 | 422;
+  errorCode: DeliveryGovernanceErrorCode | null;
+  kind: DeliveryGovernanceErrorKind;
+  i18nKey: DeliveryGovernanceErrorI18nKey;
+}
+
+const GOVERNANCE_422_ERROR_MAP = new Map<
+  string,
+  {
+    errorCode: Exclude<
+      DeliveryGovernanceErrorCode,
+      "unsupported_delivery_contract"
+    >;
+    kind: Exclude<DeliveryGovernanceErrorKind, "contract_mismatch">;
+    i18nKey: Exclude<
+      DeliveryGovernanceErrorI18nKey,
+      "chat.genomeDelivery.errors.unsupportedContract"
+    >;
+  }
+>([
+  [
+    "delivery_control_conflict",
+    {
+      errorCode: "delivery_control_conflict",
+      kind: "control_conflict",
+      i18nKey: "chat.genomeDelivery.errors.controlConflict",
+    },
+  ],
+  [
+    "delivery_control_clarification_required",
+    {
+      errorCode: "delivery_control_clarification_required",
+      kind: "control_clarification_required",
+      i18nKey: "chat.genomeDelivery.errors.controlClarificationRequired",
+    },
+  ],
+  [
+    "unsupported_delivery_control",
+    {
+      errorCode: "unsupported_delivery_control",
+      kind: "governance_rejected",
+      i18nKey: "chat.genomeDelivery.errors.unsupportedControl",
+    },
+  ],
+  [
+    "forbidden_private_field",
+    {
+      errorCode: "forbidden_private_field",
+      kind: "governance_rejected",
+      i18nKey: "chat.genomeDelivery.errors.governanceRejected",
+    },
+  ],
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readRawErrorCode(data: unknown): string {
+  if (!isPlainObject(data)) return "";
+  if (typeof data.error_code === "string" && data.error_code.trim() !== "") {
+    return data.error_code.trim().toLowerCase();
+  }
+  if (
+    isPlainObject(data.detail) &&
+    typeof data.detail.error_code === "string" &&
+    data.detail.error_code.trim() !== ""
+  ) {
+    return data.detail.error_code.trim().toLowerCase();
+  }
+  if (
+    isPlainObject(data.error) &&
+    typeof data.error.code === "string" &&
+    data.error.code.trim() !== ""
+  ) {
+    return data.error.code.trim().toLowerCase();
+  }
+  return "";
+}
+
+/**
+ * Classify Bot/gateway HTTP 406/422 delivery governance rejections into
+ * sanitized, localized UX categories without echoing untrusted upstream text.
+ */
+export function classifyDeliveryGovernanceError(
+  error: unknown
+): DeliveryGovernanceErrorClassification | null {
+  if (!isPlainObject(error) || !isPlainObject(error.response)) {
+    return null;
+  }
+  const status = error.response.status;
+  if (status !== 406 && status !== 422) {
+    return null;
+  }
+  const rawCode = readRawErrorCode(error.response.data);
+  if (status === 406) {
+    return {
+      status: 406,
+      errorCode:
+        rawCode === "unsupported_delivery_contract"
+          ? "unsupported_delivery_contract"
+          : null,
+      kind: "contract_mismatch",
+      i18nKey: "chat.genomeDelivery.errors.unsupportedContract",
+    };
+  }
+  const matched = GOVERNANCE_422_ERROR_MAP.get(rawCode);
+  if (!matched) {
+    return null;
+  }
+  return {
+    status: 422,
+    errorCode: matched.errorCode,
+    kind: matched.kind,
+    i18nKey: matched.i18nKey,
+  };
+}
+
 /** Create an opaque browser-only identity for one logical conversation turn. */
 export function createClientTurnId(): string {
   const cryptoApi = globalThis.crypto;

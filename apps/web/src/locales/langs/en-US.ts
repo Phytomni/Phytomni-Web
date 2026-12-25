@@ -1102,6 +1102,18 @@ export default {
         reasons: "Reasons",
         groupMeta: "Group {groupId} · rev {revision}",
       },
+      errors: {
+        unsupportedContract:
+          "Delivery contract version mismatch. This surface stays in read-only downgraded mode until genome-delivery 1.0.0 compatibility is confirmed.",
+        controlConflict:
+          "Conflicting delivery control instructions were detected. Keep one control intent and submit again.",
+        controlClarificationRequired:
+          "Clarification is required before applying this delivery control. Specify the exact target item or action and try again.",
+        unsupportedControl:
+          "This delivery control is not supported on the current request path and was rejected by delivery governance.",
+        governanceRejected:
+          "This request was rejected by delivery governance rules. Check your request parameters and try again.",
+      },
     },
   },
 

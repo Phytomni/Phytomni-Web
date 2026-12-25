@@ -1064,6 +1064,18 @@ export default {
         reasons: "原因",
         groupMeta: "分组 {groupId} · 版本 {revision}",
       },
+      errors: {
+        unsupportedContract:
+          "交付契约版本不匹配。界面将保持只读降级模式，请在确认兼容 genome-delivery 1.0.0 后重试。",
+        controlConflict:
+          "检测到互相冲突的交付控制指令，请仅保留一项控制意图后重新提交。",
+        controlClarificationRequired:
+          "执行该交付控制前需要进一步澄清，请明确目标产物或具体操作后重试。",
+        unsupportedControl:
+          "当前请求路径不支持该交付控制操作，请求已被交付治理规则拒绝。",
+        governanceRejected:
+          "该请求已被交付治理规则拒绝，请检查请求参数后重试。",
+      },
     },
   },
 

@@ -40,6 +40,7 @@ import { getQueryAbortable, getAnswerCheck, type QueryData } from "@/api/chat";
 import { isDemoDialogueId } from "@/views/chat/demos/catalog";
 import { createChatRequestKey } from "../utils/chat-request-key";
 import {
+  classifyDeliveryGovernanceError,
   clientTurnDraftFingerprint,
   clientTurnDraftFingerprintMatches,
   createClientTurnId,
@@ -1411,13 +1412,20 @@ export function useSendMessage(opts: {
         !chatState.generationStopped
       ) {
         const isTimeout = status === 504;
+        const governanceError = classifyDeliveryGovernanceError(error);
         const surfaced =
-          status >= 400 && status < 500 && status !== 401 && status !== 403
+          !governanceError &&
+          status >= 400 &&
+          status < 500 &&
+          status !== 401 &&
+          status !== 403
             ? surfaceableClientMessage(responseData?.message)
             : undefined;
         const baseMessage = isTimeout
           ? t("chat.timeoutFailed")
-          : (surfaced ?? t("chat.sendFailed"));
+          : governanceError
+            ? t(governanceError.i18nKey)
+            : (surfaced ?? t("chat.sendFailed"));
         const requestID = safeWebRequestID(responseData?.request_id);
         sendingMessages.push({
           [retryTurn]: clientTurnId,

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { Mock } from "vitest";
 import { computed, ref } from "vue";
 import { ElMessage } from "element-plus";
+import enUS from "@/locales/langs/en-US";
 import { useRefreshMessage } from "@/views/chat/composables/useRefreshMessage";
 import type {
   ChatMessage,
@@ -682,5 +683,128 @@ describe("useRefreshMessage", () => {
       },
     ]);
     expect(rebuilt.claim_evidence?.[0]).not.toHaveProperty("evidence_excerpt");
+  });
+
+  it.each([
+    {
+      name: "406 unsupported_delivery_contract",
+      status: 406,
+      errorCode: "unsupported_delivery_contract",
+      expectedMessage: enUS.chat.genomeDelivery.errors.unsupportedContract,
+    },
+    {
+      name: "406 bare contract mismatch",
+      status: 406,
+      errorCode: undefined,
+      expectedMessage: enUS.chat.genomeDelivery.errors.unsupportedContract,
+    },
+    {
+      name: "422 delivery_control_conflict",
+      status: 422,
+      errorCode: "delivery_control_conflict",
+      expectedMessage: enUS.chat.genomeDelivery.errors.controlConflict,
+    },
+    {
+      name: "422 delivery_control_clarification_required",
+      status: 422,
+      errorCode: "delivery_control_clarification_required",
+      expectedMessage:
+        enUS.chat.genomeDelivery.errors.controlClarificationRequired,
+    },
+    {
+      name: "422 unsupported_delivery_control",
+      status: 422,
+      errorCode: "unsupported_delivery_control",
+      expectedMessage: enUS.chat.genomeDelivery.errors.unsupportedControl,
+    },
+    {
+      name: "422 forbidden_private_field",
+      status: 422,
+      errorCode: "forbidden_private_field",
+      expectedMessage: enUS.chat.genomeDelivery.errors.governanceRejected,
+    },
+  ])(
+    "surfaces distinct governance error toast and clears pre-dispatch refresh turn ID for $name",
+    async ({ status, errorCode, expectedMessage }) => {
+      mockGetQuery.mockRejectedValueOnce({
+        response: {
+          status,
+          data: {
+            code: status,
+            ...(errorCode ? { error_code: errorCode } : {}),
+            message: "owner_secret should never leak",
+            pre_dispatch: true,
+          },
+        },
+      });
+
+      await makeComposable().refreshMessage(1);
+
+      expect(elMessageErrorSpy).toHaveBeenCalledTimes(1);
+      expect(elMessageErrorSpy).toHaveBeenCalledWith(expectedMessage);
+      expect(expectedMessage).not.toBe("Refresh failed, please try again");
+      expect(stateFor("A").refreshTurnIds).toEqual({});
+      expect(stateFor("A").isSending).toBe(false);
+    }
+  );
+
+  it("retains refreshTurnIds when a 422 governance error lacks pre-dispatch provenance", async () => {
+    mockGetQuery.mockRejectedValueOnce({
+      response: {
+        status: 422,
+        data: {
+          code: 422,
+          error_code: "delivery_control_conflict",
+        },
+      },
+    });
+
+    await makeComposable().refreshMessage(1);
+
+    expect(elMessageErrorSpy).toHaveBeenCalledWith(
+      enUS.chat.genomeDelivery.errors.controlConflict
+    );
+    expect(stateFor("A").refreshTurnIds["101"]).toMatch(/^turn-/);
+  });
+
+  it("keeps generic refreshFailedRetry for non-governance 422 rejections", async () => {
+    mockGetQuery.mockRejectedValueOnce({
+      response: {
+        status: 422,
+        data: {
+          code: 422,
+          error_code: "research_dataset_not_found",
+          pre_dispatch: true,
+        },
+      },
+    });
+
+    await makeComposable().refreshMessage(1);
+
+    expect(elMessageErrorSpy).toHaveBeenCalledWith(
+      "Refresh failed, please try again"
+    );
+    expect(stateFor("A").refreshTurnIds).toEqual({});
+  });
+
+  it("suppresses governance error toast if user switched away during refresh", async () => {
+    const pending = deferred<ApiEnvelope<DecodedQueryData>>();
+    mockGetQuery.mockReturnValueOnce(pending.promise);
+
+    const promise = makeComposable().refreshMessage(1);
+    currentChatId.value = "B";
+    pending.reject({
+      response: {
+        status: 406,
+        data: {
+          error_code: "unsupported_delivery_contract",
+          pre_dispatch: true,
+        },
+      },
+    });
+    await promise;
+
+    expect(elMessageErrorSpy).not.toHaveBeenCalled();
+    expect(stateFor("A").refreshTurnIds).toEqual({});
   });
 });

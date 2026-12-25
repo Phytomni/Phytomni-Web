@@ -111,7 +111,41 @@ func queryErrorStatus(err error) (int, string) {
 	return http.StatusInternalServerError, "request failed"
 }
 
-var unsafeBotErrorTextPattern = regexp.MustCompile(`(?i)(?:https?://|obs://|/obs/|\bbearer\s+\S+|\b(?:password|passwd|api[_-]?key|secret|token)\s*[:=]|(?:^|[\s(=])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+)`)
+var unsafeBotErrorTextPattern = regexp.MustCompile(`(?i)(?:https?://|obs://|/obs/|\bbearer\s+\S+|\b(?:password|passwd|api[_-]?key|secret|token)\s*[:=]|(?:^|[\s(=])/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+|\b(?:traceback|stack\s*trace|goroutine\s+\d+|panic:)|\b[a-z]:[\\/])`)
+
+// safeDeliveryGovernanceErrorCode returns the canonical allowlisted machine
+// error_code for Bot HTTP 406/422 delivery governance rejections, or "" for
+// any unknown, mismatched, or non-governance code so raw upstream codes never
+// cross the public gateway boundary.
+func safeDeliveryGovernanceErrorCode(status int, rawCode string) string {
+	code := strings.ToLower(strings.TrimSpace(rawCode))
+	switch status {
+	case http.StatusNotAcceptable:
+		if code == "unsupported_delivery_contract" {
+			return code
+		}
+	case http.StatusUnprocessableEntity:
+		switch code {
+		case "forbidden_private_field",
+			"delivery_control_conflict",
+			"delivery_control_clarification_required",
+			"unsupported_delivery_control":
+			return code
+		}
+	}
+	return ""
+}
+
+func queryGovernanceErrorCode(status int, err error) string {
+	if status != http.StatusNotAcceptable && status != http.StatusUnprocessableEntity {
+		return ""
+	}
+	var botAPIError *rxBot.APIError
+	if !errors.As(err, &botAPIError) || botAPIError == nil || botAPIError.Status != status {
+		return ""
+	}
+	return safeDeliveryGovernanceErrorCode(status, botAPIError.Code)
+}
 
 func safeDeliveryBotErrorMessage(apiErr *rxBot.APIError, fallback string) string {
 	if apiErr == nil {
@@ -174,7 +208,7 @@ func queryFailureLogFields(ctx *gin.Context, user any, err error, extra ...any) 
 	return append(fields, extra...)
 }
 
-func writeQueryError(ctx *gin.Context, status int, message string) {
+func writeQueryError(ctx *gin.Context, status int, message string, errorCode ...string) {
 	if status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusForbidden {
 		ctx.Header("X-Phyto-Dispatch-State", "not-started")
 		ctx.Header("Cache-Control", "no-store")
@@ -182,6 +216,11 @@ func writeQueryError(ctx *gin.Context, status int, message string) {
 	body := gin.H{"code": status, "message": message}
 	if status >= 400 && status < 500 && status != http.StatusUnauthorized && status != http.StatusForbidden {
 		body["pre_dispatch"] = true
+	}
+	if len(errorCode) > 0 {
+		if safeCode := safeDeliveryGovernanceErrorCode(status, errorCode[0]); safeCode != "" {
+			body["error_code"] = safeCode
+		}
 	}
 	if requestID := common.A2uiRequestID(ctx); requestID != "" {
 		body["request_id"] = requestID
@@ -861,7 +900,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 				} else {
 					// Pre-first-byte failure: no SSE headers were written, so a
 					// normal JSON error with the right Content-Type still ships.
-					writeQueryError(ctx, status, msg)
+					writeQueryError(ctx, status, msg, queryGovernanceErrorCode(status, serr))
 				}
 			}
 			return
@@ -883,7 +922,7 @@ func (ph *Handler) queryForSurface(ctx *gin.Context, surface api_service.QuerySu
 		} else {
 			rxLog.Sugar().Warnw("ApiQuery client error", queryFailureLogFields(ctx, name, err, "status", status)...)
 		}
-		writeQueryError(ctx, status, msg)
+		writeQueryError(ctx, status, msg, queryGovernanceErrorCode(status, err))
 		return
 	}
 	// QueryData carries the Web request id for client correlation. The service
