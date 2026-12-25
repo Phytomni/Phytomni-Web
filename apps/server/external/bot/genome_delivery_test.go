@@ -645,16 +645,46 @@ func TestGenomeDeliveryRejectsAntiConflationViolations(t *testing.T) {
 	}
 }
 
-func TestClientSendsDeliveryNegotiationHeadersAcrossTransports(t *testing.T) {
+func assertNoDeliveryNegotiationHeaders(t *testing.T, label string, hdr http.Header) {
+	t.Helper()
+	for _, name := range []string{
+		GenomeDeliveryContractHeader,
+		GenomeDeliveryConfirmedHeader,
+		GenomeDeliveryCapabilitiesHeader,
+	} {
+		if vals := hdr.Values(name); len(vals) > 0 {
+			t.Errorf("%s unexpectedly sent %s = %q", label, name, vals)
+		}
+	}
+}
+
+func assertConfirmedV2DeliveryNegotiationHeaders(t *testing.T, label string, hdr http.Header) {
+	t.Helper()
+	if got := hdr.Get(GenomeDeliveryContractHeader); got != GenomeDeliveryContractVersion {
+		t.Errorf("%s %s = %q, want %q", label, GenomeDeliveryContractHeader, got, GenomeDeliveryContractVersion)
+	}
+	if got := hdr.Get(GenomeDeliveryConfirmedHeader); got != "true" {
+		t.Errorf("%s %s = %q, want true", label, GenomeDeliveryConfirmedHeader, got)
+	}
+	if got := hdr.Get(GenomeDeliveryCapabilitiesHeader); got != GenomeDeliveryFullCapabilities {
+		t.Errorf("%s %s = %q, want %q", label, GenomeDeliveryCapabilitiesHeader, got, GenomeDeliveryFullCapabilities)
+	}
+}
+
+func TestClientSendsDeliveryNegotiationHeadersOnV2ExecutionRoutes(t *testing.T) {
 	t.Setenv("PHYTOMNI_BOT_SERVICE_TOKEN", "svc-test-token")
 
-	var captured []http.Header
+	type capturedReq struct {
+		path string
+		hdr  http.Header
+	}
+	var captured []capturedReq
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured = append(captured, r.Header.Clone())
+		captured = append(captured, capturedReq{path: r.URL.Path, hdr: r.Header.Clone()})
 		switch {
-		case r.URL.Path == "/v1/runs/run-1":
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/executions":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"run_id":"run-1","agent":"deep_genome","status":"running","result":{}}`))
+			_, _ = w.Write([]byte(`{"schema_version":2,"execution_id":"exec-1","run_id":"run-1","agent_slug":"deep_genome","status":"admitted","event_cursor":0,"supervisor_revision":1,"idempotent_replay":false}`))
 		case r.URL.Path == "/v2/executions/exec-1":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"schema_version":2,"execution_id":"exec-1","agent_slug":"deep_genome","status":"running","latest_seq":1,"output_revision":0,"output_offset":0,"operation_revision":0,"operations":[],"execution_stage":null,"tracking_health":"healthy","active_span_ids":[],"todo_declared":false,"todos":[],"results":[],"targets":[],"failed_work_unit_ids":[],"warnings":[],"input_required":null,"context_stage":null,"terminal":null}`))
@@ -672,8 +702,16 @@ func TestClientSendsDeliveryNegotiationHeadersAcrossTransports(t *testing.T) {
 	defer srv.Close()
 
 	client := newTestClient(srv.URL)
-	if _, err := client.GetRun(context.Background(), "run-1"); err != nil {
-		t.Fatalf("GetRun: %v", err)
+	if _, _, err := client.AdmitExecutionV2(context.Background(), ExecutionAdmissionRequestV2{
+		SchemaVersion:      ExecutionRuntimeSchemaV2,
+		OwnerRef:           "alice",
+		ExecutionID:        "exec-1",
+		FingerprintVersion: 1,
+		Fingerprint:        strings.Repeat("a", 64),
+		AgentSlug:          "deep_genome",
+		Arguments:          map[string]any{"query": "check"},
+	}); err != nil {
+		t.Fatalf("AdmitExecutionV2: %v", err)
 	}
 	if _, _, err := client.GetExecutionSnapshotV2(context.Background(), "alice", "exec-1"); err != nil {
 		t.Fatalf("GetExecutionSnapshotV2: %v", err)
@@ -694,19 +732,11 @@ func TestClientSendsDeliveryNegotiationHeadersAcrossTransports(t *testing.T) {
 	if len(captured) != 4 {
 		t.Fatalf("captured %d requests, want 4", len(captured))
 	}
-	for i, hdr := range captured {
-		if got := hdr.Get(GenomeDeliveryContractHeader); got != GenomeDeliveryContractVersion {
-			t.Errorf("req[%d] %s = %q, want %q", i, GenomeDeliveryContractHeader, got, GenomeDeliveryContractVersion)
-		}
-		if got := hdr.Get(GenomeDeliveryConfirmedHeader); got != "true" {
-			t.Errorf("req[%d] %s = %q, want true", i, GenomeDeliveryConfirmedHeader, got)
-		}
-		if got := hdr.Get(GenomeDeliveryCapabilitiesHeader); got != GenomeDeliveryFullCapabilities {
-			t.Errorf("req[%d] %s = %q, want %q", i, GenomeDeliveryCapabilitiesHeader, got, GenomeDeliveryFullCapabilities)
-		}
+	for _, req := range captured {
+		assertConfirmedV2DeliveryNegotiationHeaders(t, req.path, req.hdr)
 	}
 
-	// Verify testable partial/legacy override.
+	// Verify testable partial/legacy override on V2 execution endpoints.
 	captured = nil
 	legacyClient := newTestClient(srv.URL)
 	legacyClient.deliveryNegotiation = &DeliveryContractNegotiation{
@@ -714,14 +744,134 @@ func TestClientSendsDeliveryNegotiationHeadersAcrossTransports(t *testing.T) {
 		Confirmed:       false,
 		Capabilities:    nil,
 	}
-	if _, err := legacyClient.GetRun(context.Background(), "run-1"); err != nil {
-		t.Fatalf("legacy GetRun: %v", err)
+	if _, _, err := legacyClient.GetExecutionSnapshotV2(context.Background(), "alice", "exec-1"); err != nil {
+		t.Fatalf("legacy GetExecutionSnapshotV2: %v", err)
 	}
 	if len(captured) != 1 ||
-		captured[0].Get(GenomeDeliveryContractHeader) != GenomeDeliveryLegacyVersion ||
-		captured[0].Get(GenomeDeliveryConfirmedHeader) != "false" ||
-		captured[0].Get(GenomeDeliveryCapabilitiesHeader) != "none" {
+		captured[0].hdr.Get(GenomeDeliveryContractHeader) != GenomeDeliveryLegacyVersion ||
+		captured[0].hdr.Get(GenomeDeliveryConfirmedHeader) != "false" ||
+		captured[0].hdr.Get(GenomeDeliveryCapabilitiesHeader) != "none" {
 		t.Fatalf("unexpected legacy headers: %#v", captured)
+	}
+
+	// Verify OmitHeaders suppresses delivery negotiation headers on V2 endpoints.
+	captured = nil
+	omittedClient := newTestClient(srv.URL)
+	omittedClient.deliveryNegotiation = &DeliveryContractNegotiation{OmitHeaders: true}
+	if _, _, err := omittedClient.GetExecutionSnapshotV2(context.Background(), "alice", "exec-1"); err != nil {
+		t.Fatalf("omitted GetExecutionSnapshotV2: %v", err)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("captured %d omitted requests, want 1", len(captured))
+	}
+	assertNoDeliveryNegotiationHeaders(t, "omitted "+captured[0].path, captured[0].hdr)
+}
+
+func TestClientOmitsDeliveryNegotiationHeadersOnV1Routes(t *testing.T) {
+	type capturedReq struct {
+		method string
+		path   string
+		hdr    http.Header
+	}
+	var captured []capturedReq
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured = append(captured, capturedReq{method: r.Method, path: r.URL.Path, hdr: r.Header.Clone()})
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/chat/completions":
+			var req ChatCompletionRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err == nil && req.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("data: [DONE]\n\n"))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"chat-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run-1/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = w.Write([]byte(": heartbeat\n\n"))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/agents/deep_genome/runs":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"run_id":"run-1","agent":"deep_genome","status":"running","result":{}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/query/route":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"run_id":"run-1","agent":"deep_genome","status":"running","result":{}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run-1":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"run_id":"run-1","agent":"deep_genome","status":"running","result":{}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/run-1/cancel":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"run_id":"run-1","agent":"deep_genome","status":"cancelled","result":{}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/runs/run-1/delivery/retry":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"schema_version":1,"required":true,"status":"pending","revision":2,"inventory_digest":"` + testArchiveDigest + `","archive":null,"error_code":null,"retryable":false}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs/run-1/logs":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"run_id":"run-1","logs":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/agents":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/claim-evidence/art-1":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="evidence.json"`)
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := newTestClient(srv.URL)
+	if _, err := client.ChatCompletion(context.Background(), ChatCompletionRequest{Model: "phytomni-chat"}); err != nil {
+		t.Fatalf("ChatCompletion: %v", err)
+	}
+	chatStream, _, err := client.ChatCompletionStreamWithMeta(context.Background(), ChatCompletionRequest{Model: "phytomni-chat"})
+	if err != nil {
+		t.Fatalf("ChatCompletionStreamWithMeta: %v", err)
+	}
+	_ = chatStream.Close()
+	runStream, _, err := client.RunStreamWithMeta(context.Background(), "run-1", 0)
+	if err != nil {
+		t.Fatalf("RunStreamWithMeta: %v", err)
+	}
+	_ = runStream.Close()
+	if _, err := client.InvokeAgent(context.Background(), "deep_genome", AgentRunRequest{}); err != nil {
+		t.Fatalf("InvokeAgent: %v", err)
+	}
+	if _, err := client.RouteQuery(context.Background(), RouteQueryRequest{}); err != nil {
+		t.Fatalf("RouteQuery: %v", err)
+	}
+	if _, err := client.ListRuns(context.Background(), "dlg-1"); err != nil {
+		t.Fatalf("ListRuns: %v", err)
+	}
+	if _, err := client.GetRun(context.Background(), "run-1"); err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if _, err := client.CancelRun(context.Background(), "run-1"); err != nil {
+		t.Fatalf("CancelRun: %v", err)
+	}
+	if _, err := client.RetryRunDelivery(context.Background(), "run-1"); err != nil {
+		t.Fatalf("RetryRunDelivery: %v", err)
+	}
+	if _, err := client.GetRunLogs(context.Background(), "run-1"); err != nil {
+		t.Fatalf("GetRunLogs: %v", err)
+	}
+	if _, err := client.GetAgents(context.Background()); err != nil {
+		t.Fatalf("GetAgents: %v", err)
+	}
+	artifactBody, _, _, err := client.OpenNonV2ClaimEvidenceArtifact(context.Background(), "art-1", ClaimEvidenceContentQuery{})
+	if err != nil {
+		t.Fatalf("OpenNonV2ClaimEvidenceArtifact: %v", err)
+	}
+	_ = artifactBody.Close()
+
+	if len(captured) != 12 {
+		t.Fatalf("captured %d V1 requests, want 12", len(captured))
+	}
+	for _, req := range captured {
+		assertNoDeliveryNegotiationHeaders(t, req.method+" "+req.path, req.hdr)
 	}
 }
 
@@ -736,7 +886,8 @@ func TestGetExecutionSnapshotV2DecodesAndValidatesDeliveryView(t *testing.T) {
 				t.Fatal(err)
 			}
 			body := `{"schema_version":2,"execution_id":"exec-dv","agent_slug":"deep_genome","status":"failed","latest_seq":3,"output_revision":1,"output_offset":10,"operation_revision":1,"operations":[],"execution_stage":null,"tracking_health":"healthy","active_span_ids":[],"todo_declared":false,"todos":[],"results":[],"targets":[],"failed_work_unit_ids":[],"warnings":[],"input_required":null,"context_stage":null,"terminal":{"status":"failed","event_id":"evt-3","result_revision":1},"delivery_view":` + string(dvBytes) + `}`
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertConfirmedV2DeliveryNegotiationHeaders(t, r.URL.Path, r.Header)
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write([]byte(body))
 			}))
@@ -772,26 +923,31 @@ func TestGetExecutionSnapshotV2DecodesAndValidatesDeliveryView(t *testing.T) {
 func TestRetryRunDeliveryAcceptsOptionalDeliveryViewAndKeepsStrictChecks(t *testing.T) {
 	fixtures := deliveryCaseFixtures()
 
-	t.Run("accepts v2 delivery_view alongside result_archive_v1", func(t *testing.T) {
-		dvBytes, err := json.Marshal(fixtures["partial_formal_with_late_supplement"])
-		if err != nil {
-			t.Fatal(err)
-		}
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if got := r.Header.Get(GenomeDeliveryContractHeader); got != GenomeDeliveryContractVersion {
-				t.Errorf("missing delivery contract header: %q", got)
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"schema_version":1,"required":true,"status":"pending","revision":2,"inventory_digest":"` + testArchiveDigest + `","archive":null,"error_code":null,"retryable":false,"delivery_view":` + string(dvBytes) + `}`))
-		}))
-		defer srv.Close()
+	t.Run("omits v2 negotiation headers on V1 retry route and accepts optional delivery_view", func(t *testing.T) {
+		for _, caseName := range []string{"unconfirmed_consumer_downgraded", "partial_formal_with_late_supplement"} {
+			t.Run(caseName, func(t *testing.T) {
+				dvBytes, err := json.Marshal(fixtures[caseName])
+				if err != nil {
+					t.Fatal(err)
+				}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost || r.URL.Path != "/v1/runs/run-1/delivery/retry" {
+						t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					}
+					assertNoDeliveryNegotiationHeaders(t, r.Method+" "+r.URL.Path, r.Header)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`{"schema_version":1,"required":true,"status":"pending","revision":2,"inventory_digest":"` + testArchiveDigest + `","archive":null,"error_code":null,"retryable":false,"delivery_view":` + string(dvBytes) + `}`))
+				}))
+				defer srv.Close()
 
-		got, err := newTestClient(srv.URL).RetryRunDelivery(context.Background(), "run-1")
-		if err != nil {
-			t.Fatalf("RetryRunDelivery with delivery_view failed: %v", err)
-		}
-		if got.Status != "pending" || got.Revision != 2 || got.DeliveryView == nil || got.DeliveryView.RunID != "run-partial-late-1" {
-			t.Fatalf("unexpected RetryRunDelivery result: %#v", got)
+				got, err := newTestClient(srv.URL).RetryRunDelivery(context.Background(), "run-1")
+				if err != nil {
+					t.Fatalf("RetryRunDelivery with delivery_view(%s) failed: %v", caseName, err)
+				}
+				if got.Status != "pending" || got.Revision != 2 || got.DeliveryView == nil || got.DeliveryView.RunID != fixtures[caseName].RunID {
+					t.Fatalf("unexpected RetryRunDelivery result: %#v", got)
+				}
+			})
 		}
 	})
 

@@ -27,7 +27,9 @@ const (
 )
 
 // DeliveryContractNegotiation configures outbound genome-delivery negotiation
-// headers on Client requests. Nil on Client defaults to full confirmed v2.
+// headers on /v2/executions/* Client requests. Nil on Client defaults to full
+// confirmed v2 on V2 execution endpoints; legacy /v1/* routes never send these
+// negotiation headers.
 type DeliveryContractNegotiation struct {
 	ContractVersion string
 	Confirmed       bool
@@ -462,7 +464,7 @@ func (v GenomeDeliveryView) MarshalJSON() ([]byte, error) {
 }
 
 // applyDeliveryContractHeaders attaches the full confirmed genome-delivery
-// 1.0.0 negotiation headers to an outbound Web→Bot HTTP request.
+// 1.0.0 negotiation headers to an outbound Web→Bot /v2/executions/* request.
 func applyDeliveryContractHeaders(req *http.Request) {
 	if req == nil {
 		return
