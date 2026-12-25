@@ -543,10 +543,15 @@ describe("ClaimEvidencePanel", () => {
         },
       });
       try {
-        await settleAsync();
-
         // Lazy summary loaded first; detail NOT requested before click.
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(1);
+          expect(
+            wrapper
+              .find('[data-testid="claim-inventory-item-claim-001"]')
+              .exists()
+          ).toBe(true);
+        });
         expect(String(fetchMock.mock.calls[0][0])).toContain("view=inventory");
 
         // Original citations denominator MUST stay 1/2 (abstract [1] wrong, body [2] right).
@@ -567,13 +572,24 @@ describe("ClaimEvidencePanel", () => {
         await wrapper
           .get('[data-testid="claim-inventory-item-claim-001"]')
           .trigger("click");
-        await settleAsync();
-        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await vi.waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(2);
+          expect(
+            wrapper.find('[data-testid="claim-detail-load-more"]').exists()
+          ).toBe(true);
+        });
         await wrapper
           .get('[data-testid="claim-detail-load-more"]')
           .trigger("click");
-        await settleAsync();
-        expect(fetchMock).toHaveBeenCalledTimes(3);
+        await vi.waitFor(() => {
+          expect(fetchMock).toHaveBeenCalledTimes(3);
+          expect(
+            wrapper.get('[data-testid="claim-detail-original"]').text()
+          ).toContain("doc-body-right");
+          expect(
+            wrapper.get('[data-testid="claim-supplement"]').text()
+          ).toContain("doc-supp-1");
+        });
 
         // Separate categories visible: original, same-round other, supplement, conflict, traceability.
         expect(
@@ -609,7 +625,11 @@ describe("ClaimEvidencePanel", () => {
         await wrapper
           .get('[data-testid="claim-evidence-download"]')
           .trigger("click");
-        await settleAsync();
+        await vi.waitFor(() => {
+          expect(
+            wrapper.get('[data-testid="claim-evidence-download-status"]').text()
+          ).toContain("Download verification failed");
+        });
         expect(saveAsMock).not.toHaveBeenCalled();
         expect(
           wrapper.get('[data-testid="claim-evidence-download-status"]').text()
@@ -620,11 +640,12 @@ describe("ClaimEvidencePanel", () => {
         await wrapper
           .get('[data-testid="claim-evidence-download"]')
           .trigger("click");
-        await settleAsync();
-        expect(saveAsMock).toHaveBeenCalledTimes(1);
-        expect(
-          wrapper.get('[data-testid="claim-evidence-download-status"]').text()
-        ).toContain("Download complete");
+        await vi.waitFor(() => {
+          expect(saveAsMock).toHaveBeenCalledTimes(1);
+          expect(
+            wrapper.get('[data-testid="claim-evidence-download-status"]').text()
+          ).toContain("Download complete");
+        });
 
         // E2 draft approval shows exact draft gap before approval and distinguishes approval from verification.
         const approval = wrapper.get('[data-testid="claim-draft-approval"]');
@@ -740,19 +761,20 @@ describe("ClaimEvidencePanel", () => {
         inventoryStatus: "complete",
       });
       try {
-        await settleAsync();
-        expect(
-          wrapper.get('[data-testid="claim-process-complete"]').text()
-        ).toContain("Check process complete");
-        expect(
-          wrapper.get('[data-testid="claim-original-unverified"]').text()
-        ).toContain("Original citation unverified");
-        expect(
-          wrapper.get('[data-testid="claim-d32-notice"]').text()
-        ).toContain("paywall_no_access");
-        expect(
-          wrapper.get('[data-testid="claim-original-citations"]').text()
-        ).toContain("0/1");
+        await vi.waitFor(() => {
+          expect(
+            wrapper.get('[data-testid="claim-process-complete"]').text()
+          ).toContain("Check process complete");
+          expect(
+            wrapper.get('[data-testid="claim-original-unverified"]').text()
+          ).toContain("Original citation unverified");
+          expect(
+            wrapper.get('[data-testid="claim-d32-notice"]').text()
+          ).toContain("paywall_no_access");
+          expect(
+            wrapper.get('[data-testid="claim-original-citations"]').text()
+          ).toContain("0/1");
+        });
       } finally {
         wrapper.unmount();
       }
@@ -887,15 +909,22 @@ describe("ClaimEvidencePanel", () => {
         inventoryStatus: "complete",
       });
       try {
-        await settleAsync();
+        await vi.waitFor(() => {
+          expect(
+            wrapper
+              .find('[data-testid="claim-inventory-item-claim-r1"]')
+              .exists()
+          ).toBe(true);
+        });
         revoked = true;
         await wrapper
           .get('[data-testid="claim-inventory-item-claim-r1"]')
           .trigger("click");
-        await settleAsync();
-        expect(
-          wrapper.get('[data-testid="claim-renewal-notice"]').text()
-        ).toContain("material_access_revoked");
+        await vi.waitFor(() => {
+          expect(
+            wrapper.get('[data-testid="claim-renewal-notice"]').text()
+          ).toContain("material_access_revoked");
+        });
         expect(
           fetchMock.mock.calls.some((call) =>
             String(call[0]).includes("view=renew")
@@ -1043,27 +1072,29 @@ describe("ClaimEvidencePanel", () => {
         evidenceRef: ref,
       });
       try {
-        await settleAsync();
-        expect(
-          wrapper.get('[data-testid="claim-process-complete"]').text()
-        ).toContain("Check process complete");
-        expect(
-          wrapper.get('[data-testid="claim-original-unverified"]').text()
-        ).toContain("Original citation unverified");
-        expect(
-          wrapper.get('[data-testid="claim-d32-notice"]').text()
-        ).toContain("paywall_no_access");
+        await vi.waitFor(() => {
+          expect(
+            wrapper.get('[data-testid="claim-process-complete"]').text()
+          ).toContain("Check process complete");
+          expect(
+            wrapper.get('[data-testid="claim-original-unverified"]').text()
+          ).toContain("Original citation unverified");
+          expect(
+            wrapper.get('[data-testid="claim-d32-notice"]').text()
+          ).toContain("paywall_no_access");
+        });
 
         await wrapper
           .get('[data-testid="claim-inventory-item-claim-refonly"]')
           .trigger("click");
-        await settleAsync();
-        expect(
-          wrapper.get('[data-testid="claim-unsupported"]').text()
-        ).toContain("Unsupported");
-        expect(
-          wrapper.get('[data-testid="claim-conflict-unloaded"]').exists()
-        ).toBe(true);
+        await vi.waitFor(() => {
+          expect(
+            wrapper.get('[data-testid="claim-unsupported"]').text()
+          ).toContain("Unsupported");
+          expect(
+            wrapper.get('[data-testid="claim-conflict-unloaded"]').exists()
+          ).toBe(true);
+        });
       } finally {
         wrapper.unmount();
       }
@@ -1092,17 +1123,18 @@ describe("ClaimEvidencePanel", () => {
         },
       });
       try {
-        await settleAsync();
-        expect(
-          partialWrapper
-            .get('[data-testid="claim-partial-inventory-notice"]')
-            .exists()
-        ).toBe(true);
-        expect(
-          partialWrapper
-            .get('[data-testid="claim-draft-verification-status"]')
-            .text()
-        ).toContain("Verifying");
+        await vi.waitFor(() => {
+          expect(
+            partialWrapper
+              .get('[data-testid="claim-partial-inventory-notice"]')
+              .exists()
+          ).toBe(true);
+          expect(
+            partialWrapper
+              .get('[data-testid="claim-draft-verification-status"]')
+              .text()
+          ).toContain("Verifying");
+        });
       } finally {
         partialWrapper.unmount();
       }
@@ -1122,10 +1154,11 @@ describe("ClaimEvidencePanel", () => {
         evidenceRef: nonV2Ref,
       });
       try {
-        await settleAsync();
-        expect(
-          nonV2Wrapper.get('[data-testid="claim-non-v2-notice"]').exists()
-        ).toBe(true);
+        await vi.waitFor(() => {
+          expect(
+            nonV2Wrapper.get('[data-testid="claim-non-v2-notice"]').exists()
+          ).toBe(true);
+        });
         expect(
           nonV2Wrapper.find('[data-testid="claim-evidence-download"]').exists()
         ).toBe(false);
@@ -1220,7 +1253,7 @@ describe("ClaimEvidencePanel", () => {
         next_cursor: null,
       });
 
-      globalThis.fetch = vi.fn(async (input: string | URL) => {
+      const fetchMock = vi.fn(async (input: string | URL) => {
         const url = String(input);
         if (url.includes("view=detail")) {
           return staleDetailPromise;
@@ -1235,23 +1268,33 @@ describe("ClaimEvidencePanel", () => {
             "X-Claim-Evidence-View-Id": targetRef.view_id,
           },
         });
-      }) as unknown as typeof fetch;
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
 
       const wrapper = mountPanel({
         accountScope: "acct-alice",
         chatId: "dlg-1",
         evidenceRef: ref1,
       });
-      await settleAsync();
-      expect(getClaimEvidenceCacheSize()).toBe(1);
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(getClaimEvidenceCacheSize()).toBe(1);
+        expect(
+          wrapper
+            .find('[data-testid="claim-inventory-item-claim-art-r1"]')
+            .exists()
+        ).toBe(true);
+      });
 
       // Start an in-flight detail fetch for ref1, then switch accountScope before it resolves.
       await wrapper
         .get('[data-testid="claim-inventory-item-claim-art-r1"]')
         .trigger("click");
       await wrapper.setProps({ accountScope: "acct-bob" });
-      await settleAsync();
-      expect(getClaimEvidenceCacheSize()).toBe(1);
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(getClaimEvidenceCacheSize()).toBe(1);
+      });
 
       // Resolve the stale response after switch -> must NOT overwrite UI or repopulate alice cache.
       resolveStaleDetail?.(
@@ -1272,12 +1315,16 @@ describe("ClaimEvidencePanel", () => {
 
       // Switch chatId and output_revision -> previous scope cleared each time.
       await wrapper.setProps({ chatId: "dlg-2" });
-      await settleAsync();
-      expect(getClaimEvidenceCacheSize()).toBe(1);
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(4);
+        expect(getClaimEvidenceCacheSize()).toBe(1);
+      });
       await wrapper.setProps({ evidenceRef: ref2 });
-      await settleAsync();
-      expect(getClaimEvidenceCacheSize()).toBe(1);
-      expect(wrapper.text()).toContain("Claim from art-r2");
+      await vi.waitFor(() => {
+        expect(fetchMock).toHaveBeenCalledTimes(5);
+        expect(getClaimEvidenceCacheSize()).toBe(1);
+        expect(wrapper.text()).toContain("Claim from art-r2");
+      });
 
       // Unmount clears the active scope's cache.
       wrapper.unmount();
@@ -1517,7 +1564,16 @@ describe("ClaimEvidencePanel", () => {
         evidenceRef: ref1,
       });
       try {
-        await settleAsync();
+        await vi.waitFor(() => {
+          expect(
+            wrapper.find('[data-testid="claim-inventory-load-more"]').exists()
+          ).toBe(true);
+          expect(
+            wrapper
+              .find('[data-testid="claim-inventory-item-claim-lane-1"]')
+              .exists()
+          ).toBe(true);
+        });
         // Start download, load more inventory, and load detail concurrently.
         await wrapper
           .get('[data-testid="claim-evidence-download"]')
@@ -1563,20 +1619,20 @@ describe("ClaimEvidencePanel", () => {
             },
           })
         );
-        await settleAsync();
-
-        expect(saveAsMock).toHaveBeenCalledTimes(1);
-        expect(
-          wrapper.get('[data-testid="claim-evidence-download-status"]').text()
-        ).toContain("Download complete");
-        expect(
-          wrapper
-            .find('[data-testid="claim-inventory-item-claim-lane-2"]')
-            .exists()
-        ).toBe(true);
-        expect(
-          wrapper.get('[data-testid="claim-unsupported"]').text()
-        ).toContain("Unsupported");
+        await vi.waitFor(() => {
+          expect(saveAsMock).toHaveBeenCalledTimes(1);
+          expect(
+            wrapper.get('[data-testid="claim-evidence-download-status"]').text()
+          ).toContain("Download complete");
+          expect(
+            wrapper
+              .find('[data-testid="claim-inventory-item-claim-lane-2"]')
+              .exists()
+          ).toBe(true);
+          expect(
+            wrapper.get('[data-testid="claim-unsupported"]').text()
+          ).toContain("Unsupported");
+        });
 
         // Late 403 from previous scope MUST NOT clear the new scope's cache.
         rejectOldDetailWith403 = true;
@@ -1584,8 +1640,10 @@ describe("ClaimEvidencePanel", () => {
           .get('[data-testid="claim-inventory-item-claim-lane-2"]')
           .trigger("click");
         await wrapper.setProps({ accountScope: "acct-bob", evidenceRef: ref2 });
-        await settleAsync();
-        expect(getClaimEvidenceCacheSize()).toBe(1);
+        await vi.waitFor(() => {
+          expect(getClaimEvidenceCacheSize()).toBe(1);
+          expect(wrapper.text()).toContain("Ref two claim.");
+        });
         resolveOld403?.(new Response("forbidden", { status: 403 }));
         await settleAsync();
         expect(getClaimEvidenceCacheSize()).toBe(1);
