@@ -69,7 +69,10 @@ publication (`R6`):
    separating `full_hard_isolated` (strictly `unverified` and disallowed until
    platform hard isolation is proven) from `three_repo_enforced` (pinning the
    empirical probe SHA-256
-   `06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06`, explicit
-   residual risks, and pending consumer/release sign-offs). Under
+   `06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06`, the live
+   representative acceptance SHA-256
+   `5bff8556640ce7a4ae9e134c7dd57114c1cb6fcd46e4c98da575c99152512cef`,
+   acknowledged residual risks, and signed `web_consumer`,
+   `manuscript_consumer`, and `release_owner` approvals). Under
    `three_repo_enforced`, `a20_hard_isolation_status` must always remain
    `unverified` and `full_hard_isolated_release_allowed` must remain `false`.

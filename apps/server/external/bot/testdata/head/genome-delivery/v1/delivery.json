@@ -5,8 +5,8 @@
   "legacy_contract_version": "0",
   "evidence_scope": "synthetic_bot_local_shape",
   "sign_off_status": {
-    "web_consumer": "pending_signoff",
-    "manuscript_consumer": "pending_signoff",
+    "web_consumer": "signed",
+    "manuscript_consumer": "signed",
     "platform_enforcement": "unverified",
     "release_owner": "pending_signoff"
   },
@@ -30,21 +30,27 @@
     },
     "three_repo_enforced": {
       "a20_hard_isolation_status": "unverified",
-      "a20_three_repo_delivery_status": "unverified",
+      "a20_three_repo_delivery_status": "verified",
       "full_hard_isolated_release_allowed": false,
-      "three_repo_release_allowed": false,
+      "three_repo_release_allowed": true,
       "platform_enforcement": "empirically_probed_partial",
       "empirical_probe_digest": "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06",
+      "live_acceptance_digest": "5bff8556640ce7a4ae9e134c7dd57114c1cb6fcd46e4c98da575c99152512cef",
       "continuation_strategy": "fresh_start_artifact_seeded",
       "analysis_time_unit": "minutes",
       "stop_reserve_seconds_min": 60,
-      "residual_risks_acknowledged": false,
+      "residual_risks_acknowledged": true,
       "residual_risks": [
         "logical_subdir_shared_pvc",
         "unsupported_frozen_ga_load_round",
         "platform_backfill_10s_window",
         "pfs_no_worm"
       ],
+      "sign_off_status": {
+        "web_consumer": "signed",
+        "manuscript_consumer": "signed",
+        "release_owner": "signed"
+      },
       "requires_signoffs": [
         "web_consumer",
         "manuscript_consumer",

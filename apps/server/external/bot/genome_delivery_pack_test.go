@@ -15,14 +15,15 @@ import (
 )
 
 const (
-	genomeDeliveryPackRel       = "testdata/head/genome-delivery/v1"
-	genomeDeliveryLockRel       = "testdata/head/genome-delivery-v1.lock.json"
-	genomeDeliverySourceRel     = "testdata/head/genome-delivery-v1.SOURCE"
-	genomeDeliveryPinnedRepo    = "Phytomni-Bot"
-	genomeDeliveryPinnedPath    = "docs/contracts/genome-delivery/v1"
-	genomeDeliveryPinnedDefSHA  = "356abc903b112835746f3b1d76b172eda11bc482"
-	genomeDeliveryPinnedHashSHA = "77d0d03bb08fe50ac46bd173ebd66bbd7dc226d2e69105cef4c2aec822021998"
-	genomeDeliveryProbeDigest   = "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06"
+	genomeDeliveryPackRel            = "testdata/head/genome-delivery/v1"
+	genomeDeliveryLockRel            = "testdata/head/genome-delivery-v1.lock.json"
+	genomeDeliverySourceRel          = "testdata/head/genome-delivery-v1.SOURCE"
+	genomeDeliveryPinnedRepo         = "Phytomni-Bot"
+	genomeDeliveryPinnedPath         = "docs/contracts/genome-delivery/v1"
+	genomeDeliveryPinnedDefSHA       = "6e101fed2e440a1e54badf4f6257000bbbdcdf3e"
+	genomeDeliveryPinnedHashSHA      = "bdf3daeae19ba60351b42d52dfa830db3b9bbeed3c4e5ab7191860e0befd2959"
+	genomeDeliveryProbeDigest        = "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06"
+	genomeDeliveryLiveAcceptanceHash = "5bff8556640ce7a4ae9e134c7dd57114c1cb6fcd46e4c98da575c99152512cef"
 )
 
 type genomeDeliveryLockFile struct {
@@ -121,18 +122,20 @@ func TestGenomeDeliveryVendoredPackDeploymentProfilesContract(t *testing.T) {
 				RequiresSignoffs               []string `json:"requires_signoffs"`
 			} `json:"full_hard_isolated"`
 			ThreeRepoEnforced struct {
-				A20HardIsolationStatus         string   `json:"a20_hard_isolation_status"`
-				A20ThreeRepoDeliveryStatus     string   `json:"a20_three_repo_delivery_status"`
-				FullHardIsolatedReleaseAllowed bool     `json:"full_hard_isolated_release_allowed"`
-				ThreeRepoReleaseAllowed        bool     `json:"three_repo_release_allowed"`
-				PlatformEnforcement            string   `json:"platform_enforcement"`
-				EmpiricalProbeDigest           string   `json:"empirical_probe_digest"`
-				ContinuationStrategy           string   `json:"continuation_strategy"`
-				AnalysisTimeUnit               string   `json:"analysis_time_unit"`
-				StopReserveSecondsMin          int      `json:"stop_reserve_seconds_min"`
-				ResidualRisksAcknowledged      bool     `json:"residual_risks_acknowledged"`
-				ResidualRisks                  []string `json:"residual_risks"`
-				RequiresSignoffs               []string `json:"requires_signoffs"`
+				A20HardIsolationStatus         string            `json:"a20_hard_isolation_status"`
+				A20ThreeRepoDeliveryStatus     string            `json:"a20_three_repo_delivery_status"`
+				FullHardIsolatedReleaseAllowed bool              `json:"full_hard_isolated_release_allowed"`
+				ThreeRepoReleaseAllowed        bool              `json:"three_repo_release_allowed"`
+				PlatformEnforcement            string            `json:"platform_enforcement"`
+				EmpiricalProbeDigest           string            `json:"empirical_probe_digest"`
+				LiveAcceptanceDigest           string            `json:"live_acceptance_digest"`
+				ContinuationStrategy           string            `json:"continuation_strategy"`
+				AnalysisTimeUnit               string            `json:"analysis_time_unit"`
+				StopReserveSecondsMin          int               `json:"stop_reserve_seconds_min"`
+				ResidualRisksAcknowledged      bool              `json:"residual_risks_acknowledged"`
+				ResidualRisks                  []string          `json:"residual_risks"`
+				SignOffStatus                  map[string]string `json:"sign_off_status"`
+				RequiresSignoffs               []string          `json:"requires_signoffs"`
 			} `json:"three_repo_enforced"`
 		} `json:"deployment_profiles"`
 	}
@@ -141,8 +144,8 @@ func TestGenomeDeliveryVendoredPackDeploymentProfilesContract(t *testing.T) {
 	}
 
 	if doc.SignOffStatus.PlatformEnforcement != "unverified" ||
-		doc.SignOffStatus.WebConsumer != "pending_signoff" ||
-		doc.SignOffStatus.ManuscriptConsumer != "pending_signoff" ||
+		doc.SignOffStatus.WebConsumer != "signed" ||
+		doc.SignOffStatus.ManuscriptConsumer != "signed" ||
 		doc.SignOffStatus.ReleaseOwner != "pending_signoff" {
 		t.Fatalf("sign_off_status drifted: %+v", doc.SignOffStatus)
 	}
@@ -165,19 +168,27 @@ func TestGenomeDeliveryVendoredPackDeploymentProfilesContract(t *testing.T) {
 		t.Fatalf("full_hard_isolated requires_signoffs = %v", dp.FullHardIsolated.RequiresSignoffs)
 	}
 
-	// three_repo_enforced pins the empirical probe digest and never falsifies hard isolation.
+	// three_repo_enforced pins the empirical probe and live acceptance digests,
+	// records three-party signoff, and never falsifies hard isolation.
 	tr := dp.ThreeRepoEnforced
 	if tr.A20HardIsolationStatus != "unverified" ||
-		tr.A20ThreeRepoDeliveryStatus != "unverified" ||
+		tr.A20ThreeRepoDeliveryStatus != "verified" ||
 		tr.FullHardIsolatedReleaseAllowed ||
-		tr.ThreeRepoReleaseAllowed ||
+		!tr.ThreeRepoReleaseAllowed ||
 		tr.PlatformEnforcement != "empirically_probed_partial" ||
 		tr.EmpiricalProbeDigest != genomeDeliveryProbeDigest ||
+		tr.LiveAcceptanceDigest != genomeDeliveryLiveAcceptanceHash ||
 		tr.ContinuationStrategy != "fresh_start_artifact_seeded" ||
 		tr.AnalysisTimeUnit != "minutes" ||
 		tr.StopReserveSecondsMin != 60 ||
-		tr.ResidualRisksAcknowledged {
+		!tr.ResidualRisksAcknowledged {
 		t.Fatalf("three_repo_enforced contract drifted: %+v", tr)
+	}
+	if tr.SignOffStatus["web_consumer"] != "signed" ||
+		tr.SignOffStatus["manuscript_consumer"] != "signed" ||
+		tr.SignOffStatus["release_owner"] != "signed" ||
+		len(tr.SignOffStatus) != 3 {
+		t.Fatalf("three_repo_enforced sign_off_status drifted: %+v", tr.SignOffStatus)
 	}
 	if strings.Join(tr.RequiresSignoffs, ",") != "web_consumer,manuscript_consumer,release_owner" {
 		t.Fatalf("three_repo_enforced requires_signoffs = %v", tr.RequiresSignoffs)

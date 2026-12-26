@@ -15,11 +15,13 @@ const HEAD_DIR = resolve(
 const PACK_DIR = resolve(HEAD_DIR, "genome-delivery/v1");
 const LOCK_PATH = resolve(HEAD_DIR, "genome-delivery-v1.lock.json");
 const SOURCE_PATH = resolve(HEAD_DIR, "genome-delivery-v1.SOURCE");
-const PINNED_DEF_SHA = "356abc903b112835746f3b1d76b172eda11bc482";
+const PINNED_DEF_SHA = "6e101fed2e440a1e54badf4f6257000bbbdcdf3e";
 const PINNED_MANIFEST_SHA256 =
-  "77d0d03bb08fe50ac46bd173ebd66bbd7dc226d2e69105cef4c2aec822021998";
+  "bdf3daeae19ba60351b42d52dfa830db3b9bbeed3c4e5ab7191860e0befd2959";
 const PINNED_EMPIRICAL_PROBE_DIGEST =
   "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06";
+const PINNED_LIVE_ACCEPTANCE_DIGEST =
+  "5bff8556640ce7a4ae9e134c7dd57114c1cb6fcd46e4c98da575c99152512cef";
 
 function sha256Hex(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
@@ -94,11 +96,13 @@ describe("vendored genome-delivery/v1 contract pack", () => {
           three_repo_release_allowed: boolean;
           platform_enforcement: string;
           empirical_probe_digest: string;
+          live_acceptance_digest: string;
           continuation_strategy: string;
           analysis_time_unit: string;
           stop_reserve_seconds_min: number;
           residual_risks_acknowledged: boolean;
           residual_risks: string[];
+          sign_off_status: Record<string, string>;
           requires_signoffs: string[];
         };
       };
@@ -112,8 +116,8 @@ describe("vendored genome-delivery/v1 contract pack", () => {
     }
 
     expect(doc.sign_off_status).toEqual({
-      web_consumer: "pending_signoff",
-      manuscript_consumer: "pending_signoff",
+      web_consumer: "signed",
+      manuscript_consumer: "signed",
       platform_enforcement: "unverified",
       release_owner: "pending_signoff",
     });
@@ -139,20 +143,29 @@ describe("vendored genome-delivery/v1 contract pack", () => {
       ],
     });
 
-    // three_repo_enforced pins the Phase 1 probe digest and never falsifies hard isolation.
+    // three_repo_enforced pins probe and live acceptance digests, records
+    // three-party signoff, and never falsifies hard isolation.
     const threeRepo = profiles.three_repo_enforced;
     expect(threeRepo.a20_hard_isolation_status).toBe("unverified");
-    expect(threeRepo.a20_three_repo_delivery_status).toBe("unverified");
+    expect(threeRepo.a20_three_repo_delivery_status).toBe("verified");
     expect(threeRepo.full_hard_isolated_release_allowed).toBe(false);
-    expect(threeRepo.three_repo_release_allowed).toBe(false);
+    expect(threeRepo.three_repo_release_allowed).toBe(true);
     expect(threeRepo.platform_enforcement).toBe("empirically_probed_partial");
     expect(threeRepo.empirical_probe_digest).toBe(
       PINNED_EMPIRICAL_PROBE_DIGEST
     );
+    expect(threeRepo.live_acceptance_digest).toBe(
+      PINNED_LIVE_ACCEPTANCE_DIGEST
+    );
     expect(threeRepo.continuation_strategy).toBe("fresh_start_artifact_seeded");
     expect(threeRepo.analysis_time_unit).toBe("minutes");
     expect(threeRepo.stop_reserve_seconds_min).toBe(60);
-    expect(threeRepo.residual_risks_acknowledged).toBe(false);
+    expect(threeRepo.residual_risks_acknowledged).toBe(true);
+    expect(threeRepo.sign_off_status).toEqual({
+      web_consumer: "signed",
+      manuscript_consumer: "signed",
+      release_owner: "signed",
+    });
     expect(threeRepo.requires_signoffs).toEqual([
       "web_consumer",
       "manuscript_consumer",
