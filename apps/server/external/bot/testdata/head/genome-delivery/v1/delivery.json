@@ -10,6 +10,48 @@
     "platform_enforcement": "unverified",
     "release_owner": "pending_signoff"
   },
+  "deployment_profiles": {
+    "default_profile": "legacy",
+    "supported_profiles": [
+      "legacy",
+      "three_repo_enforced",
+      "full_hard_isolated"
+    ],
+    "full_hard_isolated": {
+      "a20_hard_isolation_status": "unverified",
+      "platform_enforcement": "unverified",
+      "full_hard_isolated_release_allowed": false,
+      "requires_signoffs": [
+        "web_consumer",
+        "manuscript_consumer",
+        "ops_owner",
+        "platform_owner"
+      ]
+    },
+    "three_repo_enforced": {
+      "a20_hard_isolation_status": "unverified",
+      "a20_three_repo_delivery_status": "unverified",
+      "full_hard_isolated_release_allowed": false,
+      "three_repo_release_allowed": false,
+      "platform_enforcement": "empirically_probed_partial",
+      "empirical_probe_digest": "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06",
+      "continuation_strategy": "fresh_start_artifact_seeded",
+      "analysis_time_unit": "minutes",
+      "stop_reserve_seconds_min": 60,
+      "residual_risks_acknowledged": false,
+      "residual_risks": [
+        "logical_subdir_shared_pvc",
+        "unsupported_frozen_ga_load_round",
+        "platform_backfill_10s_window",
+        "pfs_no_worm"
+      ],
+      "requires_signoffs": [
+        "web_consumer",
+        "manuscript_consumer",
+        "release_owner"
+      ]
+    }
+  },
   "negotiation_headers": {
     "contract_version_header": "X-Phyto-Delivery-Contract",
     "confirmed_compatible_header": "X-Phyto-Delivery-Confirmed",

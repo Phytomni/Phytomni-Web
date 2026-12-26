@@ -21,16 +21,21 @@ const (
 	GenomeDeliveryModeV2             = "v2"
 	GenomeDeliveryModeLegacyReadonly = "legacy_readonly"
 
+	GenomeDeliveryDeploymentProfileThreeRepoEnforced = "three_repo_enforced"
+	GenomeDeliveryDeploymentProfileFullHardIsolated  = "full_hard_isolated"
+
 	GenomeDeliveryContractHeader     = "X-Phyto-Delivery-Contract"
 	GenomeDeliveryConfirmedHeader    = "X-Phyto-Delivery-Confirmed"
 	GenomeDeliveryCapabilitiesHeader = "X-Phyto-Delivery-Capabilities"
 
 	GenomeDeliveryFullCapabilities = "supports_correction_invalidation,supports_independent_axes,supports_late_delivery_link,supports_separated_groups"
 
-	maxDeliveryReferenceIDs  = 64
-	maxDeliveryIdentifierLen = 128
-	maxDeliveryStopReasonLen = 512
-	maxDeliveryControlsBytes = 16 * 1024
+	maxDeliveryReferenceIDs    = 64
+	maxDeliveryIdentifierLen   = 128
+	maxDeliveryStopReasonLen   = 512
+	maxDeliveryResidualRisks   = 32
+	maxDeliveryResidualRiskLen = 256
+	maxDeliveryControlsBytes   = 16 * 1024
 )
 
 var (
@@ -162,6 +167,11 @@ var genomeDeliveryControlSources = stringSet([]string{
 	"natural_language",
 })
 
+var genomeDeliveryDeploymentProfiles = stringSet([]string{
+	GenomeDeliveryDeploymentProfileThreeRepoEnforced,
+	GenomeDeliveryDeploymentProfileFullHardIsolated,
+})
+
 var genomeDeliveryLegacyReadonlyKeys = stringSet([]string{
 	"contract_version",
 	"contract_mode",
@@ -216,6 +226,8 @@ var genomeDeliveryV2Keys = stringSet([]string{
 	"can_download",
 	"control_intents",
 	"rejection_reasons",
+	"deployment_profile",
+	"residual_risks",
 })
 
 // GenomeDeliveryAxes carries the six independent outcome axes without conflation.
@@ -343,6 +355,8 @@ type GenomeDeliveryView struct {
 	CanDownload                bool                            `json:"can_download,omitempty"`
 	ControlIntents             []GenomeDeliveryControlIntent   `json:"control_intents,omitempty"`
 	RejectionReasons           []string                        `json:"rejection_reasons"`
+	DeploymentProfile          string                          `json:"deployment_profile,omitempty"`
+	ResidualRisks              []string                        `json:"residual_risks,omitempty"`
 }
 
 func nonNilStrings(values []string) []string {
@@ -485,6 +499,8 @@ func (v GenomeDeliveryView) MarshalJSON() ([]byte, error) {
 		CanDownload                bool                           `json:"can_download"`
 		ControlIntents             []GenomeDeliveryControlIntent  `json:"control_intents"`
 		RejectionReasons           []string                       `json:"rejection_reasons"`
+		DeploymentProfile          string                         `json:"deployment_profile,omitempty"`
+		ResidualRisks              []string                       `json:"residual_risks,omitempty"`
 	}
 	return json.Marshal(v2Wire{
 		ContractName:               v.ContractName,
@@ -527,6 +543,8 @@ func (v GenomeDeliveryView) MarshalJSON() ([]byte, error) {
 		CanDownload:                v.CanDownload,
 		ControlIntents:             normalizedControlIntents(v.ControlIntents),
 		RejectionReasons:           nonNilStrings(v.RejectionReasons),
+		DeploymentProfile:          v.DeploymentProfile,
+		ResidualRisks:              v.ResidualRisks,
 	})
 }
 
@@ -703,8 +721,86 @@ func ValidateRawGenomeDeliveryView(raw json.RawMessage) error {
 				return fmt.Errorf("delivery_view: missing v2 field %q", required)
 			}
 		}
+		if err := validateRawOptionalDeploymentMetadata(trimmed, topLevelKeys); err != nil {
+			return err
+		}
 	default:
 		return errors.New("delivery_view: unsupported contract_mode")
+	}
+	return nil
+}
+
+func validateGenomeDeliveryResidualRisks(risks []string) error {
+	if len(risks) > maxDeliveryResidualRisks {
+		return errors.New("delivery_view: residual_risks exceeds limit")
+	}
+	for _, risk := range risks {
+		cleaned := strings.TrimSpace(risk)
+		if cleaned == "" ||
+			utf8.RuneCountInString(cleaned) > maxDeliveryResidualRiskLen ||
+			strings.ContainsAny(risk, "\x00\r\n\t") {
+			return errors.New("delivery_view: invalid residual_risks entry")
+		}
+		if MentionsForbiddenGenomeDeliveryKey(risk) {
+			return fmt.Errorf("%w: residual_risks entry references forbidden key", ErrDeliveryForbiddenPrivateField)
+		}
+	}
+	return nil
+}
+
+func validateRawOptionalDeploymentMetadata(trimmed []byte, topLevelKeys map[string]struct{}) error {
+	_, hasProfile := topLevelKeys["deployment_profile"]
+	_, hasRisks := topLevelKeys["residual_risks"]
+	if !hasProfile && !hasRisks {
+		return nil
+	}
+	var optional struct {
+		DeploymentProfile json.RawMessage `json:"deployment_profile"`
+		ResidualRisks     json.RawMessage `json:"residual_risks"`
+	}
+	if err := json.Unmarshal(trimmed, &optional); err != nil {
+		return errors.New("delivery_view: invalid deployment metadata")
+	}
+	if hasProfile {
+		rawProfile := bytes.TrimSpace(optional.DeploymentProfile)
+		if len(rawProfile) == 0 || rawProfile[0] != '"' {
+			return errors.New("delivery_view: invalid deployment_profile")
+		}
+		var profile string
+		if err := json.Unmarshal(rawProfile, &profile); err != nil {
+			return errors.New("delivery_view: invalid deployment_profile")
+		}
+		if _, ok := genomeDeliveryDeploymentProfiles[profile]; !ok {
+			return errors.New("delivery_view: invalid deployment_profile")
+		}
+	}
+	if hasRisks {
+		rawRisks := bytes.TrimSpace(optional.ResidualRisks)
+		if len(rawRisks) == 0 || rawRisks[0] != '[' {
+			return errors.New("delivery_view: invalid residual_risks")
+		}
+		var rawItems []json.RawMessage
+		if err := json.Unmarshal(rawRisks, &rawItems); err != nil {
+			return errors.New("delivery_view: invalid residual_risks")
+		}
+		if len(rawItems) > maxDeliveryResidualRisks {
+			return errors.New("delivery_view: residual_risks exceeds limit")
+		}
+		risks := make([]string, 0, len(rawItems))
+		for _, item := range rawItems {
+			trimmedItem := bytes.TrimSpace(item)
+			if len(trimmedItem) == 0 || trimmedItem[0] != '"' {
+				return errors.New("delivery_view: invalid residual_risks entry")
+			}
+			var decoded string
+			if err := json.Unmarshal(trimmedItem, &decoded); err != nil {
+				return errors.New("delivery_view: invalid residual_risks entry")
+			}
+			risks = append(risks, decoded)
+		}
+		if err := validateGenomeDeliveryResidualRisks(risks); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -772,7 +868,8 @@ func ValidateGenomeDeliveryView(dv *GenomeDeliveryView) error {
 		if dv.Axes != nil || dv.ReproductionDiff != nil ||
 			len(dv.Files) > 0 || len(dv.FormalFiles) > 0 ||
 			len(dv.FormalGroups) > 0 || len(dv.Supplements) > 0 ||
-			len(dv.Candidates) > 0 || len(dv.ControlIntents) > 0 {
+			len(dv.Candidates) > 0 || len(dv.ControlIntents) > 0 ||
+			strings.TrimSpace(dv.DeploymentProfile) != "" || len(dv.ResidualRisks) > 0 {
 			return errors.New("delivery_view: legacy_readonly must not carry v2 fields")
 		}
 		return nil
@@ -863,7 +960,8 @@ func ValidateGenomeDeliveryView(dv *GenomeDeliveryView) error {
 			if dv.Authorized || dv.AccessScope != "denied" ||
 				len(dv.Files) > 0 || len(dv.FormalFiles) > 0 ||
 				len(dv.FormalGroups) > 0 || len(dv.Supplements) > 0 ||
-				len(dv.Candidates) > 0 || dv.CanControl || dv.CanDownload {
+				len(dv.Candidates) > 0 || dv.CanControl || dv.CanDownload ||
+				dv.DeploymentProfile != "" || len(dv.ResidualRisks) > 0 {
 				return errors.New("delivery_view: denied scope leaked files, candidates, or capabilities")
 			}
 		}
@@ -884,6 +982,16 @@ func ValidateGenomeDeliveryView(dv *GenomeDeliveryView) error {
 			}
 			if _, ok := genomeDeliveryControlSources[intent.Source]; !ok {
 				return errors.New("delivery_view: invalid control_intent source")
+			}
+		}
+		if dv.DeploymentProfile != "" {
+			if _, ok := genomeDeliveryDeploymentProfiles[dv.DeploymentProfile]; !ok {
+				return errors.New("delivery_view: invalid deployment_profile")
+			}
+		}
+		if len(dv.ResidualRisks) > 0 {
+			if err := validateGenomeDeliveryResidualRisks(dv.ResidualRisks); err != nil {
+				return err
 			}
 		}
 		return nil

@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   GENOME_DELIVERY_FORBIDDEN_PRIVATE_KEYS,
   decodeGenomeDeliveryView,
+  mentionsForbiddenGenomeDeliveryKey,
 } from "@/utils/genome-delivery";
 
 const HEAD_DIR = resolve(
@@ -14,9 +15,11 @@ const HEAD_DIR = resolve(
 const PACK_DIR = resolve(HEAD_DIR, "genome-delivery/v1");
 const LOCK_PATH = resolve(HEAD_DIR, "genome-delivery-v1.lock.json");
 const SOURCE_PATH = resolve(HEAD_DIR, "genome-delivery-v1.SOURCE");
-const PINNED_DEF_SHA = "64d70e03808ee2e2666337cbd6fe3b8d1647efa0";
+const PINNED_DEF_SHA = "356abc903b112835746f3b1d76b172eda11bc482";
 const PINNED_MANIFEST_SHA256 =
-  "08463121fb3f4542856463bd22464dfd207271f11f6f31404bb59c14b843be33";
+  "77d0d03bb08fe50ac46bd173ebd66bbd7dc226d2e69105cef4c2aec822021998";
+const PINNED_EMPIRICAL_PROBE_DIGEST =
+  "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06";
 
 function sha256Hex(buf: Buffer): string {
   return createHash("sha256").update(buf).digest("hex");
@@ -67,6 +70,121 @@ describe("vendored genome-delivery/v1 contract pack", () => {
       const [wantHash, relPath] = line.trim().split(/\s+/u);
       const fileBuf = readFileSync(resolve(PACK_DIR, relPath));
       expect(sha256Hex(fileBuf), relPath).toBe(wantHash);
+    }
+  });
+
+  it("locks delivery.json deployment_profiles contract invariants for full_hard_isolated and three_repo_enforced", () => {
+    const doc = JSON.parse(
+      readFileSync(resolve(PACK_DIR, "delivery.json"), "utf8")
+    ) as {
+      sign_off_status: Record<string, string>;
+      deployment_profiles: {
+        default_profile: string;
+        supported_profiles: string[];
+        full_hard_isolated: {
+          a20_hard_isolation_status: string;
+          platform_enforcement: string;
+          full_hard_isolated_release_allowed: boolean;
+          requires_signoffs: string[];
+        };
+        three_repo_enforced: {
+          a20_hard_isolation_status: string;
+          a20_three_repo_delivery_status: string;
+          full_hard_isolated_release_allowed: boolean;
+          three_repo_release_allowed: boolean;
+          platform_enforcement: string;
+          empirical_probe_digest: string;
+          continuation_strategy: string;
+          analysis_time_unit: string;
+          stop_reserve_seconds_min: number;
+          residual_risks_acknowledged: boolean;
+          residual_risks: string[];
+          requires_signoffs: string[];
+        };
+      };
+    };
+
+    const keys = collectObjectKeys(doc);
+    for (const forbidden of GENOME_DELIVERY_FORBIDDEN_PRIVATE_KEYS) {
+      expect(keys.has(forbidden), `delivery.json leaked ${forbidden}`).toBe(
+        false
+      );
+    }
+
+    expect(doc.sign_off_status).toEqual({
+      web_consumer: "pending_signoff",
+      manuscript_consumer: "pending_signoff",
+      platform_enforcement: "unverified",
+      release_owner: "pending_signoff",
+    });
+
+    const profiles = doc.deployment_profiles;
+    expect(profiles.default_profile).toBe("legacy");
+    expect(profiles.supported_profiles).toEqual([
+      "legacy",
+      "three_repo_enforced",
+      "full_hard_isolated",
+    ]);
+
+    // full_hard_isolated stays strictly unverified and closed.
+    expect(profiles.full_hard_isolated).toEqual({
+      a20_hard_isolation_status: "unverified",
+      platform_enforcement: "unverified",
+      full_hard_isolated_release_allowed: false,
+      requires_signoffs: [
+        "web_consumer",
+        "manuscript_consumer",
+        "ops_owner",
+        "platform_owner",
+      ],
+    });
+
+    // three_repo_enforced pins the Phase 1 probe digest and never falsifies hard isolation.
+    const threeRepo = profiles.three_repo_enforced;
+    expect(threeRepo.a20_hard_isolation_status).toBe("unverified");
+    expect(threeRepo.a20_three_repo_delivery_status).toBe("unverified");
+    expect(threeRepo.full_hard_isolated_release_allowed).toBe(false);
+    expect(threeRepo.three_repo_release_allowed).toBe(false);
+    expect(threeRepo.platform_enforcement).toBe("empirically_probed_partial");
+    expect(threeRepo.empirical_probe_digest).toBe(
+      PINNED_EMPIRICAL_PROBE_DIGEST
+    );
+    expect(threeRepo.continuation_strategy).toBe("fresh_start_artifact_seeded");
+    expect(threeRepo.analysis_time_unit).toBe("minutes");
+    expect(threeRepo.stop_reserve_seconds_min).toBe(60);
+    expect(threeRepo.residual_risks_acknowledged).toBe(false);
+    expect(threeRepo.requires_signoffs).toEqual([
+      "web_consumer",
+      "manuscript_consumer",
+      "release_owner",
+    ]);
+    expect(threeRepo.residual_risks).toEqual(
+      expect.arrayContaining([
+        "logical_subdir_shared_pvc",
+        "unsupported_frozen_ga_load_round",
+        "platform_backfill_10s_window",
+        "pfs_no_worm",
+      ])
+    );
+    for (const risk of threeRepo.residual_risks) {
+      expect(mentionsForbiddenGenomeDeliveryKey(risk), risk).toBe(false);
+    }
+
+    const ownerFixture = JSON.parse(
+      readFileSync(
+        resolve(PACK_DIR, "fixtures/partial_formal_with_late_supplement.json"),
+        "utf8"
+      )
+    ) as Record<string, unknown>;
+    const decoded = decodeGenomeDeliveryView({
+      ...ownerFixture,
+      deployment_profile: "three_repo_enforced",
+      residual_risks: threeRepo.residual_risks,
+    });
+    expect(decoded.ok, decoded.ok ? "" : decoded.reason).toBe(true);
+    if (decoded.ok && decoded.value.contract_mode === "v2") {
+      expect(decoded.value.deployment_profile).toBe("three_repo_enforced");
+      expect(decoded.value.residual_risks).toEqual(threeRepo.residual_risks);
     }
   });
 
@@ -243,6 +361,13 @@ describe("vendored genome-delivery/v1 contract pack", () => {
         decodeGenomeDeliveryView({
           ...outsider,
           can_control: true,
+        }).ok
+      ).toBe(false);
+      expect(
+        decodeGenomeDeliveryView({
+          ...outsider,
+          deployment_profile: "three_repo_enforced",
+          residual_risks: ["logical_subdir_shared_pvc"],
         }).ok
       ).toBe(false);
 

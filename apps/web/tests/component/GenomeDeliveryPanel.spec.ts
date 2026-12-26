@@ -572,5 +572,101 @@ describe("GenomeDeliveryPanel", () => {
     expect(controlFieldRule).toContain("min-width: 0");
     expect(controlInputRule).toContain("min-width: 0");
     expect(controlInputRule).toContain("max-width: 100%");
+
+    const profileNoteRule = source.match(
+      /\.genome-delivery-panel__profile-note\s*\{[\s\S]*?\}/
+    )?.[0];
+    const profileBadgeRule = source.match(
+      /\.genome-delivery-panel__badge--profile\s*\{[\s\S]*?\}/
+    )?.[0];
+    const profileRiskRule = source.match(
+      /\.genome-delivery-panel__profile-risk\s*\{[\s\S]*?\}/
+    )?.[0];
+    expect(profileNoteRule).toContain("grid-template-columns: minmax(0, 1fr)");
+    expect(profileNoteRule).toContain("min-width: 0");
+    expect(profileBadgeRule).toContain("var(--phy-color-brand-blue-soft)");
+    expect(profileBadgeRule).toContain("var(--phy-color-brand-blue-text)");
+    expect(profileRiskRule).toContain("max-width: 100%");
+    expect(profileRiskRule).toContain("overflow-wrap: anywhere");
+  });
+
+  it("renders calm read-only three_repo_enforced profile note with residual risks in en-US and zh-CN", () => {
+    const view = makeV2({
+      deployment_profile: "three_repo_enforced",
+      residual_risks: [
+        "logical_subdir_shared_pvc",
+        "unsupported_frozen_ga_load_round",
+      ],
+    });
+
+    const enWrapper = mountPanel(view, "en-US");
+    const enNote = enWrapper.get(
+      '[data-test="genome-delivery-deployment-profile"]'
+    );
+    expect(enNote.classes()).toContain("genome-delivery-panel__banner--info");
+    expect(
+      enNote
+        .get('[data-test="genome-delivery-deployment-profile-badge"]')
+        .text()
+    ).toContain("Three-repo empirical profile");
+    const enRisks = enNote.findAll(
+      '[data-test="genome-delivery-residual-risk-item"]'
+    );
+    expect(enRisks.map((node) => node.text())).toEqual([
+      "logical_subdir_shared_pvc",
+      "unsupported_frozen_ga_load_round",
+    ]);
+
+    const zhWrapper = mountPanel(view, "zh-CN");
+    const zhNote = zhWrapper.get(
+      '[data-test="genome-delivery-deployment-profile"]'
+    );
+    expect(
+      zhNote
+        .get('[data-test="genome-delivery-deployment-profile-badge"]')
+        .text()
+    ).toContain("三仓实证档");
+    expect(zhNote.text()).toContain("部署隔离边界");
+    expect(zhNote.text()).toContain("已登记残余边界");
+    expect(zhNote.text()).not.toMatch(/[\u4e00-\u9fff]\s+[\u4e00-\u9fff]/u);
+  });
+
+  it.each([
+    ["omitted metadata", makeV2()],
+    [
+      "full_hard_isolated",
+      makeV2({
+        deployment_profile: "full_hard_isolated",
+        residual_risks: ["logical_subdir_shared_pvc"],
+      }),
+    ],
+    [
+      "three_repo_enforced without residual_risks",
+      makeV2({
+        deployment_profile: "three_repo_enforced",
+        residual_risks: [],
+      }),
+    ],
+    [
+      "outsider_denied with metadata",
+      makeV2({
+        authorized: false,
+        access_scope: "denied",
+        files: [],
+        formal_files: [],
+        formal_groups: [],
+        supplements: [],
+        candidates: [],
+        can_control: false,
+        can_download: false,
+        deployment_profile: "three_repo_enforced",
+        residual_risks: ["logical_subdir_shared_pvc"],
+      }),
+    ],
+  ])("hides three_repo_enforced profile note for %s", (_label, view) => {
+    const wrapper = mountPanel(view);
+    expect(
+      wrapper.find('[data-test="genome-delivery-deployment-profile"]').exists()
+    ).toBe(false);
   });
 });

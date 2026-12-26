@@ -35,6 +35,17 @@ const FORBIDDEN_PRIVATE_KEY_SET = new Set<string>(
   GENOME_DELIVERY_FORBIDDEN_PRIVATE_KEYS
 );
 
+export const GENOME_DELIVERY_DEPLOYMENT_PROFILES = [
+  "three_repo_enforced",
+  "full_hard_isolated",
+] as const;
+
+const DEPLOYMENT_PROFILES = new Set<string>(
+  GENOME_DELIVERY_DEPLOYMENT_PROFILES
+);
+const MAX_RESIDUAL_RISKS = 32;
+const MAX_RESIDUAL_RISK_LEN = 256;
+
 const ACCESS_SCOPES = new Set(["owner", "delegated_file", "denied"]);
 const SURFACES = new Set(["polling", "stream", "reconnect", "download"]);
 const TARGETS = new Set(["bot", "web"]);
@@ -100,6 +111,8 @@ const V2_KEYS = new Set([
   "can_download",
   "control_intents",
   "rejection_reasons",
+  "deployment_profile",
+  "residual_risks",
 ]);
 
 const FILE_ENTRY_KEYS = new Set([
@@ -185,6 +198,8 @@ export type GenomeDeliveryTarget = "bot" | "web";
 export type GenomeDeliveryControlAction =
   "recompute" | "reference" | "confirm" | "stop_pending_late_delivery";
 export type GenomeDeliveryControlSource = "parameter" | "natural_language";
+export type GenomeDeliveryDeploymentProfile =
+  (typeof GENOME_DELIVERY_DEPLOYMENT_PROFILES)[number];
 
 export interface GenomeDeliveryAxes {
   execution: string;
@@ -302,6 +317,8 @@ export interface GenomeDeliveryViewV2 {
   can_download: boolean;
   control_intents: GenomeDeliveryControlIntent[];
   rejection_reasons: string[];
+  deployment_profile?: GenomeDeliveryDeploymentProfile;
+  residual_risks?: string[];
 }
 
 export interface GenomeDeliveryViewLegacyReadonly {
@@ -347,6 +364,53 @@ function hasForbiddenPrivateKey(value: unknown, depth = 0): boolean {
     }
   }
   return false;
+}
+
+export function mentionsForbiddenGenomeDeliveryKey(text: string): boolean {
+  const lower = text.toLowerCase();
+  for (const key of GENOME_DELIVERY_FORBIDDEN_PRIVATE_KEYS) {
+    if (lower.includes(key)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasDisallowedControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0 || code === 9 || code === 10 || code === 13) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function decodeResidualRisks(
+  raw: unknown
+): GenomeDeliveryDecodeResult<string[]> {
+  if (!Array.isArray(raw) || raw.length > MAX_RESIDUAL_RISKS) {
+    return { ok: false, reason: "invalid_residual_risks" };
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      return { ok: false, reason: "invalid_residual_risks" };
+    }
+    const trimmed = item.trim();
+    if (
+      trimmed.length === 0 ||
+      [...trimmed].length > MAX_RESIDUAL_RISK_LEN ||
+      hasDisallowedControlChar(item)
+    ) {
+      return { ok: false, reason: "invalid_residual_risks" };
+    }
+    if (mentionsForbiddenGenomeDeliveryKey(item)) {
+      return { ok: false, reason: "forbidden_private_field" };
+    }
+    out.push(item);
+  }
+  return { ok: true, value: out };
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -841,6 +905,25 @@ function decodeV2(
     controlIntents.push(decoded.value);
   }
 
+  let deploymentProfile: GenomeDeliveryDeploymentProfile | undefined;
+  if (record.deployment_profile !== undefined) {
+    if (
+      typeof record.deployment_profile !== "string" ||
+      !DEPLOYMENT_PROFILES.has(record.deployment_profile)
+    ) {
+      return { ok: false, reason: "invalid_deployment_profile" };
+    }
+    deploymentProfile =
+      record.deployment_profile as GenomeDeliveryDeploymentProfile;
+  }
+
+  let residualRisks: string[] | undefined;
+  if (record.residual_risks !== undefined) {
+    const decodedRisks = decodeResidualRisks(record.residual_risks);
+    if (!decodedRisks.ok) return decodedRisks;
+    residualRisks = decodedRisks.value;
+  }
+
   // Anti-conflation: Bot readiness without Web owner readback never maps to Web success or complete.
   if (record.bot_ready && !record.web_owner_readable) {
     if (service === "success" || axes.value.service === "success") {
@@ -878,7 +961,9 @@ function decodeV2(
       supplements.length > 0 ||
       candidates.length > 0 ||
       record.can_control ||
-      record.can_download
+      record.can_download ||
+      deploymentProfile !== undefined ||
+      residualRisks !== undefined
     ) {
       return { ok: false, reason: "denied_scope_leaked_data" };
     }
@@ -933,6 +1018,10 @@ function decodeV2(
       can_download: record.can_download,
       control_intents: controlIntents,
       rejection_reasons: rejectionReasons,
+      ...(deploymentProfile === undefined
+        ? {}
+        : { deployment_profile: deploymentProfile }),
+      ...(residualRisks === undefined ? {} : { residual_risks: residualRisks }),
     },
   };
 }

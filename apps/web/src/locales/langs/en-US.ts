@@ -1071,6 +1071,12 @@ export default {
         "Historical pre-isolation record: readable for reference only and ineligible for automatic reuse.",
       delegatedScopeNotice:
         "Delegated file-only access: only explicitly shared files are shown without run ownership or controls.",
+      deploymentProfile: {
+        threeRepoBadge: "Three-repo empirical profile",
+        title: "Deployment isolation boundaries",
+        threeRepoSummary:
+          "Enforced by Bot, Web, and Manuscript empirical controls without platform kernel hard isolation. Acknowledged residual boundaries:",
+      },
       formalSectionTitle: "Formal deliverables",
       formalEmpty: "No formal deliverables available.",
       formalMissingTitle: "Missing formal deliverables",

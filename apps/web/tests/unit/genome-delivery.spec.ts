@@ -449,4 +449,110 @@ describe("genome-delivery 1.0.0 contract decoder", () => {
     const badDecoded = decodeExecutionProjection(badProjection);
     expect(badDecoded.ok).toBe(false);
   });
+
+  it("decodes optional deployment_profile and residual_risks while rejecting malformed values and all 25 forbidden keys", () => {
+    const omitted = decodeGenomeDeliveryView(makeBaseV2());
+    expect(omitted.ok).toBe(true);
+    if (omitted.ok && omitted.value.contract_mode === "v2") {
+      expect(omitted.value.deployment_profile).toBeUndefined();
+      expect(omitted.value.residual_risks).toBeUndefined();
+    }
+
+    const threeRepo = decodeGenomeDeliveryView(
+      makeBaseV2({
+        deployment_profile: "three_repo_enforced",
+        residual_risks: [
+          "logical_subdir_shared_pvc",
+          "unsupported_frozen_ga_load_round",
+        ],
+      })
+    );
+    expect(threeRepo.ok).toBe(true);
+    if (threeRepo.ok && threeRepo.value.contract_mode === "v2") {
+      expect(threeRepo.value.deployment_profile).toBe("three_repo_enforced");
+      expect(threeRepo.value.residual_risks).toEqual([
+        "logical_subdir_shared_pvc",
+        "unsupported_frozen_ga_load_round",
+      ]);
+    }
+
+    const fullHard = decodeGenomeDeliveryView(
+      makeBaseV2({
+        deployment_profile: "full_hard_isolated",
+        residual_risks: [],
+      })
+    );
+    expect(fullHard.ok).toBe(true);
+    if (fullHard.ok && fullHard.value.contract_mode === "v2") {
+      expect(fullHard.value.deployment_profile).toBe("full_hard_isolated");
+      expect(fullHard.value.residual_risks).toEqual([]);
+    }
+
+    const invalidPayloads: Array<Record<string, unknown>> = [
+      { ...makeBaseV2(), deployment_profile: "legacy" },
+      { ...makeBaseV2(), deployment_profile: "" },
+      { ...makeBaseV2(), deployment_profile: null },
+      { ...makeBaseV2(), residual_risks: null },
+      { ...makeBaseV2(), residual_risks: "logical_subdir_shared_pvc" },
+      { ...makeBaseV2(), residual_risks: [123] },
+      { ...makeBaseV2(), residual_risks: ["   "] },
+      { ...makeBaseV2(), residual_risks: ["bad\nline"] },
+      { ...makeBaseV2(), residual_risks: ["a".repeat(257)] },
+      {
+        ...makeBaseV2(),
+        residual_risks: Array.from({ length: 33 }, (_, i) => `risk_${i}`),
+      },
+      {
+        ...makeLegacyReadonly(),
+        deployment_profile: "three_repo_enforced",
+      },
+      {
+        ...makeLegacyReadonly(),
+        residual_risks: ["logical_subdir_shared_pvc"],
+      },
+      {
+        ...makeBaseV2({
+          authorized: false,
+          access_scope: "denied",
+          files: [],
+          formal_files: [],
+          formal_groups: [],
+          supplements: [],
+          candidates: [],
+          can_control: false,
+          can_download: false,
+        }),
+        deployment_profile: "three_repo_enforced",
+      },
+      {
+        ...makeBaseV2({
+          authorized: false,
+          access_scope: "denied",
+          files: [],
+          formal_files: [],
+          formal_groups: [],
+          supplements: [],
+          candidates: [],
+          can_control: false,
+          can_download: false,
+        }),
+        residual_risks: ["logical_subdir_shared_pvc"],
+      },
+    ];
+    for (const payload of invalidPayloads) {
+      expect(decodeGenomeDeliveryView(payload).ok).toBe(false);
+    }
+
+    for (const key of GENOME_DELIVERY_FORBIDDEN_PRIVATE_KEYS) {
+      const leaked = makeBaseV2({
+        deployment_profile: "three_repo_enforced",
+        residual_risks: [`boundary_${key}_leaked`],
+      });
+      const result = decodeGenomeDeliveryView(leaked);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.reason).toBe("forbidden_private_field");
+      }
+    }
+  });
 });

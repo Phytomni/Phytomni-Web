@@ -1034,6 +1034,12 @@ export default {
       legacyRecordBanner: "隔离前历史记录：仅支持只读查看，不可自动复用。",
       delegatedScopeNotice:
         "委派文件访问：仅展示明确授权的文件，不包含运行所有权或控制权限。",
+      deploymentProfile: {
+        threeRepoBadge: "三仓实证档",
+        title: "部署隔离边界",
+        threeRepoSummary:
+          "当前运行在由 Bot、Web 与 Manuscript 三仓实证管控的部署档位，不包含平台内核级硬隔离。已登记残余边界：",
+      },
       formalSectionTitle: "正式交付产物",
       formalEmpty: "暂无正式交付产物。",
       formalMissingTitle: "缺失的正式交付项",

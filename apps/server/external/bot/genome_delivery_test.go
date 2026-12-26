@@ -975,3 +975,157 @@ func TestRetryRunDeliveryAcceptsOptionalDeliveryViewAndKeepsStrictChecks(t *test
 		}
 	})
 }
+
+func TestGenomeDeliveryOptionalDeploymentProfileAndResidualRisks(t *testing.T) {
+	fixtures := deliveryCaseFixtures()
+
+	t.Run("accepts three_repo_enforced with bounded residual_risks and round-trips", func(t *testing.T) {
+		v := fixtures["partial_formal_with_late_supplement"]
+		v.DeploymentProfile = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+		v.ResidualRisks = []string{
+			"logical_subdir_shared_pvc",
+			"unsupported_frozen_ga_load_round",
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		decoded, err := DecodeGenomeDeliveryView(raw)
+		if err != nil {
+			t.Fatalf("DecodeGenomeDeliveryView: %v", err)
+		}
+		if decoded.DeploymentProfile != GenomeDeliveryDeploymentProfileThreeRepoEnforced {
+			t.Fatalf("DeploymentProfile = %q, want %q", decoded.DeploymentProfile, GenomeDeliveryDeploymentProfileThreeRepoEnforced)
+		}
+		if len(decoded.ResidualRisks) != 2 || decoded.ResidualRisks[0] != "logical_subdir_shared_pvc" {
+			t.Fatalf("ResidualRisks = %v", decoded.ResidualRisks)
+		}
+	})
+
+	t.Run("accepts full_hard_isolated and omits optional fields when unset", func(t *testing.T) {
+		v := fixtures["post_delivery_key_evidence_correction"]
+		v.DeploymentProfile = GenomeDeliveryDeploymentProfileFullHardIsolated
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		decoded, err := DecodeGenomeDeliveryView(raw)
+		if err != nil {
+			t.Fatalf("DecodeGenomeDeliveryView: %v", err)
+		}
+		if decoded.DeploymentProfile != GenomeDeliveryDeploymentProfileFullHardIsolated || len(decoded.ResidualRisks) != 0 {
+			t.Fatalf("unexpected decoded metadata: profile=%q risks=%v", decoded.DeploymentProfile, decoded.ResidualRisks)
+		}
+
+		baseRaw, err := json.Marshal(fixtures["post_delivery_key_evidence_correction"])
+		if err != nil {
+			t.Fatalf("marshal base: %v", err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(baseRaw, &obj); err != nil {
+			t.Fatalf("unmarshal base: %v", err)
+		}
+		if _, hasProfile := obj["deployment_profile"]; hasProfile {
+			t.Fatalf("unset deployment_profile should be omitted from wire JSON")
+		}
+		if _, hasRisks := obj["residual_risks"]; hasRisks {
+			t.Fatalf("unset residual_risks should be omitted from wire JSON")
+		}
+	})
+
+	t.Run("rejects invalid deployment_profile and malformed residual_risks", func(t *testing.T) {
+		baseRaw, err := json.Marshal(fixtures["legacy_pre_isolation_readonly"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		badCases := []struct {
+			name   string
+			mutate func(map[string]any)
+		}{
+			{"unknown profile", func(m map[string]any) { m["deployment_profile"] = "legacy" }},
+			{"empty profile", func(m map[string]any) { m["deployment_profile"] = "" }},
+			{"null profile", func(m map[string]any) { m["deployment_profile"] = nil }},
+			{"non-string profile", func(m map[string]any) { m["deployment_profile"] = 42 }},
+			{"null residual_risks", func(m map[string]any) { m["residual_risks"] = nil }},
+			{"non-array residual_risks", func(m map[string]any) { m["residual_risks"] = "logical_subdir_shared_pvc" }},
+			{"non-string entry", func(m map[string]any) { m["residual_risks"] = []any{123} }},
+			{"null entry", func(m map[string]any) { m["residual_risks"] = []any{nil} }},
+			{"blank entry", func(m map[string]any) { m["residual_risks"] = []any{"   "} }},
+			{"control char entry", func(m map[string]any) { m["residual_risks"] = []any{"line1\nline2"} }},
+			{"oversized entry", func(m map[string]any) { m["residual_risks"] = []any{strings.Repeat("a", maxDeliveryResidualRiskLen+1)} }},
+			{"too many entries", func(m map[string]any) {
+				many := make([]string, maxDeliveryResidualRisks+1)
+				for i := range many {
+					many[i] = "logical_subdir_shared_pvc"
+				}
+				m["residual_risks"] = many
+			}},
+		}
+		for _, tc := range badCases {
+			t.Run(tc.name, func(t *testing.T) {
+				var obj map[string]any
+				if err := json.Unmarshal(baseRaw, &obj); err != nil {
+					t.Fatal(err)
+				}
+				tc.mutate(obj)
+				mutated, _ := json.Marshal(obj)
+				if _, err := DecodeGenomeDeliveryView(mutated); err == nil {
+					t.Fatalf("expected %s to be rejected", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects all 25 forbidden private keys inside residual_risks", func(t *testing.T) {
+		baseRaw, err := json.Marshal(fixtures["legacy_pre_isolation_readonly"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key := range genomeDeliveryForbiddenPrivateKeys {
+			var obj map[string]any
+			if err := json.Unmarshal(baseRaw, &obj); err != nil {
+				t.Fatal(err)
+			}
+			obj["deployment_profile"] = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+			obj["residual_risks"] = []string{"shared_boundary_with_" + key}
+			mutated, _ := json.Marshal(obj)
+			if _, err := DecodeGenomeDeliveryView(mutated); err == nil {
+				t.Fatalf("accepted forbidden key %q inside residual_risks", key)
+			}
+		}
+	})
+
+	t.Run("rejects deployment_profile or residual_risks on legacy_readonly", func(t *testing.T) {
+		legacy := fixtures["unconfirmed_consumer_downgraded"]
+		legacy.DeploymentProfile = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+		if err := ValidateGenomeDeliveryView(&legacy); err == nil {
+			t.Fatal("expected legacy_readonly with deployment_profile to fail validation")
+		}
+		legacyRaw, err := json.Marshal(fixtures["unconfirmed_consumer_downgraded"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(legacyRaw, &obj); err != nil {
+			t.Fatal(err)
+		}
+		obj["deployment_profile"] = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+		mutated, _ := json.Marshal(obj)
+		if _, err := DecodeGenomeDeliveryView(mutated); err == nil {
+			t.Fatal("expected legacy_readonly raw payload with deployment_profile to fail decoding")
+		}
+	})
+
+	t.Run("rejects deployment_profile or residual_risks leaked on outsider_denied", func(t *testing.T) {
+		denied := fixtures["outsider_denied"]
+		denied.DeploymentProfile = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+		if err := ValidateGenomeDeliveryView(&denied); err == nil {
+			t.Fatal("expected outsider_denied with deployment_profile to fail validation")
+		}
+		deniedRisks := fixtures["outsider_denied"]
+		deniedRisks.ResidualRisks = []string{"logical_subdir_shared_pvc"}
+		if err := ValidateGenomeDeliveryView(&deniedRisks); err == nil {
+			t.Fatal("expected outsider_denied with residual_risks to fail validation")
+		}
+	})
+}

@@ -65,3 +65,11 @@ publication (`R6`):
    public payload.
 1. Late supplements linked after an evaluation cutoff never mutate frozen
    pre-cutoff primary statistics.
+1. `delivery.json` includes a non-breaking `deployment_profiles` section
+   separating `full_hard_isolated` (strictly `unverified` and disallowed until
+   platform hard isolation is proven) from `three_repo_enforced` (pinning the
+   empirical probe SHA-256
+   `06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06`, explicit
+   residual risks, and pending consumer/release sign-offs). Under
+   `three_repo_enforced`, `a20_hard_isolation_status` must always remain
+   `unverified` and `full_hard_isolated_release_allowed` must remain `false`.

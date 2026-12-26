@@ -154,6 +154,42 @@
           {{ t("chat.genomeDelivery.delegatedScopeNotice") }}
         </div>
 
+        <aside
+          v-if="showThreeRepoProfileNote"
+          class="genome-delivery-panel__banner genome-delivery-panel__banner--info genome-delivery-panel__profile-note"
+          data-test="genome-delivery-deployment-profile"
+          role="note"
+          :aria-label="t('chat.genomeDelivery.deploymentProfile.title')"
+        >
+          <div class="genome-delivery-panel__profile-header">
+            <span
+              class="genome-delivery-panel__badge genome-delivery-panel__badge--profile"
+              data-test="genome-delivery-deployment-profile-badge"
+            >
+              {{ t("chat.genomeDelivery.deploymentProfile.threeRepoBadge") }}
+            </span>
+            <span class="genome-delivery-panel__profile-title">
+              {{ t("chat.genomeDelivery.deploymentProfile.title") }}
+            </span>
+          </div>
+          <p class="genome-delivery-panel__profile-summary">
+            {{ t("chat.genomeDelivery.deploymentProfile.threeRepoSummary") }}
+          </p>
+          <ul
+            class="genome-delivery-panel__profile-risks"
+            data-test="genome-delivery-residual-risks"
+          >
+            <li
+              v-for="risk in threeRepoResidualRisks"
+              :key="risk"
+              class="genome-delivery-panel__profile-risk"
+              data-test="genome-delivery-residual-risk-item"
+            >
+              {{ risk }}
+            </li>
+          </ul>
+        </aside>
+
         <section
           class="genome-delivery-panel__section"
           data-test="genome-delivery-formal-section"
@@ -590,6 +626,26 @@ const showCorrectionNotice = computed(() => {
   );
 });
 
+const threeRepoResidualRisks = computed<string[]>(() => {
+  const view = props.deliveryView;
+  if (
+    view.contract_mode !== "v2" ||
+    !view.authorized ||
+    view.access_scope === "denied" ||
+    view.deployment_profile !== "three_repo_enforced" ||
+    !Array.isArray(view.residual_risks)
+  ) {
+    return [];
+  }
+  return view.residual_risks
+    .map((risk) => risk.trim())
+    .filter((risk) => risk.length > 0);
+});
+
+const showThreeRepoProfileNote = computed(
+  () => threeRepoResidualRisks.value.length > 0
+);
+
 const formalGroupsWithFiles = computed<GenomeDeliveryGroup[]>(() => {
   const view = props.deliveryView;
   if (view.contract_mode !== "v2" || !view.authorized) return [];
@@ -769,6 +825,62 @@ const verdictAxes = computed(() => {
 .genome-delivery-panel__banner--info {
   border-color: var(--phy-color-bubble-assistant-border);
   background: var(--phy-color-bubble-assistant);
+  color: var(--phy-color-text);
+}
+
+.genome-delivery-panel__profile-note {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--phy-space-8);
+  min-width: 0;
+}
+
+.genome-delivery-panel__profile-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--phy-space-8);
+  min-width: 0;
+}
+
+.genome-delivery-panel__profile-title {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--phy-color-text);
+  overflow-wrap: anywhere;
+}
+
+.genome-delivery-panel__profile-summary {
+  margin: 0;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  color: var(--phy-color-text);
+  overflow-wrap: anywhere;
+}
+
+.genome-delivery-panel__profile-risks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--phy-space-8);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.genome-delivery-panel__profile-risk {
+  max-width: 100%;
+  padding: 2px var(--phy-space-8);
+  border: 1px solid var(--phy-color-bubble-assistant-border);
+  border-radius: var(--phy-radius-sm);
+  background: var(--phy-color-bg-elevated);
+  color: var(--phy-color-text);
+  font-family: var(--phy-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .genome-delivery-panel__banner--warning {
@@ -922,6 +1034,11 @@ const verdictAxes = computed(() => {
 }
 
 .genome-delivery-panel__badge--supplemental {
+  background: var(--phy-color-brand-blue-soft);
+  color: var(--phy-color-brand-blue-text);
+}
+
+.genome-delivery-panel__badge--profile {
   background: var(--phy-color-brand-blue-soft);
   color: var(--phy-color-brand-blue-text);
 }

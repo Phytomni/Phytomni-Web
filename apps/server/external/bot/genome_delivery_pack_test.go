@@ -20,8 +20,9 @@ const (
 	genomeDeliverySourceRel     = "testdata/head/genome-delivery-v1.SOURCE"
 	genomeDeliveryPinnedRepo    = "Phytomni-Bot"
 	genomeDeliveryPinnedPath    = "docs/contracts/genome-delivery/v1"
-	genomeDeliveryPinnedDefSHA  = "64d70e03808ee2e2666337cbd6fe3b8d1647efa0"
-	genomeDeliveryPinnedHashSHA = "08463121fb3f4542856463bd22464dfd207271f11f6f31404bb59c14b843be33"
+	genomeDeliveryPinnedDefSHA  = "356abc903b112835746f3b1d76b172eda11bc482"
+	genomeDeliveryPinnedHashSHA = "77d0d03bb08fe50ac46bd173ebd66bbd7dc226d2e69105cef4c2aec822021998"
+	genomeDeliveryProbeDigest   = "06930f267f56d5afd1717dae5a22ea0eae246f71ad56414cd00a9a60036c5c06"
 )
 
 type genomeDeliveryLockFile struct {
@@ -91,6 +92,132 @@ func TestGenomeDeliveryVendoredPackManifestAndLockPin(t *testing.T) {
 		if hex.EncodeToString(got[:]) != wantSHA {
 			t.Fatalf("SHA mismatch for %s: got %x, want %s", relPath, got, wantSHA)
 		}
+	}
+}
+
+func TestGenomeDeliveryVendoredPackDeploymentProfilesContract(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(genomeDeliveryPackRel, "delivery.json"))
+	if err != nil {
+		t.Fatalf("read delivery.json: %v", err)
+	}
+	if err := ValidateNoForbiddenDeliveryJSONKeys(raw); err != nil {
+		t.Fatalf("delivery.json contains forbidden private key: %v", err)
+	}
+
+	var doc struct {
+		SignOffStatus struct {
+			WebConsumer         string `json:"web_consumer"`
+			ManuscriptConsumer  string `json:"manuscript_consumer"`
+			PlatformEnforcement string `json:"platform_enforcement"`
+			ReleaseOwner        string `json:"release_owner"`
+		} `json:"sign_off_status"`
+		DeploymentProfiles struct {
+			DefaultProfile    string   `json:"default_profile"`
+			SupportedProfiles []string `json:"supported_profiles"`
+			FullHardIsolated  struct {
+				A20HardIsolationStatus         string   `json:"a20_hard_isolation_status"`
+				PlatformEnforcement            string   `json:"platform_enforcement"`
+				FullHardIsolatedReleaseAllowed bool     `json:"full_hard_isolated_release_allowed"`
+				RequiresSignoffs               []string `json:"requires_signoffs"`
+			} `json:"full_hard_isolated"`
+			ThreeRepoEnforced struct {
+				A20HardIsolationStatus         string   `json:"a20_hard_isolation_status"`
+				A20ThreeRepoDeliveryStatus     string   `json:"a20_three_repo_delivery_status"`
+				FullHardIsolatedReleaseAllowed bool     `json:"full_hard_isolated_release_allowed"`
+				ThreeRepoReleaseAllowed        bool     `json:"three_repo_release_allowed"`
+				PlatformEnforcement            string   `json:"platform_enforcement"`
+				EmpiricalProbeDigest           string   `json:"empirical_probe_digest"`
+				ContinuationStrategy           string   `json:"continuation_strategy"`
+				AnalysisTimeUnit               string   `json:"analysis_time_unit"`
+				StopReserveSecondsMin          int      `json:"stop_reserve_seconds_min"`
+				ResidualRisksAcknowledged      bool     `json:"residual_risks_acknowledged"`
+				ResidualRisks                  []string `json:"residual_risks"`
+				RequiresSignoffs               []string `json:"requires_signoffs"`
+			} `json:"three_repo_enforced"`
+		} `json:"deployment_profiles"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode delivery.json: %v", err)
+	}
+
+	if doc.SignOffStatus.PlatformEnforcement != "unverified" ||
+		doc.SignOffStatus.WebConsumer != "pending_signoff" ||
+		doc.SignOffStatus.ManuscriptConsumer != "pending_signoff" ||
+		doc.SignOffStatus.ReleaseOwner != "pending_signoff" {
+		t.Fatalf("sign_off_status drifted: %+v", doc.SignOffStatus)
+	}
+
+	dp := doc.DeploymentProfiles
+	if dp.DefaultProfile != "legacy" {
+		t.Fatalf("default_profile = %q, want legacy", dp.DefaultProfile)
+	}
+	if strings.Join(dp.SupportedProfiles, ",") != "legacy,three_repo_enforced,full_hard_isolated" {
+		t.Fatalf("supported_profiles = %v", dp.SupportedProfiles)
+	}
+
+	// full_hard_isolated remains strictly unverified and blocked.
+	if dp.FullHardIsolated.A20HardIsolationStatus != "unverified" ||
+		dp.FullHardIsolated.PlatformEnforcement != "unverified" ||
+		dp.FullHardIsolated.FullHardIsolatedReleaseAllowed {
+		t.Fatalf("full_hard_isolated weakened: %+v", dp.FullHardIsolated)
+	}
+	if strings.Join(dp.FullHardIsolated.RequiresSignoffs, ",") != "web_consumer,manuscript_consumer,ops_owner,platform_owner" {
+		t.Fatalf("full_hard_isolated requires_signoffs = %v", dp.FullHardIsolated.RequiresSignoffs)
+	}
+
+	// three_repo_enforced pins the empirical probe digest and never falsifies hard isolation.
+	tr := dp.ThreeRepoEnforced
+	if tr.A20HardIsolationStatus != "unverified" ||
+		tr.A20ThreeRepoDeliveryStatus != "unverified" ||
+		tr.FullHardIsolatedReleaseAllowed ||
+		tr.ThreeRepoReleaseAllowed ||
+		tr.PlatformEnforcement != "empirically_probed_partial" ||
+		tr.EmpiricalProbeDigest != genomeDeliveryProbeDigest ||
+		tr.ContinuationStrategy != "fresh_start_artifact_seeded" ||
+		tr.AnalysisTimeUnit != "minutes" ||
+		tr.StopReserveSecondsMin != 60 ||
+		tr.ResidualRisksAcknowledged {
+		t.Fatalf("three_repo_enforced contract drifted: %+v", tr)
+	}
+	if strings.Join(tr.RequiresSignoffs, ",") != "web_consumer,manuscript_consumer,release_owner" {
+		t.Fatalf("three_repo_enforced requires_signoffs = %v", tr.RequiresSignoffs)
+	}
+	if err := validateGenomeDeliveryResidualRisks(tr.ResidualRisks); err != nil {
+		t.Fatalf("three_repo_enforced residual_risks failed strict validation: %v", err)
+	}
+	riskSet := stringSet(tr.ResidualRisks)
+	for _, wantRisk := range []string{
+		"logical_subdir_shared_pvc",
+		"unsupported_frozen_ga_load_round",
+		"platform_backfill_10s_window",
+		"pfs_no_worm",
+	} {
+		if _, ok := riskSet[wantRisk]; !ok {
+			t.Fatalf("three_repo_enforced residual_risks missing %q: %v", wantRisk, tr.ResidualRisks)
+		}
+	}
+
+	// Canonical owner v2 fixture decorated with delivery.json's three_repo_enforced metadata decodes cleanly.
+	ownerRaw, err := os.ReadFile(filepath.Join(genomeDeliveryPackRel, "fixtures", "partial_formal_with_late_supplement.json"))
+	if err != nil {
+		t.Fatalf("read owner fixture: %v", err)
+	}
+	var decorated map[string]any
+	if err := json.Unmarshal(ownerRaw, &decorated); err != nil {
+		t.Fatalf("unmarshal owner fixture: %v", err)
+	}
+	decorated["deployment_profile"] = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+	decorated["residual_risks"] = tr.ResidualRisks
+	decoratedBytes, err := json.Marshal(decorated)
+	if err != nil {
+		t.Fatalf("marshal decorated fixture: %v", err)
+	}
+	decoded, err := DecodeGenomeDeliveryView(decoratedBytes)
+	if err != nil {
+		t.Fatalf("DecodeGenomeDeliveryView decorated owner fixture: %v", err)
+	}
+	if decoded.DeploymentProfile != GenomeDeliveryDeploymentProfileThreeRepoEnforced || len(decoded.ResidualRisks) != len(tr.ResidualRisks) {
+		t.Fatalf("decoded deployment metadata mismatch: profile=%q risks=%v", decoded.DeploymentProfile, decoded.ResidualRisks)
 	}
 }
 
@@ -307,6 +434,12 @@ func TestGenomeDeliveryFourSurfacesOwnerDelegatedAndOutsiderBoundaries(t *testin
 			outsiderLeak.Candidates = []GenomeDeliveryCandidate{{CandidateID: "c1", Item: "report", SourceExecutionID: "e1", Status: "staged"}}
 			if err := ValidateGenomeDeliveryView(&outsiderLeak); err == nil {
 				t.Fatalf("outsider with leaked candidate accepted on %s", surface)
+			}
+			outsiderProfileLeak := outsider
+			outsiderProfileLeak.DeploymentProfile = GenomeDeliveryDeploymentProfileThreeRepoEnforced
+			outsiderProfileLeak.ResidualRisks = []string{"logical_subdir_shared_pvc"}
+			if err := ValidateGenomeDeliveryView(&outsiderProfileLeak); err == nil {
+				t.Fatalf("outsider with leaked deployment_profile/residual_risks accepted on %s", surface)
 			}
 
 			var delegated GenomeDeliveryView
